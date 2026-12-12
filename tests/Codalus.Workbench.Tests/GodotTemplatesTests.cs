@@ -76,7 +76,7 @@ public sealed class GodotTemplatesTests : IDisposable
         Assert.Equal(["Games"], row.ProjectTypes);
         Assert.Equal(["Windows", "Linux", "macOS"], row.Platforms);
         Assert.False(row.RunsOnlyOnWindows);
-        Assert.Equal(("Game1", "net8.0"), (row.Members[0].DefaultName, row.DefaultFramework()));
+        Assert.Equal(("Game1", "net10.0"), (row.Members[0].DefaultName, row.DefaultFramework())); // Godot 4.8's, when none is found
     }
 
     [Fact]

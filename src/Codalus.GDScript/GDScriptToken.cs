@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_tokenizer.h and gdscript_tokenizer.cpp (GDScriptTokenizer::Token),
-// tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;

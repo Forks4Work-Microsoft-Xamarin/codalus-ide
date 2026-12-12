@@ -1,4 +1,4 @@
-// Ported from Godot Engine's modules/gdscript/gdscript_warning.h and gdscript_warning.cpp, tag 4.7.2-stable.
+// Ported from Godot Engine's modules/gdscript/gdscript_warning.h and gdscript_warning.cpp, tag 4.8-stable.
 // Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
@@ -67,6 +67,7 @@ public sealed class GDScriptWarning
         NativeMethodOverride, // The script method overrides a native one, this may not work as intended.
         GetNodeDefaultWithoutOnready, // A class variable uses `get_node()` (or the `$` notation) as its default value, but does not use the @onready annotation.
         OnreadyWithExport, // The `@onready` annotation will set the value after `@export` which is likely not intended.
+        OnreadyWithCast, // The cast will silently assign `null` if the node has a wrong type. This is likely not intended.
         PropertyUsedAsFunction, // Function not found, but there's a property with the same name.
         ConstantUsedAsFunction, // Function not found, but there's a constant with the same name.
         FunctionUsedAsProperty, // Property not found, but there's a function with the same name.
@@ -123,6 +124,7 @@ public sealed class GDScriptWarning
         WarnLevel.Error, // NATIVE_METHOD_OVERRIDE // May not work as expected.
         WarnLevel.Error, // GET_NODE_DEFAULT_WITHOUT_ONREADY // May not work as expected.
         WarnLevel.Error, // ONREADY_WITH_EXPORT // May not work as expected.
+        WarnLevel.Warn, // ONREADY_WITH_CAST
         WarnLevel.Warn, // PROPERTY_USED_AS_FUNCTION
         WarnLevel.Warn, // CONSTANT_USED_AS_FUNCTION
         WarnLevel.Warn, // FUNCTION_USED_AS_PROPERTY
@@ -176,6 +178,7 @@ public sealed class GDScriptWarning
         "NATIVE_METHOD_OVERRIDE",
         "GET_NODE_DEFAULT_WITHOUT_ONREADY",
         "ONREADY_WITH_EXPORT",
+        "ONREADY_WITH_CAST",
         "PROPERTY_USED_AS_FUNCTION",
         "CONSTANT_USED_AS_FUNCTION",
         "FUNCTION_USED_AS_PROPERTY",
@@ -260,6 +263,7 @@ public sealed class GDScriptWarning
             Code.NativeMethodOverride => Need(2, () => $"The method \"{symbols[0]}()\" overrides a method from native class \"{symbols[1]}\". This won't be called by the engine and may not work as expected."),
             Code.GetNodeDefaultWithoutOnready => Need(1, () => $"The default value uses \"{symbols[0]}\" which won't return nodes in the scene tree before \"_ready()\" is called. Use the \"@onready\" annotation to solve this."),
             Code.OnreadyWithExport => "\"@onready\" will set the default value after \"@export\" takes effect and will override it.",
+            Code.OnreadyWithCast => Need(1, () => $"\"as\" will silently return \"null\" if the type of \"{symbols[0]}\" is wrong. Prefer assigning the node directly to an explicitly typed variable to get an error in such cases."),
             // Never produced. These warnings migrated from 3.x by mistake.
             _ => null,
         };

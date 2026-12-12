@@ -1,5 +1,5 @@
 // The values a constant expression folds to, standing in for Godot's Variant payloads (core/variant/array.h,
-// dictionary.h, the math types and Object), tag 4.7.2-stable. Godot Engine is MIT-licensed:
+// dictionary.h, the math types and Object), tag 4.8-stable. Godot Engine is MIT-licensed:
 // Copyright (c) 2014-present Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // The analyzer folds constants as Godot does, but it has no engine to run: numbers, strings, arrays, dictionaries and

@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_tokenizer.h and gdscript_tokenizer.cpp (GDScriptTokenizerText),
-// tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // Not ported: GDScriptTokenizerBuffer (the binary token format of exported games). Godot's abstract GDScriptTokenizer and
@@ -512,6 +512,26 @@ public sealed class GDScriptTokenizer
         return error;
     }
 
+    // A string's errors are on the line where they were found (a multiline string's token starts on an earlier one).
+    private Token MakeErrorAtLine(string message, int line, int startColumn)
+    {
+        var error = MakeError(message);
+        error.StartLine = line;
+        error.StartColumn = startColumn;
+        return error;
+    }
+
+    // An unpaired lead surrogate's error covers its escape, on the line where it was.
+    private Token MakeLeadSurrogateError(string message, int line, int column)
+    {
+        var error = MakeError(message);
+        error.StartLine = line;
+        error.StartColumn = column;
+        error.EndLine = line;
+        error.EndColumn = column + 2;
+        return error;
+    }
+
     private Token Number()
     {
         var numberBase = 10;
@@ -744,6 +764,7 @@ public sealed class GDScriptTokenizer
         var result = new StringBuilder();
         var prev = 0;
         var prevPos = 0;
+        var prevLine = 0;
 
         for (;;)
         {
@@ -760,7 +781,9 @@ public sealed class GDScriptTokenizer
                 var message = isRaw
                     ? "Invisible text direction control character present in the string, use regular string literal instead of r-string."
                     : "Invisible text direction control character present in the string, escape it (\"\\u" + GodotString.NumInt64Hex(ch) + "\") to avoid confusion.";
-                PushError(MakeErrorAtColumn(message, _column, _column + 1));
+                var error = MakeErrorAtLine(message, _line, _column);
+                error.EndColumn = _column + 1;
+                PushError(error);
             }
 
             if (ch == '\\')
@@ -874,7 +897,9 @@ public sealed class GDScriptTokenizer
                                 else
                                 {
                                     // Make error, but keep parsing the string.
-                                    PushError(MakeErrorAtColumn("Invalid hexadecimal digit in unicode escape sequence.", _column, _column + 1));
+                                    var error = MakeErrorAtLine("Invalid hexadecimal digit in unicode escape sequence.", _line, _column);
+                                    error.EndColumn = _column + 1;
+                                    PushError(error);
                                     validEscape = false;
                                     break;
                                 }
@@ -903,8 +928,7 @@ public sealed class GDScriptTokenizer
                             break;
                         default:
                         {
-                            var error = MakeError("Invalid escape in string.");
-                            error.StartColumn = _column - 2;
+                            var error = MakeErrorAtLine("Invalid escape in string.", _line, _column - 2);
                             PushError(error);
                             validEscape = false;
                             break;
@@ -919,10 +943,10 @@ public sealed class GDScriptTokenizer
                             {
                                 prev = escaped;
                                 prevPos = _column - 2;
+                                prevLine = _line;
                                 continue;
                             }
-                            var error = MakeError("Invalid UTF-16 sequence in string, unpaired lead surrogate.");
-                            error.StartColumn = _column - 2;
+                            var error = MakeErrorAtLine("Invalid UTF-16 sequence in string, unpaired lead surrogate.", _line, _column - 2);
                             PushError(error);
                             validEscape = false;
                             prev = 0;
@@ -931,8 +955,7 @@ public sealed class GDScriptTokenizer
                         {
                             if (prev == 0)
                             {
-                                var error = MakeError("Invalid UTF-16 sequence in string, unpaired trail surrogate.");
-                                error.StartColumn = _column - 2;
+                                var error = MakeErrorAtLine("Invalid UTF-16 sequence in string, unpaired trail surrogate.", _line, _column - 2);
                                 PushError(error);
                                 validEscape = false;
                             }
@@ -944,9 +967,7 @@ public sealed class GDScriptTokenizer
                         }
                         if (prev != 0)
                         {
-                            var error = MakeError("Invalid UTF-16 sequence in string, unpaired lead surrogate.");
-                            error.StartColumn = prevPos;
-                            PushError(error);
+                            PushError(MakeLeadSurrogateError("Invalid UTF-16 sequence in string, unpaired lead surrogate.", prevLine, prevPos));
                             prev = 0;
                         }
                     }
@@ -961,9 +982,7 @@ public sealed class GDScriptTokenizer
             {
                 if (prev != 0)
                 {
-                    var error = MakeError("Invalid UTF-16 sequence in string, unpaired lead surrogate");
-                    error.StartColumn = prevPos;
-                    PushError(error);
+                    PushError(MakeLeadSurrogateError("Invalid UTF-16 sequence in string, unpaired lead surrogate", prevLine, prevPos));
                     prev = 0;
                 }
                 Advance();
@@ -989,9 +1008,7 @@ public sealed class GDScriptTokenizer
             {
                 if (prev != 0)
                 {
-                    var error = MakeError("Invalid UTF-16 sequence in string, unpaired lead surrogate");
-                    error.StartColumn = prevPos;
-                    PushError(error);
+                    PushError(MakeLeadSurrogateError("Invalid UTF-16 sequence in string, unpaired lead surrogate", prevLine, prevPos));
                     prev = 0;
                 }
                 AppendCodePoint(result, ch);
@@ -1004,9 +1021,7 @@ public sealed class GDScriptTokenizer
         }
         if (prev != 0)
         {
-            var error = MakeError("Invalid UTF-16 sequence in string, unpaired lead surrogate");
-            error.StartColumn = prevPos;
-            PushError(error);
+            PushError(MakeLeadSurrogateError("Invalid UTF-16 sequence in string, unpaired lead surrogate", prevLine, prevPos));
         }
 
         // Make the literal.

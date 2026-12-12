@@ -1,6 +1,6 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_analyzer.cpp (make_global_class_meta_type,
 // reduce_identifier_from_base, reduce_identifier, reduce_lambda, reduce_literal, reduce_preload, reduce_self,
-// reduce_subscript, reduce_ternary_op, reduce_type_test, reduce_unary_op), tag 4.7.2-stable. Godot Engine is
+// reduce_subscript, reduce_ternary_op, reduce_type_test, reduce_unary_op), tag 4.8-stable. Godot Engine is
 // MIT-licensed: Copyright (c) 2014-present Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;
@@ -145,7 +145,7 @@ public sealed partial class GDScriptAnalyzer
                     default:
                         if (_env.GetBuiltinMember(@base.BuiltinType, name) is { } prop)
                         {
-                            identifier.SetDatatype(TypeFromProperty(prop));
+                            identifier.SetDatatype(TypeFromProperty(prop, false, identifier));
                             return;
                         }
                         if (_env.HasBuiltinMethod(@base.BuiltinType, name))
@@ -288,7 +288,9 @@ public sealed partial class GDScriptAnalyzer
                 if (_env.GetPropertyInfo(native, name) is { } property)
                 {
                     var hasSetter = _env.HasPropertySetter(native, name);
-                    identifier.SetDatatype(TypeFromProperty(property, false, !hasSetter));
+                    var ptype = TypeFromProperty(property, false, identifier);
+                    ptype.IsReadOnly = !hasSetter;
+                    identifier.SetDatatype(ptype);
                     identifier.Source = IdentifierNode.IdentifierSource.InheritedVariable;
                 }
                 return;
@@ -375,8 +377,11 @@ public sealed partial class GDScriptAnalyzer
             case IdentifierNode.IdentifierSource.FunctionParameter:
                 identifier.SetDatatype(identifier.ParameterSource!.GetDatatype());
                 foundSource = true;
+                identifier.ParameterSource.Usages++;
                 break;
             case IdentifierNode.IdentifierSource.LocalConstant:
+                identifier.ConstantSource!.Usages++;
+                goto case IdentifierNode.IdentifierSource.MemberConstant;
             case IdentifierNode.IdentifierSource.MemberConstant:
                 identifier.SetDatatype(identifier.ConstantSource!.GetDatatype());
                 identifier.IsConstant = true;
@@ -397,6 +402,9 @@ public sealed partial class GDScriptAnalyzer
                 if (identifier.Source == IdentifierNode.IdentifierSource.MemberVariable)
                 {
                     MarkLambdaUseSelf();
+                }
+                if (identifier.Source != IdentifierNode.IdentifierSource.StaticVariable)
+                {
                     identifier.VariableSource!.Usages++;
                 }
                 identifier.SetDatatype(identifier.VariableSource!.GetDatatype());
@@ -409,6 +417,7 @@ public sealed partial class GDScriptAnalyzer
             case IdentifierNode.IdentifierSource.LocalIterator:
                 identifier.SetDatatype(identifier.BindSource!.GetDatatype());
                 foundSource = true;
+                identifier.BindSource.Usages++;
                 break;
             case IdentifierNode.IdentifierSource.LocalBind:
             {
@@ -416,6 +425,7 @@ public sealed partial class GDScriptAnalyzer
                 result.IsConstant = true;
                 identifier.SetDatatype(result);
                 foundSource = true;
+                identifier.BindSource.Usages++;
                 break;
             }
         }
@@ -680,7 +690,7 @@ public sealed partial class GDScriptAnalyzer
         }
 
         Variant resource = Variant.Nil;
-        if (preload.Path.ReducedValue.Type != VariantType.String)
+        if (!VariantOps.CanConvertStrict(preload.Path.ReducedValue.Type, VariantType.String))
         {
             PushError("Preloaded path must be a constant string.", preload.Path);
         }
@@ -1013,29 +1023,32 @@ public sealed partial class GDScriptAnalyzer
                         if (baseType.HasContainerElementType(0))
                         {
                             var keyType = baseType.GetContainerElementType(0);
-                            switch (index)
+                            if (!keyType.IsVariant() && keyType.IsHardType())
                             {
-                                // Null value will be treated as an empty object, allow.
-                                case VariantType.Nil:
-                                    error = keyType.BuiltinType != VariantType.Object;
-                                    break;
-                                // Objects are parsed for validity in a similar manner to container types.
-                                case VariantType.Object:
-                                    error = keyType.BuiltinType == VariantType.Object ? !keyType.CanReference(indexType, _env) : keyType.BuiltinType != VariantType.Nil;
-                                    break;
-                                // String and StringName interchangeable in this context.
-                                case VariantType.String:
-                                case VariantType.StringName:
-                                    error = keyType.BuiltinType != VariantType.StringName && keyType.BuiltinType != VariantType.String;
-                                    break;
-                                // Ints are valid indices for floats, but not the other way around.
-                                case VariantType.Int:
-                                    error = keyType.BuiltinType != VariantType.Int && keyType.BuiltinType != VariantType.Float;
-                                    break;
-                                // All other cases require the types to match exactly.
-                                default:
-                                    error = keyType.BuiltinType != index;
-                                    break;
+                                switch (index)
+                                {
+                                    // Null value will be treated as an empty object, allow.
+                                    case VariantType.Nil:
+                                        error = keyType.BuiltinType != VariantType.Object;
+                                        break;
+                                    // Objects are parsed for validity in a similar manner to container types.
+                                    case VariantType.Object:
+                                        error = keyType.BuiltinType == VariantType.Object ? !keyType.CanReference(indexType, _env) : keyType.BuiltinType != VariantType.Nil;
+                                        break;
+                                    // String and StringName interchangeable in this context.
+                                    case VariantType.String:
+                                    case VariantType.StringName:
+                                        error = keyType.BuiltinType != VariantType.StringName && keyType.BuiltinType != VariantType.String;
+                                        break;
+                                    // Ints are valid indices for floats, but not the other way around.
+                                    case VariantType.Int:
+                                        error = keyType.BuiltinType != VariantType.Int && keyType.BuiltinType != VariantType.Float;
+                                        break;
+                                    // All other cases require the types to match exactly.
+                                    default:
+                                        error = keyType.BuiltinType != index;
+                                        break;
+                                }
                             }
                         }
                         break;

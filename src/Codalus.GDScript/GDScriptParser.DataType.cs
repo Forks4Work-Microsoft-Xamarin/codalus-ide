@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_parser.h and gdscript_parser.cpp (GDScriptParser::DataType and the
-// parser's error and documentation records), tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present
+// parser's error and documentation records), tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present
 // Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // Godot's DataType is a value type (copied on assignment); this one is a class copied where Godot copies it
@@ -129,6 +129,15 @@ public sealed class DataType
 
     public bool IsHardType() => Source > TypeSource.Inferred;
 
+    public DataType AsHardType()
+    {
+        if (!IsSet() || HasNoType() || IsHardType())
+        {
+            return Copy();
+        }
+        return new DataType { Source = TypeSource.AnnotatedInferred, TypeKind = Kind.Variant };
+    }
+
     public string ToStringStrict() => IsHardType() ? ToString() : "Variant";
 
     /// <summary>A copy, as Godot copies a DataType on assignment.</summary>
@@ -142,7 +151,7 @@ public sealed class DataType
     }
 
     // Default DataType for container elements.
-    public static DataType GetVariantType() => new() { TypeKind = Kind.Variant, Source = TypeSource.Inferred };
+    public static DataType GetVariantType() => new() { TypeKind = Kind.Variant, Source = TypeSource.AnnotatedInferred };
 
     public void SetContainerElementType(int index, DataType type)
     {
@@ -478,6 +487,19 @@ public sealed record ParserError(string Message, int StartLine, int StartColumn,
 
     /// <summary>The 0-based UTF-16 offset of the error's end (not in Godot).</summary>
     public int EndOffset { get; init; }
+}
+
+/// <summary>
+/// A range of the source, which Godot passes as its start and end lines and columns (<c>p_start_line</c>,
+/// <c>p_start_column</c>, <c>p_end_line</c>, <c>p_end_column</c>), with the UTF-16 offsets this port keeps.
+/// </summary>
+public readonly record struct SourceRange(int StartLine, int StartColumn, int EndLine, int EndColumn, int StartOffset, int EndOffset)
+{
+    /// <summary>A node's extents.</summary>
+    public static SourceRange Of(Node node) => new(node.StartLine, node.StartColumn, node.EndLine, node.EndColumn, node.StartOffset, node.EndOffset);
+
+    /// <summary>A token's extents.</summary>
+    public static SourceRange Of(Token token) => new(token.StartLine, token.StartColumn, token.EndLine, token.EndColumn, token.StartOffset, token.EndOffset);
 }
 
 /// <summary>Godot's <c>GDScriptParser::ClassDocData</c> (an editor build's documentation comment of a class).</summary>

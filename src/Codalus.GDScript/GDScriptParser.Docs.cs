@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_parser.cpp (the TOOLS_ENABLED documentation comment parsing:
-// _process_doc_line, has_comment, parse_doc_comment, parse_class_doc_comment), tag 4.7.2-stable. Godot Engine is
+// _process_doc_line, has_comment, parse_doc_comment, parse_class_doc_comment), tag 4.8-stable. Godot Engine is
 // MIT-licensed: Copyright (c) 2014-present Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;
@@ -40,6 +40,10 @@ public sealed partial class GDScriptParser
                     // We want to replace `[br][br]` with `\n` (paragraph), so we move the trailing `[br]` here.
                     text = text[..^4]; // `-len("[br]")`.
                     line = "[br]" + line;
+                }
+                else if (!text.EndsWith('\n') && line.Length == 0)
+                {
+                    lineJoin = "\n";
                 }
                 else if (!text.EndsWith('\n'))
                 {

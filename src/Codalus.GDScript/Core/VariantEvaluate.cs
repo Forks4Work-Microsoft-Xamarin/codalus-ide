@@ -1,5 +1,5 @@
 // Ported from Godot Engine's core/variant/variant.cpp (can_convert, can_convert_strict, is_type_shared) and
-// variant_op.h (the operator evaluators), tag 4.7.2-stable. Godot Engine is MIT-licensed:
+// variant_op.h (the operator evaluators), tag 4.8-stable. Godot Engine is MIT-licensed:
 // Copyright (c) 2014-present Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;

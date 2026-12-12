@@ -3,7 +3,18 @@ namespace Codalus.GDScript;
 // Types of engine members, for GDScriptAnalysis's member lists: the same types the analyzer gives them.
 public sealed partial class GDScriptAnalyzer
 {
-    internal DataType TypeOfProperty(PropertyInfo property, bool isReadOnly) => TypeFromProperty(property, false, isReadOnly);
+    internal DataType TypeOfProperty(PropertyInfo property, bool isReadOnly)
+    {
+        // A class the API doesn't have is a Variant, without the error the analyzer reports for it.
+        var className = property.ClassName.Length == 0 ? "Object" : property.ClassName;
+        if (property.Type == VariantType.Object && !_env.IsGlobalClass(className) && !ClassExists(className))
+        {
+            return new DataType { Source = DataType.TypeSource.AnnotatedExplicit, TypeKind = DataType.Kind.Variant, BuiltinType = VariantType.Object, IsReadOnly = isReadOnly };
+        }
+        var type = TypeFromProperty(property, false, null);
+        type.IsReadOnly = isReadOnly;
+        return type;
+    }
 
     internal static DataType TypeOfMethod(MethodInfo method) => MakeCallableType(method);
 

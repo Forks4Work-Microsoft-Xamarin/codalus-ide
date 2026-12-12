@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_cache.h and gdscript_cache.cpp (GDScriptParserRef and the
-// parsers' cache), tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// parsers' cache), tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // Godot's cache is a singleton holding parsers and compiled scripts; this one belongs to a project (one per
@@ -367,8 +367,8 @@ public sealed class GDScriptCache
     }
 
     /// <summary>
-    /// Parses and analyzes a script as Godot's editor validates one: <paramref name="source"/> is its current text (an
-    /// unsaved editor), else the file is read. The script gets a parser of its own, as in Godot; the scripts it uses come
+    /// Parses, analyzes and lints a script as Godot's editor validates one (the linter runs when the analyzer found no
+    /// error): <paramref name="source"/> is its current text (an unsaved editor), else the file is read. The script gets a parser of its own, as in Godot; the scripts it uses come
     /// from the cache. When the script has parse errors, those are its errors, and with
     /// <paramref name="analyzeDespiteParseErrors"/> the analyzer still runs (as Godot's code completion does) so the
     /// tree has types. With <paramref name="forCompletion"/>, the source holds Godot's cursor mark (U+FFFF) and is parsed
@@ -383,7 +383,11 @@ public sealed class GDScriptCache
         var analyzer = new GDScriptAnalyzer(parser);
         if (parsed)
         {
-            analyzer.Analyze();
+            // As Godot's editor validates a script: the linter runs once the analyzer found no error.
+            if (analyzer.Analyze() == GodotError.Ok)
+            {
+                new GDScriptLinter(parser).Lint();
+            }
         }
         else if (analyzeDespiteParseErrors)
         {

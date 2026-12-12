@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_analyzer.cpp (resolve_node through resolve_return), tag
-// 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;
@@ -209,20 +209,10 @@ public sealed partial class GDScriptAnalyzer
 
         var defaultValueCount = 0;
 
-        var functionVisibleName = functionName;
-        if (functionName.Length == 0)
-        {
-            functionVisibleName = isLambda ? "<anonymous lambda>" : "<unknown function>";
-        }
-
         foreach (var parameter in function.Parameters)
         {
             ResolveParameter(parameter);
             methodInfo.Arguments.Add(parameter.GetDatatype().ToPropertyInfo(parameter.Identifier!.Name));
-            if (parameter.Usages == 0 && !parameter.Identifier.Name.StartsWith('_') && !function.IsAbstract)
-            {
-                _parser.PushWarning(parameter.Identifier, GDScriptWarning.Code.UnusedParameter, functionVisibleName, parameter.Identifier.Name);
-            }
             IsShadowing(parameter.Identifier, "function parameter", true);
 
             if (parameter.Initializer != null)
@@ -264,11 +254,6 @@ public sealed partial class GDScriptAnalyzer
                     TypeKind = DataType.Kind.Builtin,
                     BuiltinType = VariantType.Array,
                 });
-                _parser.PushWarning(rest, GDScriptWarning.Code.UntypedDeclaration, "Parameter", rest.Identifier!.Name);
-            }
-            if (rest.Usages == 0 && !rest.Identifier!.Name.StartsWith('_') && !function.IsAbstract)
-            {
-                _parser.PushWarning(rest.Identifier, GDScriptWarning.Code.UnusedParameter, functionVisibleName, rest.Identifier.Name);
             }
             IsShadowing(rest.Identifier!, "function parameter", true);
         }
@@ -291,7 +276,12 @@ public sealed partial class GDScriptAnalyzer
         else if (!isLambda && functionName == "_static_init")
         {
             // Static constructor.
-            function.SetDatatype(new DataType { TypeKind = DataType.Kind.Builtin, BuiltinType = VariantType.Nil });
+            function.SetDatatype(new DataType
+            {
+                TypeKind = DataType.Kind.Builtin,
+                BuiltinType = VariantType.Nil,
+                Source = DataType.TypeSource.AnnotatedInferred,
+            });
             if (function.ReturnType != null)
             {
                 var declaredReturn = ResolveDatatype(function.ReturnType);
@@ -444,9 +434,18 @@ public sealed partial class GDScriptAnalyzer
             }
         }
 
+        var functionVisibleName = functionName;
+        if (functionName.Length == 0)
+        {
+            functionVisibleName = isLambda ? "<anonymous lambda>" : "<unknown function>";
+        }
         if (function.ReturnType == null)
         {
-            _parser.PushWarning(function, GDScriptWarning.Code.UntypedDeclaration, "Function", functionVisibleName);
+            _parser.PushWarning(
+                new SourceRange(function.StartLine, function.StartColumn, function.HeaderEndLine, function.HeaderEndColumn, function.StartOffset, function.HeaderEndOffset),
+                GDScriptWarning.Code.UntypedDeclaration,
+                "Function",
+                functionVisibleName);
         }
 
         methodInfo.DefaultArguments.AddRange(function.DefaultArgValues);
@@ -501,6 +500,26 @@ public sealed partial class GDScriptAnalyzer
 
         ResolveSuite(function.Body);
 
+        var functionName = function.Identifier?.Name ?? "";
+        var functionVisibleName = functionName;
+        if (functionName.Length == 0)
+        {
+            functionVisibleName = isLambda ? "<anonymous lambda>" : "<unknown function>";
+        }
+
+        foreach (var parameter in function.Parameters)
+        {
+            if (parameter.Usages == 0 && !parameter.Identifier!.Name.StartsWith('_'))
+            {
+                _parser.PushWarning(parameter.Identifier, GDScriptWarning.Code.UnusedParameter, functionVisibleName, parameter.Identifier.Name);
+            }
+        }
+
+        if (function.IsVararg() && function.RestParameter!.Usages == 0 && !function.RestParameter.Identifier!.Name.StartsWith('_'))
+        {
+            _parser.PushWarning(function.RestParameter.Identifier, GDScriptWarning.Code.UnusedParameter, functionVisibleName, function.RestParameter.Identifier.Name);
+        }
+
         if (!function.GetDatatype().IsHardType() && function.Body.GetDatatype().IsSet())
         {
             // Use the suite inferred type if return isn't explicitly set.
@@ -510,43 +529,12 @@ public sealed partial class GDScriptAnalyzer
         {
             if (!function.Body.HasReturn && (isLambda || function.Identifier?.Name != "_init"))
             {
-                PushError("Not all code paths return a value.", function);
+                PushError("Not all code paths return a value.", function.ReturnType != null ? function.ReturnType : function);
             }
         }
 
         _parser.CurrentFunction = previousFunction;
         _staticContext = previousStaticContext;
-    }
-
-    private static void DecideSuiteType(Node suite, Node? statement)
-    {
-        if (statement == null)
-        {
-            return;
-        }
-        switch (statement.Type)
-        {
-            case NodeType.If:
-            case NodeType.For:
-            case NodeType.Match:
-            case NodeType.Pattern:
-            case NodeType.Return:
-            case NodeType.While:
-                // Use return or nested suite type as this suite type.
-                if (suite.GetDatatype().IsSet() && !suite.Datatype.EqualsType(statement.Datatype))
-                {
-                    // Mixed types.
-                    // TODO: This could use the common supertype instead.
-                    suite.Datatype.TypeKind = DataType.Kind.Variant;
-                    suite.Datatype.Source = DataType.TypeSource.Undetected;
-                }
-                else
-                {
-                    suite.SetDatatype(statement.GetDatatype());
-                    suite.Datatype.Source = DataType.TypeSource.Inferred;
-                }
-                break;
-        }
     }
 
     private void ResolveSuite(SuiteNode? suite, bool isRoot = true)
@@ -567,7 +555,68 @@ public sealed partial class GDScriptAnalyzer
 
             ResolveNode(stmt, isRoot);
             ResolvePendingLambdaBodies();
-            DecideSuiteType(suite, stmt);
+
+            // Decide the suite type. TODO: This could probably be simplified by doing this in `resolve_return` and applying it directly to `current_function`.
+
+            DataType statementType;
+            switch (stmt.Type)
+            {
+                case NodeType.If when ((IfNode)stmt).TrueBlock is { } subSuite:
+                    statementType = subSuite.GetDatatype();
+                    break;
+                case NodeType.For when ((ForNode)stmt).Loop is { } subSuite:
+                    statementType = subSuite.GetDatatype();
+                    break;
+                case NodeType.While when ((WhileNode)stmt).Loop is { } subSuite:
+                    statementType = subSuite.GetDatatype();
+                    break;
+                case NodeType.Return:
+                    statementType = stmt.GetDatatype();
+                    break;
+                default:
+                    continue;
+            }
+
+            // Use return or nested suite type as this suite type.
+            if (suite.GetDatatype().IsSet() && !suite.Datatype.EqualsType(statementType))
+            {
+                // Mixed types.
+                // TODO: This could use the common supertype instead.
+                suite.Datatype.TypeKind = DataType.Kind.Variant;
+                suite.Datatype.Source = DataType.TypeSource.Undetected;
+            }
+            else
+            {
+                suite.SetDatatype(statementType);
+                suite.Datatype.Source = DataType.TypeSource.Inferred;
+            }
+        }
+
+        foreach (var local in suite.Locals)
+        {
+            int usages;
+            GDScriptWarning.Code warning;
+            Node node;
+
+            switch (local.Type)
+            {
+                case SuiteNode.Local.LocalType.Variable:
+                    usages = local.Variable!.Usages;
+                    warning = GDScriptWarning.Code.UnusedVariable;
+                    node = local.Variable;
+                    break;
+                case SuiteNode.Local.LocalType.Constant:
+                    usages = local.Constant!.Usages;
+                    warning = GDScriptWarning.Code.UnusedLocalConstant;
+                    node = local.Constant;
+                    break;
+                default:
+                    continue;
+            }
+            if (usages == 0 && !local.Name.StartsWith('_'))
+            {
+                _parser.PushWarning(node, warning, local.Name);
+            }
         }
     }
 
@@ -749,13 +798,6 @@ public sealed partial class GDScriptAnalyzer
         const string Kind = "variable";
         ResolveAssignable(variable, Kind);
 
-        if (isLocal)
-        {
-            if (variable.Usages == 0 && !variable.Identifier!.Name.StartsWith('_'))
-            {
-                _parser.PushWarning(variable, GDScriptWarning.Code.UnusedVariable, variable.Identifier.Name);
-            }
-        }
         IsShadowing(variable.Identifier!, Kind, isLocal);
     }
 
@@ -764,13 +806,6 @@ public sealed partial class GDScriptAnalyzer
         const string Kind = "constant";
         ResolveAssignable(constant, Kind);
 
-        if (isLocal)
-        {
-            if (constant.Usages == 0 && !constant.Identifier!.Name.StartsWith('_'))
-            {
-                _parser.PushWarning(constant, GDScriptWarning.Code.UnusedLocalConstant, constant.Identifier.Name);
-            }
-        }
         IsShadowing(constant.Identifier!, Kind, isLocal);
     }
 
@@ -781,12 +816,10 @@ public sealed partial class GDScriptAnalyzer
         ReduceExpression(node.Condition);
 
         ResolveSuite(node.TrueBlock);
-        node.SetDatatype(node.TrueBlock?.GetDatatype() ?? new DataType());
 
         if (node.FalseBlock != null)
         {
             ResolveSuite(node.FalseBlock);
-            DecideSuiteType(node, node.FalseBlock);
         }
     }
 
@@ -950,7 +983,6 @@ public sealed partial class GDScriptAnalyzer
         }
 
         ResolveSuite(node.Loop);
-        node.SetDatatype(node.Loop?.GetDatatype() ?? new DataType());
         if (node.Variable != null)
         {
             IsShadowing(node.Variable, "\"for\" iterator variable", true);
@@ -961,7 +993,6 @@ public sealed partial class GDScriptAnalyzer
     {
         ReduceExpression(node.Condition);
         ResolveSuite(node.Loop);
-        node.SetDatatype(node.Loop?.GetDatatype() ?? new DataType());
     }
 
     private void ResolveAssert(AssertNode node)
@@ -981,8 +1012,6 @@ public sealed partial class GDScriptAnalyzer
         {
             return;
         }
-
-        node.SetDatatype(node.Condition.GetDatatype());
 
         if (node.Condition.IsConstant)
         {
@@ -1004,8 +1033,6 @@ public sealed partial class GDScriptAnalyzer
         foreach (var branch in node.Branches)
         {
             ResolveMatchBranch(branch, node.Test);
-
-            DecideSuiteType(node, branch);
         }
     }
 
@@ -1030,7 +1057,16 @@ public sealed partial class GDScriptAnalyzer
 
         ResolveSuite(branch.Block);
 
-        DecideSuiteType(branch, branch.Block);
+        if (branch.Patterns.Count == 1)
+        {
+            foreach (var (_, bind) in branch.Patterns[0].Binds)
+            {
+                if (bind.Usages == 0 && !bind.Name.StartsWith('_'))
+                {
+                    _parser.PushWarning(bind, GDScriptWarning.Code.UnusedVariable, bind.Name);
+                }
+            }
+        }
     }
 
     private void ResolveMatchPattern(PatternNode? pattern, ExpressionNode? matchTest)
@@ -1040,15 +1076,12 @@ public sealed partial class GDScriptAnalyzer
             return;
         }
 
-        var result = new DataType();
-
         switch (pattern.Pattern)
         {
             case PatternNode.PatternType.Literal:
                 if (pattern.Literal != null)
                 {
                     ReduceLiteral(pattern.Literal);
-                    result = pattern.Literal.GetDatatype();
                 }
                 break;
             case PatternNode.PatternType.Expression:
@@ -1056,7 +1089,6 @@ public sealed partial class GDScriptAnalyzer
                 {
                     ExpressionNode? expr = pattern.Expression;
                     ReduceExpression(expr);
-                    result = expr.GetDatatype();
                     if (!expr.IsConstant)
                     {
                         while (expr != null && expr.Type == NodeType.Subscript)
@@ -1072,6 +1104,8 @@ public sealed partial class GDScriptAnalyzer
                 }
                 break;
             case PatternNode.PatternType.Bind:
+            {
+                var result = new DataType();
                 if (matchTest != null)
                 {
                     result = matchTest.GetDatatype();
@@ -1084,19 +1118,14 @@ public sealed partial class GDScriptAnalyzer
                 {
                     pattern.Bind.SetDatatype(result);
                     IsShadowing(pattern.Bind, "pattern bind", true);
-                    if (pattern.Bind.Usages == 0 && !pattern.Bind.Name.StartsWith('_'))
-                    {
-                        _parser.PushWarning(pattern.Bind, GDScriptWarning.Code.UnusedVariable, pattern.Bind.Name);
-                    }
                 }
                 break;
+            }
             case PatternNode.PatternType.Array:
                 foreach (var element in pattern.Array)
                 {
                     ResolveMatchPattern(element, null);
-                    DecideSuiteType(pattern, element);
                 }
-                result = pattern.GetDatatype();
                 break;
             case PatternNode.PatternType.Dictionary:
                 foreach (var pair in pattern.Dictionary)
@@ -1113,18 +1142,13 @@ public sealed partial class GDScriptAnalyzer
                     if (pair.ValuePattern != null)
                     {
                         ResolveMatchPattern(pair.ValuePattern, null);
-                        DecideSuiteType(pattern, pair.ValuePattern);
                     }
                 }
-                result = pattern.GetDatatype();
                 break;
             case PatternNode.PatternType.Wildcard:
             case PatternNode.PatternType.Rest:
-                result.TypeKind = DataType.Kind.Variant;
                 break;
         }
-
-        pattern.SetDatatype(result);
     }
 
     private void ResolveReturn(ReturnNode node)
@@ -1199,10 +1223,6 @@ public sealed partial class GDScriptAnalyzer
             {
                 node.UseConversion = true;
                 MarkNodeUnsafe(node);
-                if (!IsTypeCompatible(expectedType, result, true, node))
-                {
-                    DowngradeNodeTypeSource(node);
-                }
             }
             else if (!IsTypeCompatible(expectedType, result, true, node))
             {

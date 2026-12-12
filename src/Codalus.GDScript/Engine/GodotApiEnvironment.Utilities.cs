@@ -1,6 +1,6 @@
 // Ported from Godot Engine's core/variant/variant_utility.cpp (the utility functions' kinds, argument checks and the
 // math functions the analyzer folds) and modules/gdscript/gdscript_utility_functions.cpp (GDScript's own utility
-// functions), tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// functions), tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 using System.Globalization;
@@ -544,12 +544,12 @@ public sealed partial class GodotApiEnvironment
                 {
                     return VariantOps.Opaque(VariantType.String);
                 }
-                if (args[0].AsInt() is < 0 or > uint.MaxValue)
+                if (args[0].AsInt() is var code && (code <= 0 || (code & 0xFFFFF800) == 0xD800 || code > 0x10FFFF))
                 {
                     error.Error = CallError.ErrorKind.InvalidArgument;
                     error.Argument = 0;
                     error.Expected = (int)VariantType.Int;
-                    return "Expected an integer between 0 and 2^32 - 1.";
+                    return $"{FormatNumber(code)} is not a valid character code.";
                 }
                 return CharFromCode(args[0].AsInt());
             case "ord":
@@ -596,7 +596,7 @@ public sealed partial class GodotApiEnvironment
                     error.Error = CallError.ErrorKind.InvalidArgument;
                     error.Argument = 1;
                     error.Expected = (int)VariantType.Int;
-                    return "Invalid type argument to convert(), use TYPE_* constants.";
+                    return "Invalid type argument for convert(), use TYPE_* constants.";
                 }
                 return VariantOps.Convert(args[0], (VariantType)type);
             }

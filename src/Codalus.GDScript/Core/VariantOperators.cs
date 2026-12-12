@@ -1,4 +1,4 @@
-// Ported from Godot Engine's core/variant/variant_op.cpp and variant_op.h (the operator table), tag 4.7.2-stable.
+// Ported from Godot Engine's core/variant/variant_op.cpp and variant_op.h (the operator table), tag 4.8-stable.
 // Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
@@ -614,6 +614,7 @@ public static partial class VariantOps
             (O.Less, T.Vector4I, T.Vector4I, T.Bool, E.Less),
             (O.Less, T.Rid, T.Rid, T.Bool, E.Less),
             (O.Less, T.Array, T.Array, T.Bool, E.Less),
+            (O.LessEqual, T.Bool, T.Bool, T.Bool, E.LessEqual),
             (O.LessEqual, T.Int, T.Int, T.Bool, E.LessEqual),
             (O.LessEqual, T.Int, T.Float, T.Bool, E.LessEqual),
             (O.LessEqual, T.Float, T.Int, T.Bool, E.LessEqual),
@@ -643,6 +644,7 @@ public static partial class VariantOps
             (O.Greater, T.Vector4I, T.Vector4I, T.Bool, E.Greater),
             (O.Greater, T.Rid, T.Rid, T.Bool, E.Greater),
             (O.Greater, T.Array, T.Array, T.Bool, E.Greater),
+            (O.GreaterEqual, T.Bool, T.Bool, T.Bool, E.GreaterEqual),
             (O.GreaterEqual, T.Int, T.Int, T.Bool, E.GreaterEqual),
             (O.GreaterEqual, T.Int, T.Float, T.Bool, E.GreaterEqual),
             (O.GreaterEqual, T.Float, T.Int, T.Bool, E.GreaterEqual),

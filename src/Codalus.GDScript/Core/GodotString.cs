@@ -1,5 +1,5 @@
 // The string and character helpers of Godot's core (core/string/ustring.cpp, core/string/char_utils.h) that the GDScript
-// front end calls, at the tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine
+// front end calls, at the tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine
 // contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 using System.Globalization;

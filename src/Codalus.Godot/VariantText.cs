@@ -32,7 +32,7 @@ public sealed record GodotTag(string Name, ImmutableArray<KeyValuePair<string, G
 }
 
 /// <summary>
-/// Godot's text Variant syntax, ported from <c>core/variant/variant_parser.cpp</c> (Godot 4.7.2, MIT): the tokenizer
+/// Godot's text Variant syntax, ported from <c>core/variant/variant_parser.cpp</c> (Godot 4.8, MIT): the tokenizer
 /// (<c>get_token</c>), values (<c>parse_value</c>, kept as written rather than built into engine objects), tags
 /// (<c>_parse_tag</c>, simple or with fields) and the loop of tags and assignments the text formats are made of
 /// (<c>parse_tag_assign_eof</c>). Errors carry Godot's own messages.

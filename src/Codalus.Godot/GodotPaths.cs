@@ -5,7 +5,7 @@ namespace Codalus.Godot;
 
 /// <summary>
 /// <c>res://</c> paths: the game folder's files as Godot names them, always with <c>/</c> and case-sensitive (an exported
-/// game's PCK is, whatever the system the game was made on). Ported from Godot 4.7.2's <c>String::simplify_path</c>,
+/// game's PCK is, whatever the system the game was made on). Ported from Godot 4.8's <c>String::simplify_path</c>,
 /// <c>get_base_dir</c> and <c>path_join</c> (<c>core/string/ustring.cpp</c>, MIT).
 /// </summary>
 public static class GodotPaths
@@ -121,7 +121,7 @@ public static class GodotPaths
 }
 
 /// <summary>
-/// A node path (<c>core/string/node_path.cpp</c>, Godot 4.7.2): names separated by <c>/</c>, absolute from <c>/</c>, and
+/// A node path (<c>core/string/node_path.cpp</c>, Godot 4.8): names separated by <c>/</c>, absolute from <c>/</c>, and
 /// after the first <c>:</c> the subnames (properties), which <c>get_node</c> ignores. A name may be <c>.</c>, <c>..</c>
 /// or a scene-unique <c>%Name</c>.
 /// </summary>

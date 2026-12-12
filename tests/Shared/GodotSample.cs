@@ -5,7 +5,7 @@ using Codalus.Platform;
 namespace Codalus.Tests;
 
 /// <summary>
-/// Godot for the tests that run a game (ADR 0121): <c>CODALUS_GODOT</c>, the .NET build of Godot 4.7.2 that
+/// Godot for the tests that run a game (ADR 0121): <c>CODALUS_GODOT</c>, the .NET build of Godot 4.8 that
 /// <c>eng/get-godot.sh</c> fetches. Those tests skip without it locally and fail without it in CI, as the other
 /// prerequisites' do; <see cref="CopyAsync"/> puts <c>samples/Godot</c> in a temp folder, built and imported.
 /// </summary>
@@ -19,7 +19,7 @@ internal static class GodotSample
         Environment.GetEnvironmentVariable("CODALUS_GODOT") is { Length: > 0 } path && File.Exists(path) ? path
             : Fetched() is { } fetched ? fetched
             : Environment.GetEnvironmentVariable("CI") == "true"
-                ? throw new InvalidOperationException("Godot was not found: run eng/get-godot.sh (or point CODALUS_GODOT at a Godot 4.7 .NET build).")
+                ? throw new InvalidOperationException("Godot was not found: run eng/get-godot.sh (or point CODALUS_GODOT at a Godot 4.8 .NET build).")
                 : null;
 
     /// <summary>The Godot of <c>eng/get-godot.sh</c>: <c>.work/godot</c>, its executable named in <c>.work/godot/.executable</c>.</summary>

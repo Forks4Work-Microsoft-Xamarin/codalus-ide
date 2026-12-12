@@ -24,7 +24,7 @@ GDScript's tooling lives inside Godot's editor (a TCP language server on port 60
 **GDScript.**
 
 - **A language host of its own**, `codalus-gdscripthost` (`src/Codalus.GDScript.Host`), out of process behind the LSP bridge like the markup host, started for `.gd` files. Its engine is a library, `src/Codalus.GDScript`, with no UI dependencies.
-- **A port of Godot's own GDScript front end**: its tokenizer, parser and static analyzer (`modules/gdscript` at the tag `4.7.2-stable`, MIT), translated to C#, so errors and warnings are Godot's own, worded as Godot words them. Godot's test scripts (`modules/gdscript/tests/scripts`, with their expected output) are the port's tests. A later Godot release is followed by porting its changes, tag to tag.
+- **A port of Godot's own GDScript front end**: its tokenizer, parser and static analyzer (`modules/gdscript` at the tag `4.8-stable`, MIT; 4.7.2-stable before the 2026-12-12 amendment), translated to C#, so errors and warnings are Godot's own, worded as Godot words them. Godot's test scripts (`modules/gdscript/tests/scripts`, with their expected output) are the port's tests. A later Godot release is followed by porting its changes, tag to tag.
 - **The engine's API** (classes, methods, properties, signals, constants, enums, built-in types, `@GlobalScope` and `@GDScript`) comes from Godot's class reference (`doc/classes/*.xml`, MIT), compiled by `eng/godot-api.py` into a compact file the host carries (`godot-api.json.gz`, one class a line inside, so two versions compare with `zcat`), with the descriptions hover shows. A project's own C# classes, autoloads and `class_name` scripts are read from the project.
 - **Features**: diagnostics, completion, hover, signature help, go to definition, find references, rename, document and workspace symbols, folding, and formatting that only changes whitespace, checked by re-tokenizing.
 - **Godot's messages stay in English**, as the compiler's do (`docs/translating.md`): Godot doesn't translate them. The host's own words (completion details, hover headings) are localized like the other hosts'.
@@ -34,3 +34,11 @@ GDScript's tooling lives inside Godot's editor (a TCP language server on port 60
 - Godot's executable is a prerequisite of the Godot tests that run a game: they skip locally without it and fail without it in CI, where `eng/get-godot.sh` fetches a SHA-pinned release.
 - Not in this round: debugging GDScript (Godot's remote debugger protocol), the shader compiler's checks, Godot's test frameworks (GdUnit4, GUT), the running game's scene tree, and Hot Reload into the game. The roadmap's Godot milestone lists them.
 - Each Godot release the IDE follows means porting the front end's changes and regenerating `godot-api.json.gz`; the version the host speaks is shown in its hover and in Help → Check Environment.
+
+## Amendment (2026-12-12): Godot 4.8
+
+The IDE follows Godot 4.8-stable, as the Consequences above foresee.
+
+- **The front end and the formats**: the GDScript tokenizer, parser and analyzer, and the text formats `src/Codalus.Godot` reads (`variant_parser.cpp`, `config_file.cpp`, `resource_format_text.cpp`, `project_settings.cpp`), ported from the 4.7.2-stable → 4.8-stable diff; Godot's test scripts copied again from 4.8-stable, every one passing; `godot-api.json.gz` regenerated from 4.8's class reference.
+- **.NET 10 for games**: Godot 4.8's editor and SDK need `net10.0` (`ProjectGenerator.GodotMinimumRequiredTfm`; GodotSharp 4.8.0 is built for it), where 4.4 to 4.7 used `net8.0`. New Project's Godot Game gives a game the framework Godot's editor gives that release (`GodotTemplates.FrameworkOf`), and makes it for 4.8 when no Godot is found; `samples/Godot` is a 4.8 game on `net10.0`.
+- **Tests and CI**: `eng/get-godot.sh` fetches 4.8-stable's .NET builds, SHA-256 pinned and checked against the release's SHA-512 list. 4.8 has no universal macOS build, so the script picks Apple silicon's or the Intel Mac's.

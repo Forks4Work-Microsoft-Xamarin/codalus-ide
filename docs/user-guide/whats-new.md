@@ -18,7 +18,7 @@ Codalus IDE 1.0 is the first stable release. Since the first preview, 0.1.0, it 
 - **XAML depth**: XAML Hot Reload, rename across C# and XAML, XAML refactorings, failed bindings in the Error List and XAML breakpoints, for Avalonia, and for WPF on Windows ([avalonia.md](avalonia.md#xaml-hot-reload)).
 - **.NET 11**: Codalus IDE runs on it, with its C# 15 compiler in the editor.
 - **Godot games** (from 1.4): Godot 4 games in C# and GDScript open, run and debug with the Godot you installed; New Project's **Godot Game** makes a C# game ([godot.md](godot.md)).
-- **GDScript** (from 1.4): Godot projects' scripts with Godot's errors and warnings as you type, completion, Quick Info from the Godot 4.7.2 class reference, Go to Definition, Find All References, rename and formatting ([gdscript.md](gdscript.md)).
+- **GDScript** (from 1.4): Godot projects' scripts with Godot's errors and warnings as you type, completion, Quick Info from the Godot 4.8 class reference, Go to Definition, Find All References, rename and formatting ([gdscript.md](gdscript.md)).
 
 **Remote development**
 - Open a folder on another machine over SSH, in WSL, in a container or in a Dev Container: the build, the language services, terminals and the debugger run there ([remote.md](remote.md)).

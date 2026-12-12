@@ -212,7 +212,7 @@ Solution Explorer's **Add → New Project…** (on the solution or a solution fo
 
 **File → New → Solution…** opens New Project on **Blank Solution**: a solution name, a location and trust.
 
-**Godot Game** (C#, project type Games) makes a [Godot 4 game](godot.md#making-a-game) without Godot's editor: `project.godot`, a main scene, its script `Main.cs` and the C# project, on the Godot.NET.Sdk of the Godot that Codalus IDE finds (4.7.2 when it finds none, which Create's output says). Codalus IDE writes it itself rather than with `dotnet new`, and `F5` runs it in Godot.
+**Godot Game** (C#, project type Games) makes a [Godot 4 game](godot.md#making-a-game) without Godot's editor: `project.godot`, a main scene, its script `Main.cs` and the C# project, on the Godot.NET.Sdk of the Godot that Codalus IDE finds (4.8.0 when it finds none, which Create's output says). Codalus IDE writes it itself rather than with `dotnet new`, and `F5` runs it in Godot.
 
 ### Keys
 

@@ -10,7 +10,7 @@ namespace Codalus.Workbench.Godot;
 /// <param name="Source">Where it was found: <c>setting</c>, <c>CODALUS_GODOT</c>, <c>GODOT</c>, <c>PATH</c> or <c>installed</c>.</param>
 public sealed record GodotInstallation(string Executable, string Source)
 {
-    /// <summary>What <c>godot --version</c> says (<c>4.7.2.stable.mono.official.ed1daf0bf</c>), or null when it didn't answer.</summary>
+    /// <summary>What <c>godot --version</c> says (<c>4.8.stable.mono.official.6b1d9928d</c>), or null when it didn't answer.</summary>
     public string? Version { get; init; }
 
     /// <summary>
@@ -94,7 +94,7 @@ public sealed class GodotLocator(PlatformKind platform, Func<string, string?> en
     public string? MissingConfigured() =>
         Configured().Select(c => c.Path).FirstOrDefault() is { } path && Resolve(path) is null ? path : null;
 
-    /// <summary>What <c>godot --version</c> prints first (<c>4.7.2.stable.mono.official.ed1daf0bf</c>), cached until the executable changes.</summary>
+    /// <summary>What <c>godot --version</c> prints first (<c>4.8.stable.mono.official.6b1d9928d</c>), cached until the executable changes.</summary>
     public async Task<string?> VersionAsync(string executable, CancellationToken cancellationToken)
     {
         DateTime written;
@@ -129,12 +129,12 @@ public sealed class GodotLocator(PlatformKind platform, Func<string, string?> en
 
     /// <summary>
     /// The version in <c>godot --version</c>'s output: its first line that starts with a version number
-    /// (<c>4.7.2.stable.mono.official.ed1daf0bf</c>); Godot may print warnings around it.
+    /// (<c>4.8.stable.mono.official.6b1d9928d</c>); Godot may print warnings around it.
     /// </summary>
     public static string? ParseVersion(string output) =>
         output.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 2 && char.IsAsciiDigit(l[0]) && l.Contains('.', StringComparison.Ordinal) && !l.Contains(' ', StringComparison.Ordinal));
 
-    /// <summary>The release in a version (<c>4.7.2.stable.mono.official.ed1daf0bf</c> → 4.7.2), or null.</summary>
+    /// <summary>The release in a version (<c>4.8.stable.mono.official.6b1d9928d</c> → 4.8), or null.</summary>
     public static Version? ReleaseOf(string? version)
     {
         if (version is null)
@@ -208,7 +208,7 @@ public sealed class GodotLocator(PlatformKind platform, Func<string, string?> en
                 }
             }
 
-            // Godot's own downloads keep their names: Godot_v4.7.2-stable_mono_linux.x86_64, Godot_v4.7.2-stable_mono_win64.exe.
+            // Godot's own downloads keep their names: Godot_v4.8-stable_mono_linux.x86_64, Godot_v4.8-stable_mono_win64.exe.
             foreach (var download in Downloads(folder))
             {
                 yield return (download, "PATH");

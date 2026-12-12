@@ -36,6 +36,18 @@ public sealed class GodotTemplatesTests : IDisposable
     }
 
     [Theory]
+    [InlineData(4, 6, 1, "net8.0")]
+    [InlineData(4, 7, 2, "net8.0")]
+    [InlineData(4, 8, 0, "net10.0")] // Godot 4.8's editor and SDK need .NET 10
+    [InlineData(4, 9, 0, "net10.0")]
+    public void The_framework_is_the_one_godots_editor_gives_that_release(int major, int minor, int build, string framework)
+    {
+        Assert.Equal(framework, GodotTemplates.FrameworkOf(new Version(major, minor, build)));
+        var csproj = GodotTemplates.Files("Game", new Version(major, minor, build)).Single(f => f.Path == "Game.csproj").Text;
+        Assert.Contains($"<TargetFramework>{framework}</TargetFramework>", csproj, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(4, 7, 2, "4.7.2")]
     [InlineData(4, 8, -1, "4.8.0")] // Godot 4.8's version says 4.8.stable
     public void The_sdk_is_the_godot_release(int major, int minor, int build, string sdk) =>
@@ -80,8 +92,9 @@ public sealed class GodotTemplatesTests : IDisposable
         Assert.Contains("for the Godot found, 4.6.1", found.Log, StringComparison.Ordinal);
 
         var none = await CreateAsync(new NewProjectService(cli) { GodotRelease = _ => Task.FromResult<Version?>(null) }, row, "None");
-        Assert.Contains("Godot.NET.Sdk/4.7.2", File.ReadAllText(none.ProjectPath!), StringComparison.Ordinal);
-        Assert.Contains("No Godot was found, so its project uses Godot.NET.Sdk 4.7.2", none.Log, StringComparison.Ordinal);
+        Assert.Contains("Godot.NET.Sdk/4.8.0", File.ReadAllText(none.ProjectPath!), StringComparison.Ordinal);
+        Assert.Contains("<TargetFramework>net10.0</TargetFramework>", File.ReadAllText(none.ProjectPath!), StringComparison.Ordinal);
+        Assert.Contains("No Godot was found, so its project uses Godot.NET.Sdk 4.8.0", none.Log, StringComparison.Ordinal);
     }
 
     private Task<NewProjectResult> CreateAsync(NewProjectService service, ProjectTemplateGroup row, string name) =>

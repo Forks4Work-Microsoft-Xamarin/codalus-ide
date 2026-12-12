@@ -1,6 +1,6 @@
 # GDScript
 
-Codalus IDE edits GDScript, the scripting language of the Godot engine, with a language service of its own (`codalus-gdscripthost`). It knows the engine's API from the class reference of Godot 4.7.2, which ships inside it, so it works without Godot installed and without a network connection.
+Codalus IDE edits GDScript, the scripting language of the Godot engine, with a language service of its own (`codalus-gdscripthost`). It knows the engine's API from the class reference of Godot 4.8, which ships inside it, so it works without Godot installed and without a network connection.
 
 ## When it starts
 
@@ -24,7 +24,7 @@ The service's own words (completion's descriptions, Quick Info's headings, Renam
 
 ## The class reference
 
-The engine's classes, built-in types, singletons, global functions, constants and annotations come from the class reference of **Godot 4.7.2**. A project for an older Godot 4 still works: completion may offer a member your Godot doesn't have yet, which Godot reports when it runs the script.
+The engine's classes, built-in types, singletons, global functions, constants and annotations come from the class reference of **Godot 4.8**. A project for an older Godot 4 still works: completion may offer a member your Godot doesn't have yet, which Godot reports when it runs the script.
 
 ## Limits
 

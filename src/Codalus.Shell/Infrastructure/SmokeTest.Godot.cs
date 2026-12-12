@@ -30,6 +30,18 @@ internal sealed partial class SmokeTest
             return;
         }
 
+        if (godot is not { HasDotnet: true })
+        {
+            // CI requires Godot's .NET build: without one each step waited its 600 s for a game that never started, F5's
+            // "Godot wasn't found" only in a toast (the packages jobs' first nightly with these steps, run 49008974834).
+            var missing = godot is null
+                ? "CI has no Godot: CODALUS_GODOT isn't set and none was found (the job's setup needs godot: true, eng/get-godot.sh)."
+                : $"CI's Godot at {godot.Executable} is its standard build, which can't run C# games (eng/get-godot.sh gets the .NET build).";
+            await StepAsync("godot.run", "ADR 0121", GodotRunTitle, () => throw new InvalidOperationException(missing), "build.solution").ConfigureAwait(true);
+            await StepAsync("godot.newGame", "ADR 0121", GodotNewGameTitle, () => throw new InvalidOperationException(missing), "build.solution").ConfigureAwait(true);
+            return;
+        }
+
         await StepAsync("godot.run", "ADR 0121", GodotRunTitle, GodotRunStepAsync, "build.solution").ConfigureAwait(true);
         await StepAsync("godot.newGame", "ADR 0121", GodotNewGameTitle, GodotNewGameStepAsync, "build.solution").ConfigureAwait(true);
     }

@@ -378,6 +378,13 @@ WSL (20 cores, Release, their projects at once, 55 rounds) and the web rows' on 
 
 ## Not flakes, but red runs
 
+- **The package jobs without Godot** (the dispatched nightly 49008974834, 2026-12-12, the first with the Godot steps,
+  added 2026-12-10; pull requests don't run the package jobs): in `packages (windows-11-arm, win-arm64)` and
+  `packages (windows-latest, win-x64)`, `godot.run` and `godot.newGame` each "Timed out after 600 s", the Debug Console
+  ending with the game's build, and a later step's hidden toast saying "Could not start debugging GodotSample: Godot
+  wasn't found". The package jobs' setup never installed Godot (`godot: true` was only on the test and smoke jobs), and
+  CI's smoke test runs the Godot steps without one by design. Fixed: the package jobs install it, and without Godot in
+  CI the steps fail at once, saying why (`SmokeTest.GodotStepsAsync`).
 - **A runner image without `unzip`** (the dispatched nightly 48679296099, 2026-12-11): `test (windows-latest, shell-1)`
   stopped in setup, "eng/get-netcoredbg.sh: line 81: unzip: command not found", eight minutes in, and cancelled the
   rest. netcoredbg's cache had expired, so the script downloaded its Windows zip, and that day's `windows-latest` image

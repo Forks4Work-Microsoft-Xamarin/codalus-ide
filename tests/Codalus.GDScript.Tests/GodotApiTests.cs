@@ -8,10 +8,10 @@ public sealed class GodotApiTests
     private static GodotApi Api => GodotApi.Load();
 
     [Fact]
-    public void It_is_Godot_4_7_2()
+    public void It_is_Godot_4_8()
     {
-        Assert.Equal("4.7.2-stable", Api.Tag);
-        Assert.Equal("4.7.2.stable", Api.Version);
+        Assert.Equal("4.8-stable", Api.Tag);
+        Assert.Equal("4.8.stable", Api.Version);
         Assert.Same(Api, GodotApi.Load());
     }
 

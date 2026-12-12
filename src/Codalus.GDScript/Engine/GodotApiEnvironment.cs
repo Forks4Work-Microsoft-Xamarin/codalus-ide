@@ -1,7 +1,7 @@
 // The engine as the GDScript analyzer asks about it, answered from Godot's class reference (GodotApi) and the project:
 // ClassDB (core/object/class_db.cpp), the Variant API (core/variant/variant_call.cpp, variant_construct.cpp,
 // variant_utility.cpp), CoreConstants (core/core_constants.cpp), Engine's singletons, ScriptServer's global classes,
-// ProjectSettings' autoloads and ResourceLoader, at the tag 4.7.2-stable. Godot Engine is MIT-licensed:
+// ProjectSettings' autoloads and ResourceLoader, at the tag 4.8-stable. Godot Engine is MIT-licensed:
 // Copyright (c) 2014-present Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // The class reference has what ClassDB has for scripts, except whether a class is abstract: that list is taken from the
@@ -664,26 +664,35 @@ public sealed partial class GodotApiEnvironment : IGodotEnvironment
         return VariantOps.Opaque(type);
     }
 
-    // Godot 4.7.2's GDREGISTER_ABSTRACT_CLASS classes (core, scene, servers and editor).
+    // Godot 4.8's GDREGISTER_ABSTRACT_CLASS classes (core, scene, servers, editor, modules and platform/web): the classes
+    // of the API file, which has the modules' and platforms' class references too.
     private static readonly HashSet<string> s_abstractClasses = new(StringComparer.Ordinal)
     {
-        "AccessibilityServer", "AnimationMixer", "AudioEffectSpectrumAnalyzerInstance", "AudioStreamGeneratorPlayback",
-        "AudioStreamPlaybackPolyphonic", "BaseMaterial3D", "CanvasItem", "ChainIK3D", "CollisionObject2D",
-        "CollisionObject3D", "CompressedTextureLayered", "DirAccess", "DisplayServer", "EditorDebuggerSession",
-        "EditorExportPlatform", "EditorExportPlatformAppleEmbedded", "EditorExportPlatformPC", "EditorExportPreset",
-        "EditorFileSystem", "EditorInterface", "EditorResourcePreview", "EditorToaster", "EditorUndoRedoManager",
-        "FileAccess", "FileSystemDock", "Font", "GDExtensionManager", "GPUParticlesAttractor3D", "GPUParticlesCollision3D",
+        "AccessibilityServer", "AnimationMixer", "AnimationNodeObserver", "AudioEffectSpectrumAnalyzerInstance",
+        "AudioStreamGeneratorPlayback", "AudioStreamPlaybackInteractive", "AudioStreamPlaybackPlaylist",
+        "AudioStreamPlaybackPolyphonic", "AudioStreamPlaybackSynchronized", "BaseMaterial3D", "CSGPrimitive3D",
+        "CSGShape3D", "CanvasItem", "ChainIK3D", "CollisionObject2D", "CollisionObject3D", "CompressedTextureLayered",
+        "DirAccess", "DisplayServer", "ENetPacketPeer", "EditorDebuggerSession", "EditorExportPlatform",
+        "EditorExportPlatformAppleEmbedded", "EditorExportPlatformPC", "EditorExportPreset", "EditorFileSystem",
+        "EditorInterface", "EditorResourcePreview", "EditorToaster", "EditorUndoRedoManager", "FileAccess",
+        "FileSystemDock", "Font", "GDExtensionManager", "GPUParticlesAttractor3D", "GPUParticlesCollision3D",
         "GodotInstance", "IKModifier3D", "IP", "ImageFormatLoader", "ImageTextureLayered", "Input", "InputEvent",
-        "InputEventFromWindow", "InputEventGesture", "InputEventMouse", "InputEventWithModifiers", "InstancePlaceholder",
-        "IterateIK3D", "Joint2D", "Joint3D", "Light2D", "Light3D", "Lightmapper", "MultiplayerAPI", "MultiplayerPeer",
-        "NavigationServer2D", "NavigationServer3D", "Node3DGizmo", "Occluder3D", "PackedDataContainerRef", "PacketPeer",
-        "PhysicsBody2D", "PhysicsBody3D", "PhysicsDirectBodyState2D", "PhysicsDirectBodyState3D",
+        "InputEventFromWindow", "InputEventGesture", "InputEventMouse", "InputEventWithModifiers",
+        "InstancePlaceholder", "IterateIK3D", "JavaScriptBridge", "JavaScriptObject", "Joint2D", "Joint3D", "Light2D",
+        "Light3D", "Lightmapper", "LineBase3D", "MultiplayerAPI", "MultiplayerPeer", "NavigationServer2D",
+        "NavigationServer3D", "Node3DGizmo", "Noise", "Occluder3D", "OpenXRBindingModifier", "OpenXRCompositionLayer",
+        "OpenXRFutureResult", "OpenXRHapticBase", "OpenXRInteractionProfileEditorBase", "PackedDataContainerRef",
+        "PacketPeer", "PhysicsBody2D", "PhysicsBody3D", "PhysicsDirectBodyState2D", "PhysicsDirectBodyState3D",
         "PhysicsDirectSpaceState2D", "PhysicsDirectSpaceState3D", "PhysicsServer2D", "PhysicsServer3D",
         "PlaceholderTextureLayered", "RenderData", "RenderSceneBuffers", "RenderSceneData", "RenderingDevice",
-        "RenderingServer", "ResourceImporter", "ResourceUID", "SceneState", "SceneTreeTimer", "Script", "ScriptEditor",
-        "ScriptEditorBase", "ScriptLanguage", "ScrollBar", "Separator", "Shader", "Shape2D", "Shape3D", "SkinReference",
-        "Slider", "SocketServer", "SpriteBase3D", "StreamPeer", "StreamPeerSocket", "TLSOptions", "TextServer",
-        "TextureLayeredRD", "TileSetSource", "TreeItem", "Tweener", "Viewport", "WorkerThreadPool", "XRInterface",
+        "RenderingServer", "ResourceImporter", "ResourceUID", "ScenePaint2DEditor", "SceneState", "SceneTreeTimer",
+        "Script", "ScriptEditor", "ScriptEditorBase", "ScriptLanguage", "ScrollBar", "Separator", "Shader", "Shape2D",
+        "Shape3D", "SkinReference", "Slider", "SocketServer", "SpriteBase3D", "StreamPeer", "StreamPeerSocket",
+        "TLSOptions", "TextServer", "TextureLayeredRD", "TileSetSource", "TreeItem", "Tweener", "Viewport",
+        "VisualShaderNode", "VisualShaderNodeConstant", "VisualShaderNodeGroupBase", "VisualShaderNodeOutput",
+        "VisualShaderNodeParameter", "VisualShaderNodeParticleEmitter", "VisualShaderNodeResizableBase",
+        "VisualShaderNodeSample3D", "VisualShaderNodeTextureParameter", "VisualShaderNodeVarying",
+        "VisualShaderNodeVectorBase", "WebRTCDataChannel", "WebXRInterface", "WorkerThreadPool", "XRInterface",
         "XRTracker",
     };
 }

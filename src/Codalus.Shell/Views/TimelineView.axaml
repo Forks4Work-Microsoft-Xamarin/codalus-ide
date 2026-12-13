@@ -1,0 +1,50 @@
+<UserControl xmlns:l="using:Codalus.Shell.Infrastructure"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Codalus.Shell.ViewModels"
+             xmlns:controls="using:Codalus.Shell.Controls"
+             x:Class="Codalus.Shell.Views.TimelineView"
+             x:DataType="vm:TimelineViewModel">
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="6,4">
+      <CheckBox x:Name="AllCallsBox" DockPanel.Dock="Right" Margin="8,0,0,0" IsChecked="{Binding AllCalls}" Content="{l:T timeline.allCalls}" ToolTip.Tip="{l:T timeline.allCallsTip}" />
+      <TextBox x:Name="Search" Text="{Binding Filter}" PlaceholderText="{l:T timeline.searchCalls}" AutomationProperties.Name="{l:T timeline.searchCalls}" />
+    </DockPanel>
+    <TextBlock DockPanel.Dock="Top" Classes="muted" Margin="8,0,8,2" Text="{Binding Summary}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Summary}" IsVisible="{Binding !IsEmpty}" />
+    <TextBlock DockPanel.Dock="Top" Classes="emptyState" Text="{l:T timeline.callsAppearHereAtAStop}" IsVisible="{Binding IsEmpty}" />
+    <TextBlock DockPanel.Dock="Bottom" Classes="muted" Margin="8,2" Text="{Binding Problem}" TextWrapping="Wrap" IsVisible="{Binding HasProblem}" />
+    <!-- As the Modules window (1.4): the columns resize and sort, and scroll sideways together below their width. -->
+    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+      <DockPanel MinWidth="{Binding #Header.TableWidth}" Width="{Binding $parent[ScrollViewer].Bounds.Width}">
+        <controls:TableHeader x:Name="Header" DockPanel.Dock="Top" Id="timeline" Target="{Binding #List}" ItemsSource="{Binding Rows}" IsVisible="{Binding !IsEmpty}">
+          <controls:TableColumn Header="{l:T timeline.call}" Width="360" SortKey="call" />
+          <controls:TableColumn Header="{l:T timeline.result}" Width="200" SortKey="result" />
+          <controls:TableColumn Header="{l:T timeline.duration}" Width="80" SortKey="duration" />
+          <controls:TableColumn Header="{l:T timeline.time}" SortKey="time" />
+        </controls:TableHeader>
+        <ListBox x:Name="List" Background="Transparent" SelectedItem="{Binding Selected}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="{l:T timeline.timeline}">
+          <ListBox.Styles>
+            <!-- The call shown: the live stop's, or the recorded one's. -->
+            <Style Selector="TextBlock.current">
+              <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+            <Style Selector="ListBoxItem" x:DataType="vm:TimelineRow">
+              <Setter Property="Padding" Value="2" />
+              <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+            </Style>
+          </ListBox.Styles>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:TimelineRow">
+              <controls:ColumnsPanel>
+                <TextBlock Classes="tableCell" Classes.current="{Binding IsCurrent}" Text="{Binding Text}" ToolTip.Tip="{Binding Text}" />
+                <TextBlock controls:ColumnsPanel.Column="1" Classes="tableCell" Classes.error="{Binding Call.Threw}" Text="{Binding Result}" ToolTip.Tip="{Binding Result}" />
+                <TextBlock controls:ColumnsPanel.Column="2" Classes="tableCell muted" Text="{Binding Duration}" />
+                <TextBlock controls:ColumnsPanel.Column="3" Classes="tableCell muted" Text="{Binding Time}" />
+              </controls:ColumnsPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </ScrollViewer>
+  </DockPanel>
+</UserControl>

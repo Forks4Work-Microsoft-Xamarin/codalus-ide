@@ -720,6 +720,7 @@ public sealed partial class ShellHost : IAsyncDisposable
             HttpResponseViewModel.ToolWindowId => HttpResponse,
             ThreadsViewModel.ToolWindowId => ThreadList,
             ModulesViewModel.ToolWindowId => ModuleList,
+            TimelineViewModel.ToolWindowId => Timeline,
             RegistersViewModel.ToolWindowId => RegistersWindow,
             DisassemblyViewModel.ToolWindowId => DisassemblyWindow,
             MemoryViewModel.ToolWindowId => MemoryWindow,

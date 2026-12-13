@@ -24,6 +24,9 @@ public sealed partial class ShellHost
 
     public ModulesViewModel ModuleList { get; private set; } = null!;
 
+    /// <summary>The Timeline (M67b): the recorded calls around the method shown.</summary>
+    public TimelineViewModel Timeline { get; private set; } = null!;
+
     /// <summary>The Registers, Disassembly and Memory windows (M58): what the Codalus debugger reads of the machine.</summary>
     public RegistersViewModel RegistersWindow { get; private set; } = null!;
 
@@ -46,6 +49,7 @@ public sealed partial class ShellHost
         QuickWatch = new QuickWatchViewModel(Debugger, AddWatchAsync);
         ThreadList = new ThreadsViewModel(Debugger);
         ModuleList = new ModulesViewModel(Debugger);
+        Timeline = new TimelineViewModel(Debugger);
         RegistersWindow = new RegistersViewModel(Debugger);
         DisassemblyWindow = new DisassemblyViewModel(Debugger);
         MemoryWindow = new MemoryViewModel(Debugger);

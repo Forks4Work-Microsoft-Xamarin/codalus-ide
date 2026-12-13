@@ -169,6 +169,7 @@ public sealed class ViewLocator : IDataTemplate
         HttpResponseViewModel vm => new HttpResponseView { DataContext = vm },
         ThreadsViewModel vm => new ThreadsView { DataContext = vm },
         ModulesViewModel vm => new ModulesView { DataContext = vm },
+        TimelineViewModel vm => new TimelineView { DataContext = vm },
         RegistersViewModel vm => new RegistersView { DataContext = vm },
         DisassemblyViewModel vm => new DisassemblyView { DataContext = vm },
         MemoryViewModel vm => new MemoryView { DataContext = vm },

@@ -195,6 +195,52 @@ public sealed class DebugCodalusTests
         await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle, seconds: 60);
     }
 
+    [AvaloniaFact]
+    public async Task The_timeline_lists_the_calls_around_the_stop_and_selecting_one_shows_it()
+    {
+        await using var f = ShellFixture.Create();
+        var features = await OpenAsync(f);
+        f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));
+        await f.RunAsync("debug.start");
+        await StoppedAtAsync(f, features, "features-measure", seconds: 180);
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.CanShowTimeline);
+
+        // Debug → Windows → Timeline: the stopped method's call (shown, still running) and the calls it made, in order.
+        await f.RunAsync("workbench.view." + TimelineViewModel.ToolWindowId);
+        var timeline = f.Shell.Timeline;
+        await ShellFixture.PumpUntil(() => timeline.Rows.Count > 0);
+        Assert.Contains("Debuggee.Features.Run", timeline.Summary, StringComparison.Ordinal);
+        var current = Assert.Single(timeline.Rows, r => r.IsCurrent);
+        Assert.Equal(timeline.Rows[0], current);
+        Assert.Equal(current, timeline.Selected);
+        Assert.Equal("running", current.Result);
+        var made = timeline.Rows.Skip(1).Select(r => r.Call.Name).ToList();
+        Assert.Equal(["Debuggee.Features.Twice", "Debuggee.Features.Join", "Debuggee.Features.Shout"], made);
+        var shout = timeline.Rows.Single(r => r.Call.Name == "Debuggee.Features.Shout");
+        Assert.Equal(("  Debuggee.Features.Shout(value: \"a-bb\")", "\"A-BB!\""), (shout.Text, shout.Result));
+
+        // A search goes through the whole recording.
+        timeline.Filter = "A-BB!";
+        await ShellFixture.PumpUntil(() => timeline.Rows.Count == 1);
+        Assert.Equal("Debuggee.Features.Shout", timeline.Rows[0].Call.Name);
+        timeline.Filter = string.Empty;
+        await ShellFixture.PumpUntil(() => timeline.Rows.Count > 1);
+
+        // Selecting Shout enters the recording at its call: its line, its argument in Locals (which shares the Timeline's
+        // place, so it shows them once it's shown), and the Timeline around it.
+        timeline.Selected = timeline.Rows.Single(r => r.Call.Name == "Debuggee.Features.Shout");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.InRecordedHistory);
+        await StoppedAtAsync(f, features, "features-shout");
+        await ShellFixture.PumpUntil(() => timeline.Rows.Any(r => r is { IsCurrent: true, Call.Name: "Debuggee.Features.Shout" }));
+        await f.RunAsync("workbench.view." + VariablesViewModel.LocalsWindowId);
+        await ShellFixture.PumpUntil(() => f.Shell.Locals.Roots.Any(r => r is { Name: "value", Value: "\"a-bb\"" }));
+
+        await f.RunAsync("debug.returnToLive");
+        await ShellFixture.PumpUntil(() => !f.Shell.Debugger.InRecordedHistory);
+        await f.RunAsync("debug.stop");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle && timeline.IsEmpty, seconds: 60);
+    }
+
     private static async Task<IReadOnlyList<VariableNode>> ExpandAsync(VariableNode node)
     {
         node.IsExpanded = true;

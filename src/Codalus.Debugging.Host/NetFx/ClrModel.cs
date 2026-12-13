@@ -91,6 +91,12 @@ internal interface IClrProcess : IDisposable
     /// <summary>Writes the program's memory; the number of bytes written. Throws <see cref="ClrException"/> when it can't be.</summary>
     int WriteMemory(ulong address, byte[] data) => throw new ClrException("This debugger can't write the program's memory.");
 
+    /// <summary>
+    /// The type the runtime's method table at <paramref name="methodTable"/> is (M67a: an object's type in the recorded
+    /// history, which the recorder keeps as its method table); null when the runtime can't say.
+    /// </summary>
+    ClrType? TypeOfMethodTable(ulong methodTable) => null;
+
     /// <summary>A null reference, to pass to a call (M58).</summary>
     IClrValue NewNull(IClrThread thread) => throw new ClrException("null can't be passed as an argument here.");
 

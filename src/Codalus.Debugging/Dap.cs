@@ -108,6 +108,18 @@ public sealed record Capabilities
     /// </summary>
     public bool SupportsTypeProxies { get; init; }
 
+    /// <summary>
+    /// DAP's <c>stepBack</c> and <c>reverseContinue</c>: the Codalus debugger's recorded history (M67a, ADR 0122), for a
+    /// program it launched with <see cref="NetFxDebugArguments.Recording"/>.
+    /// </summary>
+    public bool SupportsStepBack { get; init; }
+
+    /// <summary>
+    /// The Codalus debugger's own (M67a): <c>codalus/returnToLive</c>, and the <c>codalus/recordedPosition</c> event that
+    /// says whether a stop shows the live program or a place in its recorded history.
+    /// </summary>
+    public bool SupportsRecordedHistory { get; init; }
+
     public ExceptionBreakpointsFilter[]? ExceptionBreakpointFilters { get; init; }
 
     /// <summary>The adapter applies hit conditions, log messages, filters and dependencies itself (<see cref="IDebugAdapter.AppliesBreakpointBehaviors"/>).</summary>
@@ -197,12 +209,24 @@ public sealed record NetFxDebugArguments(
     public int? WaitSeconds { get; init; }
 
     /// <summary>
+    /// Records the program's calls (M67a, ADR 0122: <c>debug.recording</c>): the Codalus debugger loads its call recorder
+    /// into a CoreCLR program it launches, for Step Back. Null: not recorded.
+    /// </summary>
+    public RecordingOptions? Recording { get; init; }
+
+    /// <summary>
     /// The debugger runs inside the program it debugs (ADR 0117: an app on an iPhone or iPad, where no other process can
     /// be started): the launch attaches to the debugger's own process. <see cref="Program"/> is only its name, and
     /// stopping the session ends it.
     /// </summary>
     public bool InProcess { get; init; }
 }
+
+/// <summary>
+/// What the call recorder keeps (M67a, ADR 0122): the most memory its recording takes, in megabytes (the oldest calls
+/// go first), and the most characters of a string.
+/// </summary>
+public sealed record RecordingOptions(int SizeMegabytes = 64, int StringCharacters = 256);
 
 /// <summary>netcoredbg's <c>launch</c> arguments.</summary>
 public sealed record LaunchArguments(
@@ -549,6 +573,14 @@ public sealed record StoppedEvent(
     string? Text = null,
     int[]? HitBreakpointIds = null);
 
+/// <summary>
+/// <c>codalus/recordedPosition</c> (M67a), sent before the <c>stopped</c> event of a step in the recorded history and of
+/// a return to the live program: whether the stop shows a place in <see cref="ThreadId"/>'s recorded history
+/// (<see cref="Recorded"/>), which of how many (<see cref="Position"/>, 1 the oldest, of <see cref="Count"/>), and when
+/// it happened (<see cref="Time"/>, ISO 8601, when the recording can say).
+/// </summary>
+public sealed record RecordedPositionEvent(int ThreadId, bool Recorded, int Position = 0, int Count = 0, string? Time = null);
+
 public sealed record ContinuedEvent(int ThreadId, bool? AllThreadsContinued = null);
 
 public sealed record ExitedEvent(int ExitCode);
@@ -590,6 +622,9 @@ public static class DapEvents
     public const string Breakpoint = "breakpoint";
     public const string Module = "module";
     public const string Process = "process";
+
+    /// <summary>The Codalus debugger's own (M67a): <see cref="RecordedPositionEvent"/>.</summary>
+    public const string RecordedPosition = "codalus/recordedPosition";
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -616,6 +651,7 @@ public static class DapEvents
 [JsonSerializable(typeof(EmptyArguments))]
 [JsonSerializable(typeof(ThreadArguments))]
 [JsonSerializable(typeof(FreezeThreadArguments))]
+[JsonSerializable(typeof(RecordedPositionEvent))]
 [JsonSerializable(typeof(ReadMemoryArguments))]
 [JsonSerializable(typeof(ReadMemoryResponse))]
 [JsonSerializable(typeof(WriteMemoryArguments))]

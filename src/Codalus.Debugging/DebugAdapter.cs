@@ -956,6 +956,27 @@ public sealed partial class DebugAdapter : IDebugAdapter
             ? _connection.RequestAsync(FreezeThreadCommand, new FreezeThreadArguments(threadId, frozen), Json.FreezeThreadArguments, cancellationToken)
             : throw new DapException(FreezeThreadCommand, "This debugger can't freeze threads.");
 
+    /// <summary>The Codalus debugger's <c>codalus/returnToLive</c> (M67a).</summary>
+    public const string ReturnToLiveCommand = "codalus/returnToLive";
+
+    public Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken)
+    {
+        if (!Capabilities.SupportsStepBack)
+        {
+            throw new DapException("stepBack", "This debugger has no recorded history.");
+        }
+
+        var command = move switch
+        {
+            HistoryStep.Back => "stepBack",
+            HistoryStep.Forward => "next",
+            HistoryStep.Out => "stepOut",
+            HistoryStep.Oldest => "reverseContinue",
+            _ => ReturnToLiveCommand,
+        };
+        return _connection.RequestAsync(command, new ThreadArguments(threadId), Json.ThreadArguments, cancellationToken);
+    }
+
     public Task SetExceptionBreakpointsAsync(string[] filters, CancellationToken cancellationToken, ExceptionFilterOptions[]? options = null) =>
         _connection.RequestAsync("setExceptionBreakpoints", new SetExceptionBreakpointsArguments(filters, options), Json.SetExceptionBreakpointsArguments, cancellationToken);
 

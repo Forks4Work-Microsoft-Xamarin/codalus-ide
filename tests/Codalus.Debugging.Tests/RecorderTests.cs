@@ -232,14 +232,14 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>, IDispo
     }
 
     /// <summary>The recorder for this machine, or null locally when <c>eng/build-recorder.sh</c> hasn't built it (CI fails instead).</summary>
-    private static string? Library =>
+    internal static string? Library =>
         Environment.GetEnvironmentVariable("CODALUS_RECORDER") is { Length: > 0 } path && File.Exists(path) ? path
             : Path.Combine(DebuggeeFixture.RepoRoot, ".work", "recorder", "release", LibraryName) is var built && File.Exists(built) ? built
             : Environment.GetEnvironmentVariable("CI") == "true"
                 ? throw new InvalidOperationException("The call recorder was not found: run eng/build-recorder.sh (or point CODALUS_RECORDER at it).")
                 : null;
 
-    private const string SkipReason = "The call recorder isn't built (eng/build-recorder.sh, which needs Rust).";
+    internal const string SkipReason = "The call recorder isn't built (eng/build-recorder.sh, which needs Rust).";
 
     private static string LibraryName =>
         OperatingSystem.IsWindows() ? "codalus_recorder.dll" : OperatingSystem.IsMacOS() ? "libcodalus_recorder.dylib" : "libcodalus_recorder.so";

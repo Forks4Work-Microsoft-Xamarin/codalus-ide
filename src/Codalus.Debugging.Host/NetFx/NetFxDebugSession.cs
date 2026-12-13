@@ -30,6 +30,12 @@ internal interface IClrDebugger
 
     /// <summary>The runtime it debugs, for messages: ".NET Framework" (the desktop CLR) or ".NET" (CoreCLR, ADR 0086).</summary>
     string Runtime => ".NET Framework";
+
+    /// <summary>
+    /// The call recorder's library, which a launched program loads when <see cref="NetFxDebugArguments.Recording"/> asks
+    /// (M67a, ADR 0122); null when this debugger can't record (the desktop CLR, a build without the recorder).
+    /// </summary>
+    string? RecorderLibrary => null;
 }
 
 /// <summary>
@@ -51,6 +57,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         _localSymbols?.Dispose();
         _http?.Dispose();
         _symbolsCancel.Dispose();
+        RemoveRecording();
     }
 
     /// <summary>Where PDBs that aren't next to their modules are looked for (M58: symbol paths and servers); null: nowhere.</summary>
@@ -248,6 +255,11 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     public async Task<JsonElement?> HandleAsync(string command, JsonElement arguments, CancellationToken cancellationToken)
     {
         var json = DapJsonContext.Default;
+        if (await HandleRecordedAsync(command, arguments).ConfigureAwait(false) is (true, var recorded))
+        {
+            return recorded;
+        }
+
         switch (command)
         {
             case "initialize":
@@ -284,6 +296,8 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     SupportsExceptionFilterOptions = true,
                     SupportsSetVariable = true,
                     SupportTerminateDebuggee = true,
+                    SupportsStepBack = debugger.RecorderLibrary is not null,
+                    SupportsRecordedHistory = debugger.RecorderLibrary is not null,
                     ExceptionBreakpointFilters =
                     [
                         new("all", "All exceptions", Description: "Breaks when an exception is thrown (in your code with Just My Code); its condition lists the exception types."),
@@ -806,6 +820,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             }
 
             log.WriteLine($"Starting {arguments.Program} ({debugger.Runtime})…");
+            arguments = PrepareRecording(arguments);
             _process = debugger.Launch(arguments, (category, text) => _ = dap.SendEventAsync(DapEvents.Output, new OutputEvent(text, category), DapJsonContext.Default.OutputEvent));
         }
 
@@ -1741,6 +1756,10 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// <summary>The user lets the program run on (continue or a step): what the last stop held is let go.</summary>
     private void RunsOn()
     {
+        _history = null;
+        _recordedValues = null;
+        _recordedFrames.Clear();
+        _recordedLocals.Clear();
         _returnValue = null;
         Process.ReleaseKept();
         foreach (var release in _stepHandles)

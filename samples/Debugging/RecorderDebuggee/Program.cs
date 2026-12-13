@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 // The call recorder's fixture (M67): "calls" makes the calls the recorder's tests read back, "bench <count>" times
 // <count> calls of a method with two arguments and prints the cost of one in nanoseconds, "threads" calls from two
 // threads, "wrap <count>" makes more calls than a small recording holds, "child" starts this program again as "env",
-// which says whether it was started with a profiler.
+// which says whether it was started with a profiler, and "history" makes calls and stops for the recorded history's test.
 switch (args.FirstOrDefault())
 {
     case "threads":
@@ -12,6 +12,15 @@ switch (args.FirstOrDefault())
         threads.ForEach(t => t.Start());
         threads.ForEach(t => t.Join());
         Console.WriteLine($"threads {threads.Count}");
+        break;
+
+    case "history":
+        // The recorded history's test (RecordedHistoryTests): calls, then a stop the debugger steps back from.
+        var tally = new Counter();
+        var added = Calls.Add(2, 3);
+        tally.Next(added);
+        Calls.Catches();
+        Console.WriteLine($"history {Calls.Greet("Ada")}"); // [history]
         break;
 
     case "wrap":

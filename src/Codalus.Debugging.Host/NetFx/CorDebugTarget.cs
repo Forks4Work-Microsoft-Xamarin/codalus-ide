@@ -1204,6 +1204,14 @@ internal sealed class CorDebugTarget : IClrProcess
             return null;
         });
 
+    public ClrType? TypeOfMethodTable(ulong methodTable)
+    {
+        // COR_TYPEID's first token is the type's handle: its method table (ICorDebugProcess5, as GetTypeID makes one).
+        return methodTable != 0 && Process.TryGetTypeForTypeID(new COR_TYPEID { token1 = (long)methodTable }, out var type) == HRESULT.S_OK
+            ? CorValue.TypeOf(this, type)
+            : null;
+    }
+
     public unsafe byte[] ReadMemory(ulong address, int count)
     {
         if (count <= 0)

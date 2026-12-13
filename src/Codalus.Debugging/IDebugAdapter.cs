@@ -124,6 +124,12 @@ public interface IDebugAdapter : IAsyncDisposable
     /// <summary>Keeps a thread from running when the program runs on, or lets it run again (<see cref="Capabilities.SupportsFreezingThreads"/>).</summary>
     Task FreezeThreadAsync(int threadId, bool frozen, CancellationToken cancellationToken) => throw new DapException("codalus/freezeThread", "This debugger can't freeze threads.");
 
+    /// <summary>
+    /// A move in the recorded history (M67a, <see cref="Capabilities.SupportsStepBack"/>): the program doesn't run; the
+    /// adapter answers with a <c>stopped</c> event for the place it shows, after a <see cref="RecordedPositionEvent"/>.
+    /// </summary>
+    Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken) => throw new DapException("stepBack", "This debugger has no recorded history.");
+
     Task PauseAsync(int threadId, CancellationToken cancellationToken);
 
     Task<DapThread[]> ThreadsAsync(CancellationToken cancellationToken);
@@ -147,4 +153,23 @@ public interface IDebugAdapter : IAsyncDisposable
 
     /// <summary>Ends the session: terminates a launched program, or detaches from an attached one.</summary>
     Task DisconnectAsync(bool terminateDebuggee, CancellationToken cancellationToken);
+}
+
+/// <summary>A move in the recorded history (M67a).</summary>
+public enum HistoryStep
+{
+    /// <summary>Step Back: the event before (from the live program, the newest).</summary>
+    Back,
+
+    /// <summary>Step Forward: the event after; past the newest, the live program.</summary>
+    Forward,
+
+    /// <summary>Where the call shown returns.</summary>
+    Out,
+
+    /// <summary>The oldest event (<c>reverseContinue</c>).</summary>
+    Oldest,
+
+    /// <summary>Return to Live: the live program, as it is stopped.</summary>
+    Live,
 }

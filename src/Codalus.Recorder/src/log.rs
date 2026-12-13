@@ -227,10 +227,6 @@ struct Function {
 /// A range farther away is read through the runtime every call.
 const LAYOUT_WINDOW: isize = 1024;
 
-/// How far above the `COR_PRF_ELT_INFO` a slot holding a range's address is looked for: the
-/// stub's spilled registers and the caller's argument slots.
-const POINTER_WINDOW: usize = 512;
-
 /// FunctionIDMapper2: whether a function's calls are hooked, decided once as it is compiled, by its
 /// module. A hooked function's client ID is its `Function`.
 pub unsafe extern "system" fn map_function(
@@ -284,24 +280,39 @@ pub unsafe extern "system" fn map_function(
 /// Where a range the runtime reported is, as an offset from the hook's `COR_PRF_ELT_INFO`, for the
 /// calls after this one; None when it may be somewhere else next time.
 ///
-/// A range longer than a register whose address a slot near the hook's data holds is taken for one
-/// passed by reference: a struct the caller copied (Windows x64 for every struct but those of 1, 2,
-/// 4 or 8 bytes, arm64 for those over 16), or a buffer the caller gave for the returned value. The
-/// copy is in the caller's frame, so it moves with the caller (run 49052841124, Windows x64). The
-/// runtime reads it through one particular slot (the argument's, or the saved `rax` for a returned
-/// buffer), but other slots can hold the same address by chance (run 49055564241: the slot the
-/// spike guessed held it for one caller, not the next), so such a function is read through the
+/// A range in a register the hook stub spilled, or on the stack above it, stays at the same offset.
+/// One the calling convention passes by reference doesn't: it is the caller's copy, or the caller's
+/// buffer for the returned value, somewhere in the caller's frame, so it moves with the caller (run
+/// 49052841124, Windows x64). The spike's second try looked for the slot holding its address near
+/// the hook's data and found none there (run 49055564241), so such a range is read through the
 /// runtime every call. M67a decodes values by signature, which names the slot.
-unsafe fn place(start: usize, length: u32, elt_info: usize) -> Option<isize> {
-    if length as usize > std::mem::size_of::<usize>() {
-        let size = std::mem::size_of::<usize>();
-        if (0..POINTER_WINDOW).step_by(size).any(|o| *((elt_info + o) as *const usize) == start) {
-            return None;
-        }
+unsafe fn place(start: usize, length: u32, elt_info: usize, returned: bool) -> Option<isize> {
+    if by_reference(length, returned) {
+        return None;
     }
 
     let offset = (start as isize).wrapping_sub(elt_info as isize);
     (-LAYOUT_WINDOW..LAYOUT_WINDOW).contains(&offset).then_some(offset)
+}
+
+/// Whether the calling convention passes a value of this size by reference: a copy the caller
+/// makes for an argument, the caller's buffer for a returned value. Leaning to yes costs only
+/// speed.
+fn by_reference(length: u32, returned: bool) -> bool {
+    if cfg!(all(target_arch = "x86_64", windows)) {
+        // Windows x64: every struct but those of 1, 2, 4 or 8 bytes, both ways.
+        !matches!(length, 1 | 2 | 4 | 8)
+    } else if cfg!(target_arch = "x86_64") {
+        // System V: an argument is in registers or on the stack, by value; a returned value over
+        // 16 bytes is in the caller's buffer.
+        returned && length > 16
+    } else if cfg!(target_arch = "aarch64") {
+        // Arm64: over 16 bytes, both ways (an HFA of up to 32 bytes is in registers, but yes only
+        // costs speed).
+        length > 16
+    } else {
+        length as usize > std::mem::size_of::<usize>()
+    }
 }
 
 /// A function's module and token, for a note.
@@ -347,7 +358,7 @@ pub unsafe extern "system" fn enter(client: usize, elt_info: usize) {
             let count = arguments_now(function.id, elt_info, &mut ranges)?;
             ranges[..count]
                 .iter()
-                .map(|&(start, length)| place(start, length, elt_info).map(|p| (p, length)))
+                .map(|&(start, length)| place(start, length, elt_info, false).map(|p| (p, length)))
                 .collect()
         });
         match layout {
@@ -407,7 +418,7 @@ pub unsafe extern "system" fn leave(client: usize, elt_info: usize) {
         let mut now = None;
         let layout = function.returned.get_or_init(|| {
             now = returned_now(function.id, elt_info);
-            now.and_then(|(start, size)| place(start, size, elt_info).map(|p| (p, size)))
+            now.and_then(|(start, size)| place(start, size, elt_info, true).map(|p| (p, size)))
         });
         let value = match layout {
             Some((offset, size)) if !VERIFY.load(Ordering::Relaxed) => {

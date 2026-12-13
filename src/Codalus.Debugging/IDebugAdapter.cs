@@ -130,6 +130,15 @@ public interface IDebugAdapter : IAsyncDisposable
     /// </summary>
     Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken) => throw new DapException("stepBack", "This debugger has no recorded history.");
 
+    /// <summary>The Timeline (M67b): a thread's recorded calls (<see cref="Capabilities.SupportsRecordedHistory"/>).</summary>
+    Task<TimelineResponse> TimelineAsync(TimelineArguments arguments, CancellationToken cancellationToken) => throw new DapException("codalus/timeline", "This debugger has no recorded history.");
+
+    /// <summary>
+    /// Shows the thread's recorded history at a position (a call the Timeline lists): as a history move, the adapter
+    /// answers with a <see cref="RecordedPositionEvent"/> and a <c>stopped</c> event.
+    /// </summary>
+    Task ShowRecordedAsync(int threadId, int position, CancellationToken cancellationToken) => throw new DapException("codalus/showRecorded", "This debugger has no recorded history.");
+
     Task PauseAsync(int threadId, CancellationToken cancellationToken);
 
     Task<DapThread[]> ThreadsAsync(CancellationToken cancellationToken);

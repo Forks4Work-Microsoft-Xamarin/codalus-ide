@@ -1004,6 +1004,22 @@ public sealed partial class DebugAdapter : IDebugAdapter
         return _connection.RequestAsync(command, new ThreadArguments(threadId), Json.ThreadArguments, cancellationToken);
     }
 
+    /// <summary>The Codalus debugger's <c>codalus/timeline</c> (M67b).</summary>
+    public const string TimelineCommand = "codalus/timeline";
+
+    /// <summary>The Codalus debugger's <c>codalus/showRecorded</c> (M67b).</summary>
+    public const string ShowRecordedCommand = "codalus/showRecorded";
+
+    public Task<TimelineResponse> TimelineAsync(TimelineArguments arguments, CancellationToken cancellationToken) =>
+        Capabilities.SupportsRecordedHistory
+            ? _connection.RequestAsync(TimelineCommand, arguments, Json.TimelineArguments, Json.TimelineResponse, cancellationToken)
+            : throw new DapException(TimelineCommand, "This debugger has no recorded history.");
+
+    public Task ShowRecordedAsync(int threadId, int position, CancellationToken cancellationToken) =>
+        Capabilities.SupportsRecordedHistory
+            ? _connection.RequestAsync(ShowRecordedCommand, new ShowRecordedArguments(threadId, position), Json.ShowRecordedArguments, cancellationToken)
+            : throw new DapException(ShowRecordedCommand, "This debugger has no recorded history.");
+
     public Task SetExceptionBreakpointsAsync(string[] filters, CancellationToken cancellationToken, ExceptionFilterOptions[]? options = null) =>
         _connection.RequestAsync("setExceptionBreakpoints", new SetExceptionBreakpointsArguments(filters, options), Json.SetExceptionBreakpointsArguments, cancellationToken);
 

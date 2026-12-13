@@ -582,6 +582,44 @@ public sealed record StoppedEvent(
 public sealed record RecordedPositionEvent(int ThreadId, bool Recorded, int Position = 0, int Count = 0, string? Time = null);
 
 /// <summary>
+/// <c>codalus/timeline</c>'s arguments (M67b): a thread's recorded calls, around the method shown (its earlier calls
+/// and the calls they made) or all of them, those whose name, arguments or result contain <see cref="Filter"/>.
+/// </summary>
+/// <param name="Count">At most this many, the newest; the adapter's own limit when null.</param>
+public sealed record TimelineArguments(int ThreadId, bool AllCalls = false, string? Filter = null, int? Count = null);
+
+/// <summary>A recorded call in the Timeline.</summary>
+/// <param name="Position">Where it began in the thread's recorded history: <c>codalus/showRecorded</c> enters it there.</param>
+/// <param name="Depth">How deep it is in the calls listed: 0 for the method's own calls, 1 for the calls they made
+/// (everything recorded: its depth in the thread's recording).</param>
+/// <param name="Arguments">Its arguments as text (<c>this</c> first), as Locals show them.</param>
+/// <param name="Result">What it returned, or the exception that left it (<see cref="Threw"/>); null while it hadn't
+/// ended, or for a method that returns nothing.</param>
+/// <param name="Milliseconds">How long it ran, when it ended and the recording can say.</param>
+/// <param name="Time">When it began, ISO 8601, when the recording can say.</param>
+/// <param name="Current">Whether it's the call shown: the live stop's, or the recorded one's.</param>
+/// <param name="ThrowPosition">Where it threw an exception (or one passed through it), if it did.</param>
+public sealed record TimelineCall(
+    int Position,
+    int Depth,
+    string Name,
+    string Arguments,
+    string? Result = null,
+    bool Threw = false,
+    bool Ended = true,
+    double? Milliseconds = null,
+    string? Time = null,
+    bool Current = false,
+    int? ThrowPosition = null);
+
+/// <param name="Method">The method the calls are around (null for all calls).</param>
+/// <param name="Total">How many calls matched, of which <see cref="Calls"/> has the newest.</param>
+public sealed record TimelineResponse(TimelineCall[] Calls, int Total, string? Method = null);
+
+/// <summary><c>codalus/showRecorded</c>'s arguments (M67b): shows the thread's recorded history at <see cref="Position"/>.</summary>
+public sealed record ShowRecordedArguments(int ThreadId, int Position);
+
+/// <summary>
 /// DAP's <c>capabilities</c> event, as the Codalus debugger sends it: only the abilities a launch learned it has (M67a,
 /// Step Back once the launch is recorded). A whole <see cref="Capabilities"/> would turn the others off.
 /// </summary>
@@ -663,6 +701,9 @@ public static class DapEvents
 [JsonSerializable(typeof(FreezeThreadArguments))]
 [JsonSerializable(typeof(RecordedPositionEvent))]
 [JsonSerializable(typeof(CapabilitiesEvent))]
+[JsonSerializable(typeof(TimelineArguments))]
+[JsonSerializable(typeof(TimelineResponse))]
+[JsonSerializable(typeof(ShowRecordedArguments))]
 [JsonSerializable(typeof(System.Text.Json.Nodes.JsonObject))]
 [JsonSerializable(typeof(ReadMemoryArguments))]
 [JsonSerializable(typeof(ReadMemoryResponse))]

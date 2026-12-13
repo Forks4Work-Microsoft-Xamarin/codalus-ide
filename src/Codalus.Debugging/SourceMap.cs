@@ -283,6 +283,10 @@ public sealed class PathMappingDebugAdapter : IDebugAdapter
 
     public Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken) => Inner.HistoryStepAsync(threadId, move, cancellationToken);
 
+    public Task<TimelineResponse> TimelineAsync(TimelineArguments arguments, CancellationToken cancellationToken) => Inner.TimelineAsync(arguments, cancellationToken);
+
+    public Task ShowRecordedAsync(int threadId, int position, CancellationToken cancellationToken) => Inner.ShowRecordedAsync(threadId, position, cancellationToken);
+
     public Task PauseAsync(int threadId, CancellationToken cancellationToken) => Inner.PauseAsync(threadId, cancellationToken);
 
     public Task<DapThread[]> ThreadsAsync(CancellationToken cancellationToken) => Inner.ThreadsAsync(cancellationToken);

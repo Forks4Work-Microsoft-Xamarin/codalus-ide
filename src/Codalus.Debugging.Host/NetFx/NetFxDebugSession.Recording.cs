@@ -23,8 +23,21 @@ internal sealed partial class NetFxDebugSession
     /// <summary>The recording's file, while the program is recorded.</summary>
     private string? _recording;
 
+    /// <summary>The Timeline's request (M67b).</summary>
+    public const string TimelineCommand = "codalus/timeline";
+
+    /// <summary>Enters the recorded history at a position the Timeline lists (M67b).</summary>
+    public const string ShowRecordedCommand = "codalus/showRecorded";
+
+    /// <summary>The most calls the Timeline is sent at once, the newest.</summary>
+    private const int TimelineLimit = 2000;
+
     /// <summary>The thread's history being shown, null while the live program is.</summary>
     private RecordedHistory? _history;
+
+    /// <summary>The recording as it was at this stop, read once (null until asked), and each thread's history in it.</summary>
+    private RecordingSnapshot? _stopRecording;
+    private readonly Dictionary<int, RecordedHistory?> _stopHistories = [];
     private int _position;
     private RecordedValues? _recordedValues;
     private readonly Dictionary<int, (RecordedPosition Position, int Frame)> _recordedFrames = [];
@@ -148,6 +161,12 @@ internal sealed partial class NetFxDebugSession
             case ReturnToLiveCommand:
                 await ReturnToLiveAsync().ConfigureAwait(false);
                 return (true, null);
+            case TimelineCommand:
+                return (true, JsonSerializer.SerializeToElement(Timeline(Read(arguments, json.TimelineArguments)!), json.TimelineResponse));
+            case ShowRecordedCommand:
+                var show = Read(arguments, json.ShowRecordedArguments)!;
+                await ShowRecordedAsync(show.ThreadId, show.Position).ConfigureAwait(false);
+                return (true, null);
         }
 
         if (_history is not { } history)
@@ -216,44 +235,197 @@ internal sealed partial class NetFxDebugSession
             }
             else
             {
-                if (_recording is not { } path)
-                {
-                    throw new DapRequestException("The program's calls aren't recorded: Step Back needs a program the debugger started with recording on (debug.recording).");
-                }
-
-                RecordingSnapshot? recording;
-                try
-                {
-                    recording = RecordingReader.Read(path);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-                {
-                    throw new DapRequestException($"The recording can't be read: {ex.Message}");
-                }
-
-                if (recording is null)
-                {
-                    throw new DapRequestException("Nothing is recorded yet: the program's runtime didn't load the recorder.");
-                }
-
-                foreach (var note in recording.Notes)
-                {
-                    log.WriteLine("The recorder noted: " + note);
-                }
-
-                var history = recording.Threads.TryGetValue((ulong)threadId, out var thread) ? new RecordedHistory(recording, thread) : null;
-                if (history is not { Count: > 0 })
-                {
-                    throw new DapRequestException("No call of your code is recorded on this thread.");
-                }
-
+                var history = HistoryOf(threadId);
                 _history = history;
-                _recordedValues = new RecordedValues(Types, mt => Process.TypeOfMethodTable(mt));
+                _recordedValues ??= new RecordedValues(Types, mt => Process.TypeOfMethodTable(mt));
                 _position = oldest ? 0 : history.Count - 1;
             }
         }
 
         await ShowPositionAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The thread's recorded history at this stop (under the gate), read from the recording once a stop; why it can't
+    /// be shown, as a request's failure.
+    /// </summary>
+    private RecordedHistory HistoryOf(int threadId)
+    {
+        if (_recording is not { } path)
+        {
+            throw new DapRequestException("The program's calls aren't recorded: Step Back needs a program the debugger started with recording on (debug.recording).");
+        }
+
+        if (_stopRecording is null)
+        {
+            try
+            {
+                _stopRecording = RecordingReader.Read(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                throw new DapRequestException($"The recording can't be read: {ex.Message}");
+            }
+
+            if (_stopRecording is null)
+            {
+                throw new DapRequestException("Nothing is recorded yet: the program's runtime didn't load the recorder.");
+            }
+
+            foreach (var note in _stopRecording.Notes)
+            {
+                log.WriteLine("The recorder noted: " + note);
+            }
+        }
+
+        if (!_stopHistories.TryGetValue(threadId, out var history))
+        {
+            history = _stopRecording.Threads.TryGetValue((ulong)threadId, out var thread) ? new RecordedHistory(_stopRecording, thread) : null;
+            _stopHistories[threadId] = history;
+        }
+
+        return history is { Count: > 0 } ? history : throw new DapRequestException("No call of your code is recorded on this thread.");
+    }
+
+    /// <summary>The Timeline at a position the Timeline listed: into the thread's history there, or to it in the history shown.</summary>
+    private async Task ShowRecordedAsync(int threadId, int position)
+    {
+        lock (_gate)
+        {
+            RequireStopped();
+            var history = _history is { } shown && (int)shown.ThreadId == threadId ? shown : HistoryOf(threadId);
+            if (position < 0 || position >= history.Count)
+            {
+                throw new DapRequestException("That call isn't in the recording any more.");
+            }
+
+            _history = history;
+            _recordedValues ??= new RecordedValues(Types, mt => Process.TypeOfMethodTable(mt));
+            _position = position;
+        }
+
+        await ShowPositionAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The Timeline (M67b): the thread's recorded calls of the method shown (the recorded call's, or the live stop's
+    /// innermost recorded call's) with the calls each made, or all of them; the newest that match the filter.
+    /// </summary>
+    private TimelineResponse Timeline(TimelineArguments arguments)
+    {
+        lock (_gate)
+        {
+            RequireStopped();
+            var history = HistoryOf(arguments.ThreadId);
+            var calls = history.Calls;
+            // The call shown: in the history, the one at the position; live, the innermost still running (the stop's
+            // method, or the user's code nearest it).
+            var current = _history == history ? history.CallAt(_position) : history.Running;
+            var function = current is { } c ? calls[c].Function : null;
+            _recordedValues ??= new RecordedValues(Types, mt => Process.TypeOfMethodTable(mt));
+
+            // The method's own calls (depth 0) and the calls each made (depth 1); or every call, at its depth.
+            var listed = new List<(int Call, int Depth)>();
+            if (arguments.AllCalls || function is null)
+            {
+                for (var i = 0; i < calls.Count; i++)
+                {
+                    listed.Add((i, calls[i].Depth));
+                }
+            }
+            else
+            {
+                for (var i = 0; i < calls.Count; i++)
+                {
+                    if (calls[i].Function.Index == function.Index)
+                    {
+                        listed.Add((i, 0));
+                    }
+                    else if (calls[i].Caller is { } caller && calls[caller].Function.Index == function.Index)
+                    {
+                        listed.Add((i, 1));
+                    }
+                }
+            }
+
+            var filter = arguments.Filter?.Trim();
+            var limit = arguments.Count is > 0 and var count ? Math.Min(count, TimelineLimit) : TimelineLimit;
+            var result = new List<TimelineCall>();
+            var total = 0;
+            for (var i = listed.Count - 1; i >= 0; i--)
+            {
+                var call = TimelineEntry(history, listed[i].Call, listed[i].Depth, listed[i].Call == current);
+                if (!string.IsNullOrEmpty(filter) && !Matches(call, filter))
+                {
+                    continue;
+                }
+
+                total++;
+                if (result.Count < limit)
+                {
+                    result.Add(call);
+                }
+            }
+
+            result.Reverse();
+            var method = arguments.AllCalls || function is null ? null : Method(function) is var (info, token) && info is not null ? info.MethodDisplayName(token) : null;
+            return new TimelineResponse([.. result], total, method);
+        }
+
+        static bool Matches(TimelineCall call, string filter) =>
+            call.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+            || call.Arguments.Contains(filter, StringComparison.OrdinalIgnoreCase)
+            || call.Result?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    /// <summary>A recorded call as the Timeline shows it, its values as Locals show them.</summary>
+    private TimelineCall TimelineEntry(RecordedHistory history, int index, int depth, bool current)
+    {
+        var call = history.Calls[index];
+        var (info, token) = Method(call.Function);
+        var name = info?.MethodDisplayName(token) ?? $"[{Path.GetFileName(call.Function.Module)}]";
+        var method = info?.Method(token);
+        var signature = info is null ? null : RecordedValues.Signature(info, token);
+
+        var names = new List<string>();
+        if (method is { IsStatic: false })
+        {
+            names.Add("this");
+        }
+
+        names.AddRange(method?.ParameterNames ?? []);
+        var enter = call.EnterEvent;
+        var arguments = new System.Text.StringBuilder();
+        for (var i = 0; i < enter.Values.Count; i++)
+        {
+            if (i > 0)
+            {
+                arguments.Append(", ");
+            }
+
+            var argument = i < names.Count && !enter.ValuesAsBytes ? names[i] : "arg" + i.ToString(CultureInfo.InvariantCulture);
+            var type = !enter.ValuesAsBytes && signature?.Parameters is { } parameters && i < parameters.Count ? parameters[i] : null;
+            arguments.Append(argument).Append(": ").Append(_recordedValues!.Format(enter.Values[i], type).Text);
+        }
+
+        if (enter.ValuesCut)
+        {
+            arguments.Append(", …");
+        }
+
+        string? result = null;
+        if (call.Threw)
+        {
+            result = call.ThrowEvent?.Values is [var exception, ..] ? _recordedValues!.Format(exception, null).Text : "an exception";
+        }
+        else if (call.EndEvent?.Values is [var returned, ..] && call.Function.Returns)
+        {
+            result = _recordedValues!.Format(returned, signature?.Returned).Text;
+        }
+
+        var duration = call.EndEvent is { } end ? history.Recording.Between(enter.Ticks, end.Ticks)?.TotalMilliseconds : null;
+        var time = history.Recording.TimeOf(enter.Ticks)?.ToString("O", CultureInfo.InvariantCulture);
+        return new TimelineCall(call.Enter, depth, name, arguments.ToString(), result, call.Threw, call.End is not null, duration, time, current, call.Throw);
     }
 
     /// <summary>Step Forward (or Step Out) in the history: to <paramref name="position"/>, or back to the live program when there's none.</summary>

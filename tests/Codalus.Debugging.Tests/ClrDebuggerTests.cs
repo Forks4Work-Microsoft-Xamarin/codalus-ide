@@ -232,6 +232,61 @@ public sealed class ClrDebuggerTests(DebuggeeFixture fixture) : IClassFixture<De
     }
 
     /// <summary>
+    /// The adapter's log says what happened during a step: each callback that came during it (a thread's start, during a step over its Join), with the
+    /// stepper's state and where the stepping thread was; and a program that ends with a step outstanding, with what was
+    /// seen of it last. On Windows on Arm CI (run 49147042017) a Step Over after Set Next Statement never completed and
+    /// the program ran to its end, and the log said nothing of the stepper. Here a step over the end of Main is the step
+    /// the program ends in.
+    /// </summary>
+    [Fact]
+    public async Task The_log_says_the_callbacks_during_a_step_and_a_step_the_program_ended_in()
+    {
+        var logs = Directory.CreateTempSubdirectory("codalus-clr-dap-").FullName;
+        try
+        {
+            var start = Array.FindIndex(File.ReadAllLines(fixture.Program), l => l.Trim() == "worker.Start();") + 1;
+            int thread = 0;
+            await WithAdapterLogAsync(logs, async () =>
+            {
+                await using var adapter = await DebugAdapter.StartAsync(Adapter() with { Environment = new Dictionary<string, string> { ["CODALUS_CLR_DEBUGGER_LOG"] = logs } }, Ct);
+                var events = new EventLog(adapter);
+                await adapter.LaunchAsync(new NetFxDebugArguments(DebuggeeFixture.DotnetHost, ["exec", fixture.Dll], fixture.Folder, Type: "coreclr"), s_json.NetFxDebugArguments, Ct);
+                await adapter.Initialized.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+                await adapter.SetBreakpointsAsync(fixture.Program, [new SourceBreakpoint(start)], Ct);
+                await adapter.ConfigurationDoneAsync(Ct);
+                thread = (await events.StoppedAsync()).ThreadId!.Value;
+
+                // Over worker.Start(), then over worker.Join(): the worker's thread has started before Join returns, so
+                // its start is said during the second step at the latest.
+                await adapter.NextAsync(thread, Ct);
+                Assert.Equal("step", (await events.StoppedAsync()).Reason);
+                await adapter.NextAsync(thread, Ct);
+                Assert.Equal("step", (await events.StoppedAsync()).Reason);
+
+                // On to the last lines, and over Main's end: the program ends during that step.
+                await adapter.SetBreakpointsAsync(fixture.Program, [new SourceBreakpoint(Line("done"))], Ct);
+                await adapter.ContinueAsync(thread, Ct);
+                await events.StoppedAsync();
+                await adapter.NextAsync(thread, Ct);
+                Assert.Equal("step", (await events.StoppedAsync()).Reason);
+                await adapter.NextAsync(thread, Ct);
+                Assert.Equal(15, (await events.NextAsync(DapEvents.Exited)).Body.GetProperty("exitCode").GetInt32());
+            });
+
+            var log = await File.ReadAllTextAsync(Assert.Single(Directory.GetFiles(logs, "clr-dap-*.log")), Ct);
+            var id = thread.ToString(CultureInfo.InvariantCulture);
+            Assert.True((log.Contains($"[clr] CreateThread during step 1 (thread {id}: active, the thread ", StringComparison.Ordinal)
+                    || log.Contains($"[clr] CreateThread during step 2 (thread {id}: active, the thread ", StringComparison.Ordinal))
+                && log.Contains($"[clr] the program ended during step 4 on thread {id}: never completed nor cancelled (", StringComparison.Ordinal),
+                "The adapter's log:\n" + log);
+        }
+        finally
+        {
+            Directory.Delete(logs, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// A module that loads, a thread that starts or ends, and a log message are continued from the runtime's callback
     /// thread once the session has handled them, not by the session from its own thread: a continue from there as the
     /// program ended crashed mscordbi's transport thread on macOS (CI runs 43344309044 and 45578318597; the adapter's

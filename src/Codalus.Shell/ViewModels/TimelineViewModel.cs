@@ -208,7 +208,9 @@ public sealed class TimelineViewModel : ObservableObject, IShownAware
         }
 
         _thread = _debugger.SelectedThreadId ?? 0;
-        var (timeline, problem) = await _debugger.GetTimelineAsync(_allCalls, _filter.Length == 0 ? null : _filter).ConfigureAwait(true);
+        // A search goes through every recorded call of the thread, not only the method's.
+        var all = _allCalls || _filter.Length > 0;
+        var (timeline, problem) = await _debugger.GetTimelineAsync(all, _filter.Length == 0 ? null : _filter).ConfigureAwait(true);
         if (generation != _generation)
         {
             return; // the program ran on, or a newer refresh started
@@ -237,7 +239,7 @@ public sealed class TimelineViewModel : ObservableObject, IShownAware
         }
 
         var count = timeline.Total.ToString(CultureInfo.CurrentCulture);
-        Summary = timeline.Method is { } method
+        Summary = timeline.Method is { } method && !all
             ? Localizer.Format("msg.timeline.callsOf", "Calls of {0} and the calls they made ({1})", method, count)
             : Localizer.Format("msg.timeline.allCalls", "All recorded calls ({0})", count);
         if (timeline.Total > rows.Count)

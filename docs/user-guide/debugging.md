@@ -165,8 +165,8 @@ Codalus IDE comes to the front when the program stops, even when the program's w
   - **Set Next Statement** (`Ctrl+Shift+F10`, or the editor's context menu): moves the current statement to the caret's line without running the code between. The line has to be in the method the thread is in, and the status bar says why when a line can't be chosen.
   - **Step Into Specific** (`Shift+Alt+F11`): lists the calls of the current line and steps into the one you pick, past the others (`Shout(Join("a", Twice("b")))` offers `Twice`, `Join` and `Shout`).
   - **Returned values**: after Step Out, or a step that leaves a method at its end, Locals shows what the method returned as its first row (`Shout returned`), and `$ReturnValue` reads it in Watch.
-  - **Step Back** (`Alt+[`): the calls your code made before the stop, as they were: see [Step Back](#step-back).
-- **The current statement** is highlighted, with a yellow arrow in the margin.
+  - **Step Back** (`Alt+[`): the calls your code made before the stop, as they were, and the **Timeline** of them: see [Step Back](#step-back).
+- **The current statement** is highlighted, with a yellow arrow in the margin. In C#, the lines of the method the program can't reach any more from it are faded: see [Code that won't run](#code-that-wont-run).
 - **PerfTips**: the time since the program was resumed appears in gray at the end of the current line, e.g. `≤ 12 ms elapsed`. It includes the debugger's own overhead, so use it to compare steps, not as a profiler. Turn it off with the `debug.perfTips` setting.
 - **Locals** and **Autos**: Autos shows the variables used on the current and previous lines. Expand objects to see their members: they show as rows under the Name | Value | Type header, each level indented inside the Name column so values and types stay in their columns (drag the header's edges to resize them). What you expanded stays expanded when you step. `Right` and `Left` expand and collapse the selected row; `Ctrl+C` copies its value. At a session's first stop, Locals comes to the front of the tabs it shares with the Call Stack.
 - **Watch**: add expressions in the box at the top, or with Debug → Add Watch on the selection. They are evaluated at every stop while the window shows (see [Windows behind other tabs](#windows-behind-other-tabs)) and saved with the solution. An expression that doesn't evaluate shows the error icon and the debugger's message in the error color; `Delete` removes the selected watch.
@@ -204,6 +204,14 @@ While the program is stopped, each line of the stopped method, from its start to
 - **Long values** are cut to the editor's width with `…`; hover the variable in the code for its data tip.
 - **Languages:** C# and Visual Basic through the IDE's own language service, and any language whose language server answers LSP's `textDocument/inlineValue`.
 - **Off:** `debug.inlineValues` (Options › Debugging › Inline values), for every language, or for one in its language settings (`"[vb]": { "debug.inlineValues": false }`).
+
+### Code that won't run
+
+While the program is stopped in C#, the lines of the stopped method it can't reach any more from the current statement are faded, as unused code is. In a loop, that's the code before the loop; past a `throw` or a `return` the method can't get beyond, the rest of the method; at a method's closing brace, all of it. So you see at a glance what's left to run in this call.
+
+- **How it's decided:** by the method's control flow alone, with any debugger: a branch counts as possible whatever the values, so a faded line won't run again in this call, and a line that isn't faded may still not. In a `try`, its `catch` and `finally` stay unfaded; in a lambda or a local function, only its own lines count.
+- **Which frame:** the one selected in the Call Stack, as for inline values. Nothing is faded while a [recorded call](#step-back) is shown, and the fading clears when the program goes on.
+- **Off:** `debug.grayCodeThatWontRun` (Options › Debugging › Gray code that won't run).
 
 ## Data tips
 
@@ -260,7 +268,7 @@ What the Codalus debugger does that netcoredbg doesn't:
 - **Hot Reload and Edit and Continue**: edits apply to the program you're debugging, and the method you're stopped in goes on in its new code ([below](#hot-reload-while-debugging))
 - hit counts, filters, dependencies and logpoints applied by the debugger, with no stop for a hit that doesn't count ([Breakpoints](#breakpoints))
 - Set Next Statement, Step Into Specific, returned values, frozen threads and object IDs ([While stopped](#while-stopped))
-- Step Back through the calls your code made before a stop, with their arguments and the values they returned ([Step Back](#step-back))
+- Step Back through the calls your code made before a stop, with their arguments and the values they returned, and the Timeline of those calls ([Step Back](#step-back))
 - the whole of C# in Watch, QuickWatch, data tips and conditions, and Visual Basic in Visual Basic code ([Expressions](#expressions))
 - `[DebuggerTypeProxy]`, Results View and Raw View ([Data tips](#data-tips))
 - with several startup projects, a stop in one program pauses the others
@@ -311,6 +319,8 @@ The Codalus debugger records each call your code makes in the programs it starts
 - At a recorded call, **Locals** shows what the recording has: `Add returned 5` when the call returned (or `$exception` when it threw), `this` and the arguments. An object shows as its type and a number, `{Order} #3`, the same number wherever the recording has that object; a struct shows its fields, and a long string is cut at `…`. Watch and data tips read these names; anything else isn't in the recording, and says so.
 - **Step Forward** (`Alt+]`), and Step Over and Step Into, go to the next recorded call; past the newest, the live program is shown again. **Step Out** goes to where the shown call returned.
 - **Return to Live** (Debug → Return to Live, the toolbar's button, or the status bar) shows the live program again, stopped where it was. **Continue** returns to it and runs on.
+- **The Timeline** (Debug → Windows → Timeline) lists the recorded calls of the stopped method and the calls they made, in order: each with its arguments, the value it returned or the exception it threw (marked), how long it took and when, the stopped method's own call first and marked as running. **All calls** lists every recorded call of the thread, at their depth, and the search box finds a call by its name, an argument or its result in the whole recording. Select a call to show it, as Step Back does: the Timeline then marks it, and Step Back and Step Forward go on from there. At an exception stop, the Timeline selects the call that threw; `Enter` shows it.
+- **Agents** read the recording too, as they read the variables ([AI](ai.md)): `debug_get_timeline` lists the calls, and `debug_step_back` and `debug_step_forward` show a call and return to live.
 - While a recorded call is shown, nothing can change the program: editing a value, Set Next Statement, Make Object ID and the Registers and Disassembly windows say to return to live first.
 - **What's recorded**: the calls of your own projects' debug builds (the program's own assemblies with symbols, not optimized), not the framework's or packages'. The newest calls that fit in the recording are kept: 64 MB by default (`debug.recording.sizeMegabytes`), hundreds of thousands of calls with their values; a bigger recording reaches further back. Strings keep their first 256 characters (`debug.recording.stringCharacters`).
 - **What it costs**: a recorded call takes the program about 40 to 150 nanoseconds more, on CI's machines; a program that makes millions of calls a second slows down noticeably. The Debug Console says when a program is recorded, and names the setting: turn **`debug.recording`** off (Options › Debugging › **Record calls for Step Back**) for programs that are too slow recorded. Calls into the framework and packages cost nothing.
@@ -385,6 +395,7 @@ Edit and Continue after an `await` and the profiler's .NET Async view haven't be
 - `debug.stepOverPropertiesAndOperators`: Step Into steps over property accessors and operators.
 - `debug.perfTips`: the PerfTips at the end of the current line.
 - `debug.inlineValues`: [inline values](#inline-values) after each line of the stopped method (on by default; per language too).
+- `debug.grayCodeThatWontRun`: fade the [code that won't run](#code-that-wont-run) from the current statement (on by default).
 - `debug.console`: where a debugged console or web app's console is: `internalConsole` (the Debug Console), `integratedTerminal` (the default on Linux and macOS), or `externalConsole` (a console window; Windows' default).
 - `debug.containerTool`: the container command for attaching in containers (`docker`, `podman`, …); empty (the default) uses the Containers window's engine.
 - `debug.sourceFileMap`: source folders of programs on other machines, as `"/folder/there=C:\\folder\\here"`.
@@ -404,7 +415,7 @@ The Codalus debugger's own limits:
 - the async call stack is for state machines only, and ends at `Task.WhenAll`, `Task.WhenAny` and `ContinueWith`; runtime async has none, and its limits for Step Out of a resumed method ([Async code](#async-code-and-runtime-async-net-11))
 - on **Windows on Arm**, it is the only debugger (netcoredbg has no build for it), and it debugs Arm64 programs: those that run as x64 under emulation (built for `x64`, or .NET Core 3.1 and earlier, which have no Windows Arm64 runtime) aren't debugged yet (.NET Framework programs that run as x64 are, by the debugger's x64 build)
 - a Godot game's C# is debugged, its GDScript isn't yet, and a game has no Hot Reload ([Godot games](godot.md#not-available-yet))
-- [Step Back](#step-back) shows the calls, not the lines between them: a recorded call has its arguments and its returned value, not its local variables, and objects as their type and identity, not their fields. Only programs the debugger starts on this machine are recorded: not programs it attaches to, remote machines and containers, .NET Framework programs, Android and iOS apps, nor programs run by the debugger's x64 and 32-bit builds. There's no Timeline of the calls yet
+- [Step Back](#step-back) shows the calls, not the lines between them: a recorded call has its arguments and its returned value, not its local variables, and objects as their type and identity, not their fields. Only programs the debugger starts on this machine are recorded: not programs it attaches to, remote machines and containers, .NET Framework programs, Android and iOS apps, nor programs run by the debugger's x64 and 32-bit builds
 
 These are netcoredbg's, when you choose it as the fallback; [the Codalus debugger](#the-codalus-debugger) does the first eight:
 - no Edit and Continue, and no hot reload while debugging a program netcoredbg runs: the .NET runtime refuses Hot Reload's updates while a debugger is attached, so Start with Hot Reload and Start Debugging are separate runs (see [ADR 0040](../adr/0040-hot-reload-while-debugging.md)). Blazor WebAssembly components are the exception, standalone or in a Blazor Web App: they run in the browser, and Hot Reload applies edits to them while you debug ([Web development](web.md#hot-reload)). A Blazor Web App's server still follows the runtime's rule: edits to it take effect after Restart.

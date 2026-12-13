@@ -2051,6 +2051,21 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
             await RunWhenEnabledAsync("debug.returnToLive").ConfigureAwait(true);
             await WaitAsync(() => !shell.Debugger.InRecordedHistory && shell.Debugger.State == DebugState.Stopped && shell.ActiveEditor?.Controller?.CurrentDebugLine() == measure, "Return to Live shows the program where it stopped", 60).ConfigureAwait(true);
 
+            // The code Run can't reach any more from the stop is faded (M67b): what ran before it, the loop included.
+            var start = MarkerLine(features, "features-start");
+            await WaitAsync(() => shell.ActiveEditor?.Controller?.CodeThatWontRunLines is { } faded && faded.Contains(start) && faded.Contains(MarkerLine(features, "features-loop")) && !faded.Contains(measure),
+                "the code before the stop is faded: " + shell.ActiveEditor?.Controller?.CodeThatWontRunOutcome, 60).ConfigureAwait(true);
+
+            // The Timeline (M67b): Run's calls with their values; selecting Shout's shows it.
+            shell.Layout.ShowToolWindow(TimelineViewModel.ToolWindowId);
+            await WaitAsync(() => window.GetVisualDescendants().OfType<TimelineView>().Any() && shell.Timeline.Rows.Any(r => r.Call.Name.EndsWith("Shout", StringComparison.Ordinal) && r.Result == "\"A-BB!\""),
+                "the Timeline lists Shout's call and what it returned: " + shell.Timeline.Problem, 60).ConfigureAwait(true);
+            Screenshot("smoke-test-debug-timeline.png");
+            shell.Timeline.Selected = shell.Timeline.Rows.First(r => r.Call.Name.EndsWith("Shout", StringComparison.Ordinal));
+            await WaitAsync(() => shell.Debugger.InRecordedHistory && shell.Debugger.SelectedFrame?.Name.Contains("Shout", StringComparison.Ordinal) == true, "selecting a call in the Timeline shows it", 60).ConfigureAwait(true);
+            await RunWhenEnabledAsync("debug.returnToLive").ConfigureAwait(true);
+            await WaitAsync(() => !shell.Debugger.InRecordedHistory && shell.Debugger.State == DebugState.Stopped, "Return to Live from the Timeline's call", 60).ConfigureAwait(true);
+
             shell.Run("debug.stop");
             await WaitAsync(() => shell.Debugger.State == DebugState.Idle, "the session ends", 60).ConfigureAwait(true);
         }

@@ -31,7 +31,7 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
         // Verify reads every call's layout through the runtime as well, and notes a call whose arguments or value
         // aren't where the first call's were: the cached layouts must hold on every platform.
         var output = await RunAsync(library!, ["calls"], new() { ["CODALUS_RECORDER_DUMP"] = dump, ["CODALUS_RECORDER_VERIFY"] = "1" });
-        Assert.Contains("many again 200", output);
+        Assert.Contains("many again 180", output);
         var recorded = Read(dump);
 
         Assert.Empty(recorded.Notes);
@@ -65,6 +65,12 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
         Assert.Equal(2, big.Enters);
         Assert.Equal(Longs(1, 2, 3, 4), big.Arguments);
         Assert.Equal(Longs(10), big.Returned);
+
+        // A 32-byte struct returned through the caller's buffer, from two callers: the first 16 bytes are kept.
+        var twice = recorded.Calls["Calls.Twice"];
+        Assert.Equal(2, twice.Enters);
+        Assert.Equal(Longs(1, 2, 3, 4), twice.Arguments);
+        Assert.Equal(Longs(2, 4), twice.Returned);
 
         Assert.Equal(Ints(3, 4), recorded.Calls["Calls.Length"].Arguments);
         Assert.Equal(Ints(25), recorded.Calls["Calls.Length"].Returned);

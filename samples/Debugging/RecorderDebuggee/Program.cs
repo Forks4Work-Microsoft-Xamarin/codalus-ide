@@ -27,6 +27,7 @@ switch (args.FirstOrDefault())
         Console.WriteLine($"greet {Calls.Greet("Ada")}");
         Console.WriteLine($"many {Calls.Many(1, 2, 3, 4, 5, 6, 7, 8)}");
         Console.WriteLine($"big {Calls.Big(new Quad(1, 2, 3, 4))}");
+        Console.WriteLine($"twice {Calls.Twice(new Quad(1, 2, 3, 4)).D}");
         Console.WriteLine($"many again {Other.ManyAgain()}");
         break;
 }
@@ -43,7 +44,7 @@ internal static class Other
     public static long ManyAgain()
     {
         var local = new Quad(10, 20, 30, 40);
-        return Calls.Many(9, 10, 11, 12, 13, 14, 15, 16) + Calls.Big(local);
+        return Calls.Many(9, 10, 11, 12, 13, 14, 15, 16) + Calls.Big(local) - Calls.Twice(local).A;
     }
 }
 
@@ -84,4 +85,8 @@ internal static class Calls
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static long Big(Quad quad) => quad.A + quad.B + quad.C + quad.D;
+
+    /// <summary>A 32-byte struct returned: through a buffer the caller gives, on every ABI.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static Quad Twice(Quad quad) => new(quad.A * 2, quad.B * 2, quad.C * 2, quad.D * 2);
 }

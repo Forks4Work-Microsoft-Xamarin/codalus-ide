@@ -211,22 +211,47 @@ fn info() -> Info {
 /// the hooks get it without a lookup.
 struct Function {
     id: usize,
-    /// Where the arguments are, as offsets from the hook's `COR_PRF_ELT_INFO`, learned at the first
+    /// Where the arguments are, relative to the hook's `COR_PRF_ELT_INFO`, learned at the first
     /// call: the runtime works them out from the signature on every `GetFunctionEnter3Info`, which
-    /// costs more than the rest of the call.
-    arguments: OnceLock<Option<Vec<(isize, u32)>>>,
+    /// costs more than the rest of the call. None: read through the runtime every call.
+    arguments: OnceLock<Option<Vec<(Place, u32)>>>,
     /// Where the returned value is, the same way.
-    returned: OnceLock<Option<(isize, u32)>>,
+    returned: OnceLock<Option<(Place, u32)>>,
     /// Whether the verify mode found a call whose layout differed from the first one's (it notes it
     /// once).
     mismatched: AtomicBool,
 }
 
+/// Where a range is, relative to the hook's `COR_PRF_ELT_INFO`.
+#[derive(Clone, Copy)]
+enum Place {
+    /// At this offset: a register the runtime's hook stub spilled, or a stack argument above it.
+    At(isize),
+    /// At the address held at this offset: a struct the caller copied and passes by reference
+    /// (Windows x64 for every struct but those of 1, 2, 4 or 8 bytes, arm64 for those over 16), or
+    /// a value returned through a buffer the caller gave. Its address is the caller's copy, so it
+    /// moves with the caller (run 49052841124, Windows x64), but the slot that holds it doesn't.
+    Through(isize),
+}
+
+impl Place {
+    #[inline(always)]
+    unsafe fn address(self, elt_info: usize) -> usize {
+        match self {
+            Place::At(offset) => elt_info.wrapping_add_signed(offset),
+            Place::Through(offset) => *(elt_info.wrapping_add_signed(offset) as *const usize),
+        }
+    }
+}
+
 /// How far from the `COR_PRF_ELT_INFO` a range may be and still be taken for one at the same place
 /// every call: the registers the runtime's hook stub spills and the stack arguments right above it.
-/// A range farther away (a struct the caller copied and passes by reference) is read through the
-/// runtime every call.
+/// A range farther away is read through the runtime every call.
 const LAYOUT_WINDOW: isize = 1024;
+
+/// How far above the `COR_PRF_ELT_INFO` the slot holding a by-reference range's address is looked
+/// for: the stub's spilled registers and the caller's argument slots.
+const POINTER_WINDOW: usize = 512;
 
 /// FunctionIDMapper2: whether a function's calls are hooked, decided once as it is compiled, by its
 /// module. A hooked function's client ID is its `Function`.
@@ -278,9 +303,29 @@ pub unsafe extern "system" fn map_function(
     record as *mut Function as usize
 }
 
-fn relative(start: usize, elt_info: usize) -> Option<isize> {
+/// Where a range the runtime reported is, for the calls after this one. A range longer than a
+/// register may be passed by reference: the slot holding its address is found first.
+unsafe fn place(start: usize, length: u32, elt_info: usize) -> Option<Place> {
+    if length as usize > std::mem::size_of::<usize>() {
+        let size = std::mem::size_of::<usize>();
+        for offset in (0..POINTER_WINDOW).step_by(size) {
+            if *((elt_info + offset) as *const usize) == start {
+                return Some(Place::Through(offset as isize));
+            }
+        }
+    }
+
     let offset = (start as isize).wrapping_sub(elt_info as isize);
-    (-LAYOUT_WINDOW..LAYOUT_WINDOW).contains(&offset).then_some(offset)
+    (-LAYOUT_WINDOW..LAYOUT_WINDOW).contains(&offset).then_some(Place::At(offset))
+}
+
+/// A function's module and token, for a note.
+fn describe(function: usize) -> String {
+    let functions = FUNCTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    match functions.as_ref().and_then(|f| f.get(&function)) {
+        Some((module, token)) => format!("{module} {token:#010x}"),
+        None => format!("{function:#x}"),
+    }
 }
 
 /// The arguments' ranges through the runtime, as absolute addresses.
@@ -317,13 +362,13 @@ pub unsafe extern "system" fn enter(client: usize, elt_info: usize) {
             let count = arguments_now(function.id, elt_info, &mut ranges)?;
             ranges[..count]
                 .iter()
-                .map(|&(start, length)| relative(start, elt_info).map(|o| (o, length)))
+                .map(|&(start, length)| place(start, length, elt_info).map(|p| (p, length)))
                 .collect()
         });
         match layout {
             Some(layout) if !VERIFY.load(Ordering::Relaxed) => {
-                for (i, &(offset, size)) in layout.iter().enumerate().take(MAX_RANGES) {
-                    ranges[i] = (elt_info.wrapping_add_signed(offset), size);
+                for (i, &(place, size)) in layout.iter().enumerate().take(MAX_RANGES) {
+                    ranges[i] = (place.address(elt_info), size);
                 }
                 count = layout.len().min(MAX_RANGES);
             }
@@ -331,11 +376,11 @@ pub unsafe extern "system" fn enter(client: usize, elt_info: usize) {
                 if let Some(now) = arguments_now(function.id, elt_info, &mut ranges) {
                     count = now;
                     let same = now == layout.len()
-                        && layout.iter().zip(&ranges).all(|(&(o, l), &(start, length))| {
-                            elt_info.wrapping_add_signed(o) == start && l == length
+                        && layout.iter().zip(&ranges).all(|(&(place, l), &(start, length))| {
+                            place.address(elt_info) == start && l == length
                         });
                     if !same && !function.mismatched.swap(true, Ordering::Relaxed) {
-                        note(&format!("arguments moved {:#x}", function.id));
+                        note(&format!("arguments moved {}", describe(function.id)));
                     }
                 }
             }
@@ -377,18 +422,18 @@ pub unsafe extern "system" fn leave(client: usize, elt_info: usize) {
         let mut now = None;
         let layout = function.returned.get_or_init(|| {
             now = returned_now(function.id, elt_info);
-            now.and_then(|(start, size)| relative(start, elt_info).map(|o| (o, size)))
+            now.and_then(|(start, size)| place(start, size, elt_info).map(|p| (p, size)))
         });
         let value = match layout {
-            Some((offset, size)) if !VERIFY.load(Ordering::Relaxed) => {
-                Some((elt_info.wrapping_add_signed(*offset), *size))
+            Some((place, size)) if !VERIFY.load(Ordering::Relaxed) => {
+                Some((place.address(elt_info), *size))
             }
-            Some((offset, size)) => {
+            Some((place, size)) => {
                 let value = returned_now(function.id, elt_info);
-                if value != Some((elt_info.wrapping_add_signed(*offset), *size))
+                if value != Some((place.address(elt_info), *size))
                     && !function.mismatched.swap(true, Ordering::Relaxed)
                 {
-                    note(&format!("returned value moved {:#x}", function.id));
+                    note(&format!("returned value moved {}", describe(function.id)));
                 }
                 value
             }

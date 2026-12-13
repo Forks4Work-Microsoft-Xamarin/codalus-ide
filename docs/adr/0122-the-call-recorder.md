@@ -17,7 +17,11 @@ M67 (Step Back and the Timeline) needs the calls a program made before a stop, w
 - **Only the user's modules.** `SetFunctionIDMapper2` decides once per function, as it is compiled, by its module: other functions aren't hooked and cost nothing (measured: within noise). A hooked function's client ID is the recorder's record of it, so the hooks find it without a lookup.
 - **Each thread writes its own log**, through a thread-local pointer, with no lock on the recording path. The spike's log is a buffer per thread in the process's memory; M67a moves the logs into memory the debug companion maps.
 - **Exceptions.** `ExceptionThrown` is recorded in the frame that threw. A frame the exception leaves gets `ExceptionUnwindFunctionEnter` and then `ExceptionUnwindFunctionLeave`, and no leave hook. The frame that catches it gets an unwind enter and then `ExceptionCatcherEnter`, and carries on. So a frame is popped as unwound at the unwind's leave, not its enter (the spike's first version counted the catcher twice).
-- **Argument layouts are cached per function.** `GetFunctionEnter3Info` works the layout out from the signature on every call, which cost more than the whole rest of a recorded call. At a function's first call the recorder keeps where each argument range and the returned value were, as offsets from the hook's `COR_PRF_ELT_INFO`, and reads them there afterwards. A range more than 1 KB away is read through the runtime on every call. `CODALUS_RECORDER_VERIFY=1` reads each call through the runtime as well and notes a function whose layout moved: the tests run with it on every OS, with stack arguments and a 32-byte struct from two callers.
+- **Argument layouts are cached per function.** `GetFunctionEnter3Info` works the layout out from the signature on every call, which costs more than the whole rest of a recorded call. At a function's first call the recorder keeps where each argument range and the returned value were, relative to the hook's `COR_PRF_ELT_INFO`, and reads them there afterwards:
+  - **at an offset from it:** a register the runtime's hook stub spilled, or a stack argument above it;
+  - **through the address held at an offset from it**, for a range longer than a register whose address is in a slot within 512 bytes. That covers a struct the caller copied and passes by reference (Windows x64 for every struct but those of 1, 2, 4 or 8 bytes, arm64 for those over 16), and a value returned through the caller's buffer. The copy's address moves with the caller, but the slot holding it doesn't. The spike's first version cached the copy's address, and Windows x64 caught it (run 49052841124: a 32-byte struct from a second caller).
+  - A range neither way (over 1 KB away and in no slot) is read through the runtime on every call.
+  - `CODALUS_RECORDER_VERIFY=1` reads each call through the runtime as well and notes a function whose layout moved. The tests run with it on every OS, with stack arguments and a 32-byte struct passed and returned from two callers.
 
 **How it ships: in the packages**, next to `codalus-debughost`, built by CI on each OS's runner (`osx-x64` cross-compiled on Apple silicon, `win-arm64` on x64), signed with the macOS package. It is a few hundred KB per platform, and recording is on by default, so it isn't a downloaded component (ADR 0119): the first F5 records with no question. Android's builds, when they come, follow the Android debugger's route. In the spike, `eng/build-recorder.sh` builds it for the machine, and the pipeline's setup does that for the test jobs (`recorder: true`); M67a packages it.
 
@@ -36,11 +40,16 @@ M67 (Step Back and the Timeline) needs the calls a program made before a stop, w
 | Machine | Unrecorded | Calls only | With values | With values, every layout read through the runtime |
 |---|---|---|---|---|
 | Linux x64, a 4-core cloud container (the spike's) | 2.2 | 63 | 78 | 222 |
+| Linux x64, CI's `ubuntu-latest` (run 49052841124, the `debug-netcoredbg` shard) | 5.7 | 95 | 164 | 739 |
+| Linux arm64, CI's `ubuntu-24.04-arm` (run 49052841124) | 5.1 | 34 | 47 | 202 |
+| Windows x64, CI's `windows-latest` (run 49052841124, under the `others` shard's load) | 3.9 | 127 | 161 | 867 |
 
-- **The runtime's hook path is most of the cost.** Hooks with information go through the runtime's slower helper, which spills the registers and calls the hook: about 60 ns on that machine with no work in the hook. The recorder's own work, with cached layouts, adds about 15 ns.
-- **Reading layouts through the runtime would triple it.** Without the cache, `GetFunctionEnter3Info` and `GetFunctionLeave3Info` add about 140 ns a call.
+The test runs inside a test shard, beside its other tests: the same run's `others` shard on Linux x64 measured ten times that (39 ns unrecorded), so these are orientation, not a budget. M67a's per-call benchmark runs alone, both builds on the same runner (`benchmarks/README.md`).
+
+- **The runtime's hook path is most of the cost.** Hooks with information go through the runtime's slower helper, which spills the registers and calls the hook: 34 to 127 ns a call on CI's runners with no work in the hook. The recorder's own work, with cached layouts, adds 13 to 70 ns.
+- **Reading layouts through the runtime would cost four to five times as much.** Without the cache, `GetFunctionEnter3Info` and `GetFunctionLeave3Info` add 150 to 700 ns a call.
 - **Calls only isn't a cheaper mode.** The hooks with information need one of the three flags (`CORPROF_E_INCONSISTENT_WITH_FLAGS` otherwise), and the hooks without it must keep every register, which takes assembly per platform. `CODALUS_RECORDER_VALUES=0` keeps `_FRAME_INFO` alone, to measure the values' share.
-- **IL rewriting** would avoid the runtime's helper, which is the part left to cut. That is the route if CI's budget can't take ~80 ns a call.
+- **IL rewriting** would avoid the runtime's helper, which is the part left to cut. That is the route if CI's budget can't take 50 to 160 ns a call.
 
 ## Consequences
 

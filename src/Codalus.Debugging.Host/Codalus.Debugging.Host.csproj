@@ -65,6 +65,23 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    The call recorder (M67a, ADR 0122; src/Codalus.Recorder, Rust), next to the host, where it finds it
+    (CoreClr/Recorder.cs): the profiler the Codalus debugger loads into the .NET programs it launches, for Step Back.
+    -p:CodalusRecorder=<file> names it; by default it is eng/build-recorder.sh's build, when that was for this machine and
+    the host is built for this machine too (no runtime identifier, or the SDK's own). A build without it debugs without
+    Step Back.
+  -->
+  <PropertyGroup>
+    <_CodalusRecorderName Condition="$([MSBuild]::IsOSPlatform('Windows'))">codalus_recorder.dll</_CodalusRecorderName>
+    <_CodalusRecorderName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libcodalus_recorder.dylib</_CodalusRecorderName>
+    <_CodalusRecorderName Condition="'$(_CodalusRecorderName)' == ''">libcodalus_recorder.so</_CodalusRecorderName>
+    <CodalusRecorder Condition="'$(CodalusRecorder)' == '' And ('$(RuntimeIdentifier)' == '' Or '$(RuntimeIdentifier)' == '$(NETCoreSdkRuntimeIdentifier)')">$(MSBuildThisFileDirectory)..\..\.work\recorder\release\$(_CodalusRecorderName)</CodalusRecorder>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CodalusRecorder)' != '' And Exists('$(CodalusRecorder)')">
+    <None Include="$(CodalusRecorder)" Link="$([System.IO.Path]::GetFileName('$(CodalusRecorder)'))" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Codalus.Rpc\Codalus.Rpc.csproj" />
     <ProjectReference Include="..\Codalus.Debugging\Codalus.Debugging.csproj" />

@@ -743,6 +743,10 @@ public sealed partial class DebugAdapter : IDebugAdapter
         {
             _initialized.TrySetResult();
         }
+        else if (e.Name == DapEvents.Capabilities)
+        {
+            MergeCapabilities(e.Body);
+        }
         else if (e.Name is DapEvents.Thread or DapEvents.Module or DapEvents.Stopped)
         {
             // netcoredbg reports threads and modules once it saw the program's runtime. One it saw late goes without
@@ -760,6 +764,26 @@ public sealed partial class DebugAdapter : IDebugAdapter
         {
             _lateProcessPosted.TrySetResult();
         }
+    }
+
+    /// <summary>
+    /// DAP's <c>capabilities</c> event: the abilities it names change, the others stay as <c>initialize</c> said
+    /// (the Codalus debugger turns Step Back on once a launch is recorded).
+    /// </summary>
+    private void MergeCapabilities(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("capabilities", out var changed) || changed.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var merged = JsonSerializer.SerializeToNode(Capabilities, DapJsonContext.Default.Capabilities)!.AsObject();
+        foreach (var property in changed.EnumerateObject())
+        {
+            merged[property.Name] = System.Text.Json.Nodes.JsonNode.Parse(property.Value.GetRawText());
+        }
+
+        Capabilities = merged.Deserialize(DapJsonContext.Default.Capabilities) ?? Capabilities;
     }
 
     private Task RaiseAsync(DapEvent e) => EventReceived?.Invoke(e) ?? Task.CompletedTask;

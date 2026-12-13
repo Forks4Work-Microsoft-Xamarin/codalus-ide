@@ -35,6 +35,7 @@ arrow_sort_16_regular
 arrow_step_in_16_regular
 arrow_step_out_16_regular
 arrow_step_over_16_regular
+arrow_step_back_16_regular
 arrow_swap_16_regular
 arrow_sync_16_regular
 arrow_sync_circle_16_regular
@@ -138,6 +139,7 @@ link_add_16_regular
 link_multiple_16_regular
 list_16_regular
 list_bar_tree_16_regular
+live_16_regular
 lock_closed_16_filled
 lock_closed_16_regular
 lock_open_16_regular

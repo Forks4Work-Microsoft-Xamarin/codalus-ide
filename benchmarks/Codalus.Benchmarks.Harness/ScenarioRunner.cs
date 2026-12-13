@@ -14,7 +14,7 @@ internal sealed record RunOptions(int? Runs, bool AllowInput, TextWriter Log, bo
 /// </summary>
 internal sealed class ScenarioRunner(string repoRoot, RunOptions options)
 {
-    public static readonly string[] Scenarios = ["cold-start", "editor-100k", "open-solution-50", "open-solution-ef", "open-solution-ef-large", "completion-50", "self-driven", "test-explorer", "everyday", "packages", "terminal", "markup-100k", "binary-size"];
+    public static readonly string[] Scenarios = ["cold-start", "editor-100k", "open-solution-50", "open-solution-ef", "open-solution-ef-large", "completion-50", "self-driven", "test-explorer", "everyday", "packages", "terminal", "markup-100k", "binary-size", "recorder"];
 
     /// <summary>The tests in samples/Tests5k (FixtureGen <c>tests</c>) as found in source: 20 projects × 250 (a theory is one test until a runner lists its cases).</summary>
     private const int Tests5kLeaves = 20 * 10 * 25;
@@ -32,7 +32,7 @@ internal sealed class ScenarioRunner(string repoRoot, RunOptions options)
 
     public static bool Applies(Target target, string scenario) => target.SupportedScenarios?.Contains(scenario) != false && scenario switch
     {
-        "self-driven" => target.IsPrototype,
+        "self-driven" or "recorder" => target.IsPrototype,
         "test-explorer" or "everyday" or "packages" or "terminal" or "markup-100k" or "completion-50" => target.Name == "shell", // in-app events only; reference IDEs are measured by hand (benchmarks/README.md)
         "open-solution-50" or "open-solution-ef" or "open-solution-ef-large" => target.Name != "vscode", // VS Code has no solution explorer without proprietary C# Dev Kit.
         "cold-start" or "editor-100k" => target.IsPrototype || OperatingSystem.IsWindows() || target.Name == "vscode",
@@ -98,6 +98,9 @@ internal sealed class ScenarioRunner(string repoRoot, RunOptions options)
                 break;
             case "binary-size":
                 BinarySize(target, result);
+                break;
+            case "recorder":
+                await RecorderAsync(target, result, options.Runs ?? 5, cancellationToken).ConfigureAwait(false);
                 break;
             default:
                 throw new ArgumentException($"Unknown scenario '{scenario}'.", nameof(scenario));
@@ -989,6 +992,100 @@ internal sealed class ScenarioRunner(string repoRoot, RunOptions options)
         var timestamp = Stopwatch.GetTimestamp();
         var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {target.Executable}.");
         return new Session(process, timestamp, wall, request.WorkDir, events, options.KeepWork || keepWork);
+    }
+
+    // ------------------------------------------------------------------ the call recorder's cost (M67a, ADR 0122)
+
+    private const int RecorderCalls = 2_000_000;
+
+    /// <summary>
+    /// What a recorded call costs the program (ADR 0122): samples/Debugging/RecorderDebuggee's loop of calls to a
+    /// two-argument method (a Debug build), run unrecorded, recorded without values and recorded with them (the default),
+    /// alternating, under the recorder the install ships next to codalus-debughost. recorder_added_ns is each round's
+    /// recorded call less its unrecorded one, so the runner's own speed mostly cancels out.
+    /// </summary>
+    private async Task RecorderAsync(Target target, ScenarioResult result, int rounds, CancellationToken cancellationToken)
+    {
+        var name = OperatingSystem.IsWindows() ? "codalus_recorder.dll" : OperatingSystem.IsMacOS() ? "libcodalus_recorder.dylib" : "libcodalus_recorder.so";
+        var library = target.InstallDirectory is { } install ? Path.Combine(install, "debughost", name) : null;
+        if (library is null || !File.Exists(library))
+        {
+            throw new InvalidOperationException($"The call recorder isn't in the install ({library ?? "no install directory"}): publish the shell after eng/build-recorder.sh.");
+        }
+
+        result.Notes.Add($"In nanoseconds per call: the median round's of {rounds} alternating rounds of {RecorderCalls:N0} calls of a two-argument method (Debug build). "
+                         + "recorder_values_ns is the default recording (calls and their values), recorder_calls_ns the calls alone, recorder_added_ns what the default adds to an unrecorded call.");
+        var built = Path.Combine(NewWorkDir(), "RecorderDebuggee");
+        var project = Path.Combine(repoRoot, "samples", "Debugging", "RecorderDebuggee", "RecorderDebuggee.csproj");
+        await RunToEndAsync("dotnet", ["build", project, "-c", "Debug", "-o", built, "-nologo"], [], cancellationToken).ConfigureAwait(false);
+        var program = Path.Combine(built, "RecorderDebuggee.dll");
+        var recording = Path.Combine(built, "bench.recording");
+        Dictionary<string, string> Recorded(params (string Name, string Value)[] more)
+        {
+            var variables = new Dictionary<string, string>
+            {
+                ["CORECLR_ENABLE_PROFILING"] = "1",
+                ["CORECLR_PROFILER"] = "{C0DA1005-0067-4E0C-8D5A-5EC0DED0CA11}",
+                ["CORECLR_PROFILER_PATH"] = library,
+                ["CODALUS_RECORDER_MODULES"] = "RecorderDebuggee",
+                ["CODALUS_RECORDER_LOG"] = recording,
+            };
+            foreach (var (variable, value) in more)
+            {
+                variables[variable] = value;
+            }
+
+            return variables;
+        }
+
+        var modes = new (string Metric, Dictionary<string, string> Variables)[]
+        {
+            ("recorder_unrecorded_ns", []),
+            ("recorder_calls_ns", Recorded(("CODALUS_RECORDER_VALUES", "0"))),
+            ("recorder_values_ns", Recorded()),
+        };
+        for (var round = 0; round < rounds; round++)
+        {
+            var measured = new Dictionary<string, double>();
+            foreach (var (metric, variables) in modes)
+            {
+                var output = await RunToEndAsync("dotnet", ["exec", program, "bench", RecorderCalls.ToString(System.Globalization.CultureInfo.InvariantCulture)], variables, cancellationToken).ConfigureAwait(false);
+                var line = output.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("ns/call ", StringComparison.Ordinal))
+                           ?? throw new InvalidOperationException($"RecorderDebuggee wrote no ns/call line: {output}");
+                measured[metric] = double.Parse(line.Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture);
+                result.Add(metric, measured[metric]);
+            }
+
+            result.Add("recorder_added_ns", measured["recorder_values_ns"] - measured["recorder_unrecorded_ns"]);
+            Log($"  round {round}: unrecorded {measured["recorder_unrecorded_ns"]:F1}, calls {measured["recorder_calls_ns"]:F1}, values {measured["recorder_values_ns"]:F1} ns/call");
+        }
+    }
+
+    /// <summary>Runs a program to its end within 5 minutes; returns its output, or throws with it when it failed.</summary>
+    private static async Task<string> RunToEndAsync(string file, string[] arguments, Dictionary<string, string> variables, CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo(file, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var (name, value) in variables)
+        {
+            start.Environment[name] = value;
+        }
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException($"{file} didn't start.");
+        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            process.Kill();
+            throw new InvalidOperationException($"{file} {string.Join(' ', arguments)} didn't end within 5 minutes.");
+        }
+
+        return process.ExitCode == 0
+            ? (await output.ConfigureAwait(false)).Replace("\r\n", "\n", StringComparison.Ordinal)
+            : throw new InvalidOperationException($"{file} {string.Join(' ', arguments)} exited with {process.ExitCode}: {await output.ConfigureAwait(false)}{await error.ConfigureAwait(false)}");
     }
 
     private string NewWorkDir()

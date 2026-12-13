@@ -581,6 +581,15 @@ public sealed record StoppedEvent(
 /// </summary>
 public sealed record RecordedPositionEvent(int ThreadId, bool Recorded, int Position = 0, int Count = 0, string? Time = null);
 
+/// <summary>
+/// DAP's <c>capabilities</c> event, as the Codalus debugger sends it: only the abilities a launch learned it has (M67a,
+/// Step Back once the launch is recorded). A whole <see cref="Capabilities"/> would turn the others off.
+/// </summary>
+public sealed record CapabilitiesEvent(StepBackCapabilities Capabilities);
+
+/// <summary>The part of <see cref="Capabilities"/> a recorded launch turns on (<see cref="CapabilitiesEvent"/>).</summary>
+public sealed record StepBackCapabilities(bool SupportsStepBack, bool SupportsRecordedHistory);
+
 public sealed record ContinuedEvent(int ThreadId, bool? AllThreadsContinued = null);
 
 public sealed record ExitedEvent(int ExitCode);
@@ -622,6 +631,7 @@ public static class DapEvents
     public const string Breakpoint = "breakpoint";
     public const string Module = "module";
     public const string Process = "process";
+    public const string Capabilities = "capabilities";
 
     /// <summary>The Codalus debugger's own (M67a): <see cref="RecordedPositionEvent"/>.</summary>
     public const string RecordedPosition = "codalus/recordedPosition";
@@ -652,6 +662,8 @@ public static class DapEvents
 [JsonSerializable(typeof(ThreadArguments))]
 [JsonSerializable(typeof(FreezeThreadArguments))]
 [JsonSerializable(typeof(RecordedPositionEvent))]
+[JsonSerializable(typeof(CapabilitiesEvent))]
+[JsonSerializable(typeof(System.Text.Json.Nodes.JsonObject))]
 [JsonSerializable(typeof(ReadMemoryArguments))]
 [JsonSerializable(typeof(ReadMemoryResponse))]
 [JsonSerializable(typeof(WriteMemoryArguments))]

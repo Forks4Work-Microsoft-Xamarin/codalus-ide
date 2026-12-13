@@ -247,6 +247,8 @@ internal sealed partial class SmokeTest
         ("debugCanDetach", "needs an attached debug session"),
         ("debugCanSetNextStatement", "needs a program stopped under the Codalus debugger (the debug.codalus step covers it)"),
         ("debugCanStepIntoSpecific", "needs a program stopped under the Codalus debugger (the debug.codalus step covers it)"),
+        ("debugCanStepBack", "needs a program stopped under the Codalus debugger with its recorder (the debug.codalus step covers it)"),
+        ("debugInRecordedHistory", "needs a recorded call shown by Step Back (the debug.codalus step covers it)"),
         ("mobileStartup", "needs a .NET MAUI startup project (the maui.* steps cover it)"),
         ("gitRepositories", "needs several Git repositories in one solution"),
         ("!gitRepository", "needs a solution outside a Git repository"),

@@ -28,7 +28,7 @@ public sealed class RecordedHistoryTests(RecorderTests.Fixture fixture) : IClass
         await using var adapter = await DebugAdapter.StartAsync(
             new DebugAdapterStartInfo(DebuggeeFixture.DotnetHost, [host, CoreClrAdapter.AdapterArgument], AppContext.BaseDirectory) { Environment = new Dictionary<string, string> { ["CODALUS_RECORDER"] = library! } },
             Ct);
-        Assert.True(adapter.Capabilities.SupportsStepBack);
+        Assert.False(adapter.Capabilities.SupportsStepBack); // until a launch is recorded: the capabilities event says it is
         var events = new EventLog(adapter);
         await adapter.LaunchAsync(
             new NetFxDebugArguments(DebuggeeFixture.DotnetHost, ["exec", fixture.Dll, "history"], fixture.Root, Type: "coreclr") { Recording = new RecordingOptions() },
@@ -38,6 +38,9 @@ public sealed class RecordedHistoryTests(RecorderTests.Fixture fixture) : IClass
         await adapter.SetBreakpointsAsync(Program, [new SourceBreakpoint(DebuggeeFixture.Line(Program, "history"))], Ct);
         await adapter.ConfigurationDoneAsync(Ct);
         var stop = await events.StoppedAsync();
+        Assert.True(adapter.Capabilities.SupportsStepBack);
+        Assert.True(adapter.Capabilities.SupportsRecordedHistory);
+        Assert.True(adapter.Capabilities.SupportsConfigurationDoneRequest); // the others stay as initialize said
         var thread = stop.ThreadId!.Value;
         await events.OutputContainsAsync("Recording the calls of RecorderDebuggee");
 

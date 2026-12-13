@@ -24,6 +24,7 @@ public sealed partial class ShellHost
     private void InitializeHotReload()
     {
         InitializeDebugHotReload();
+        InitializeDebugRecording();
         Runs.DotnetRoot = Terminals.DotnetRoot;
         Solutions.SolutionChanged += (_, _) => Runs.DotnetRoot = Terminals.DotnetRoot;
         Runs.RunningChanged += (_, _) => Ui.Post(UpdateHotReloadStatus);

@@ -35,6 +35,7 @@
     { "target": "shell", "scenario": "packages", "metric": "package_search_frame_ms", "stat": "max", "max": 200, "source": "M9 (approved 2026-10-10)" },
     { "target": "shell", "scenario": "packages", "metric": "package_install_overhead_ms", "stat": "p50", "max": 2000, "source": "M9 (approved 2026-10-10)" },
     { "target": "shell", "scenario": "packages", "metric": "properties_open_ms", "stat": "p50", "max": 300, "source": "M9 (approved 2026-10-10)" },
+    { "target": "shell", "scenario": "recorder", "metric": "recorder_added_ns", "stat": "p50", "max": 250, "source": "ADR 0122 (the spike's CI run 49062002379 measured 40 to 150 ns added per call with values; above it, recording is off by default until IL rewriting)" },
     { "target": "shell", "scenario": "terminal", "metric": "terminal_frame_ms", "stat": "max", "max": 50, "source": "M10 (approved 2026-10-10, ADR 0014)" },
     { "target": "shell", "scenario": "terminal", "metric": "terminal_echo_ms", "stat": "p99", "max": 40, "os": "windows", "source": "M10 (approved 2026-10-10; ConPTY and PSReadLine round trip included)" },
     { "target": "shell", "scenario": "terminal", "metric": "terminal_memory_mb", "stat": "max", "max": 30, "source": "M10 (approved 2026-10-10, ADR 0014)" },

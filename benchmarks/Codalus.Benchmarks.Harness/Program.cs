@@ -95,7 +95,9 @@ switch (command)
     case "check":
     {
         var budgets = Gates.Load(Option("--budgets") ?? Path.Combine(repoRoot, "benchmarks", "budgets.json"));
-        var findings = Gates.Check(budgets, Report.LoadLatest(resultsDir));
+        // --scenarios: only those scenarios' budgets, the ones CI's runners can be held to (the recorder's cost, M67a).
+        var only = Option("--scenarios")?.Split(',');
+        var findings = Gates.Check(budgets, [.. Report.LoadLatest(resultsDir).Where(r => only is null || only.Contains(r.Scenario))]);
         Console.WriteLine(Gates.Format("Budgets (ADR 0002)", findings));
         return findings.Any(f => f.Failed) ? 1 : 0;
     }

@@ -1224,7 +1224,7 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         await NetcoredbgStepAsync("debug.roslyn.netcoredbg", "M58", "Under netcoredbg, the fallback: a source generator's DebugRoslynComponent profile stops in the generator", DebugRoslynStepAsync, "debug.compound.netcoredbg").ConfigureAwait(true);
         await StepAsync("debug.applyChanges", "M55", "An edit made while stopped applies on Continue, and one made while running with Apply Code Changes", DebugApplyChangesStepAsync, "debug.compound").ConfigureAwait(true);
         // M58 (ADR 0094): the Codalus debugger's own features, in the shipped app.
-        await StepAsync("debug.codalus", "M58", "The Codalus debugger's own: a hit count, Set Next Statement, a lambda in an expression, the Disassembly, Registers and Memory windows, and an edit that moves the stopped frame into its new code", DebugCodalusStepAsync, "debug.session").ConfigureAwait(true);
+        await StepAsync("debug.codalus", "M58", "The Codalus debugger's own: a hit count, Set Next Statement, a lambda in an expression, the Disassembly, Registers and Memory windows, Step Back to a recorded call, and an edit that moves the stopped frame into its new code", DebugCodalusStepAsync, "debug.session").ConfigureAwait(true);
         // ADR 0121: a Godot game in C#, imported, run by Godot and debugged.
         await GodotStepsAsync().ConfigureAwait(true);
         // M26a: folder mode (ADR 0033), on a copy of samples/ProjectSystem/FolderOnly.
@@ -1959,8 +1959,8 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
     /// <summary>
     /// M58 (ADR 0094), on samples/Debugging: the debugger applies a hit count itself, Set Next Statement moves the
     /// thread, an expression with a lambda is compiled and run in the program, the Disassembly, Registers and Memory
-    /// windows show the stopped frame's machine state; then, on HotReload.slnx, an edit applied while stopped in the
-    /// method it changes moves the frame into the new code (Edit and Continue).
+    /// windows show the stopped frame's machine state, Step Back shows a recorded call (M67a); then, on HotReload.slnx,
+    /// an edit applied while stopped in the method it changes moves the frame into the new code (Edit and Continue).
     /// </summary>
     private async Task DebugCodalusStepAsync()
     {
@@ -2038,6 +2038,18 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
             await WaitAsync(() => window.GetVisualDescendants().OfType<DisassemblyView>().Any() && shell.DisassemblyWindow.CurrentIndex >= 0, "the Disassembly window marks the frame's instruction").ConfigureAwait(true);
             Check(shell.DisassemblyWindow.Rows.Any(r => r.Heading == $"Features.cs:{measure}"), "the instructions are under their source lines");
             Screenshot("smoke-test-debug-disassembly.png");
+
+            // Step Back (M67a): the recorder in the program saved the calls the step over ran (Twice, Join, Shout); the
+            // newest is shown with the value it returned, then Return to Live shows the stopped program again.
+            await WaitAsync(() => Equals(shell.Workbench.Context.GetValue("debugCanStepBack"), true), "Step Back is offered (the recorder ships next to the debugger)").ConfigureAwait(true);
+            await RunWhenEnabledAsync("debug.stepBack").ConfigureAwait(true);
+            await WaitAsync(() => shell.Debugger.InRecordedHistory && shell.Debugger.SelectedFrame?.Name.Contains("Shout", StringComparison.Ordinal) == true, "Step Back shows the newest recorded call, Shout's: " + shell.StatusBar.Message, 60).ConfigureAwait(true);
+            shell.Layout.ShowToolWindow(VariablesViewModel.LocalsWindowId, focus: false);
+            await WaitAsync(() => shell.Locals.Roots.Any(r => r.Name == "Shout returned"), "the Locals show the value Shout returned").ConfigureAwait(true);
+            Check(Equals(shell.Workbench.Context.GetValue("debugInRecordedHistory"), true), "Step Forward and Return to Live are offered in the history");
+            Screenshot("smoke-test-debug-step-back.png");
+            await RunWhenEnabledAsync("debug.returnToLive").ConfigureAwait(true);
+            await WaitAsync(() => !shell.Debugger.InRecordedHistory && shell.Debugger.State == DebugState.Stopped && shell.ActiveEditor?.Controller?.CurrentDebugLine() == measure, "Return to Live shows the program where it stopped", 60).ConfigureAwait(true);
 
             shell.Run("debug.stop");
             await WaitAsync(() => shell.Debugger.State == DebugState.Idle, "the session ends", 60).ConfigureAwait(true);

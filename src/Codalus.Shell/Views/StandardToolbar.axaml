@@ -105,6 +105,12 @@
       <Button Classes="toolbar" Command="{Binding StepOutCommand}" IsVisible="{Binding IsStopped}" Tag="debug.stepOut" ToolTip.Tip="{l:T standardToolbar.stepOut}" AutomationProperties.Name="{l:T standardToolbar.stepOut}">
         <controls:Icon Kind="step-out" Classes="accent-navigate" />
       </Button>
+      <Button Classes="toolbar" Command="{Binding StepBackCommand}" IsVisible="{Binding IsStopped}" Tag="debug.stepBack" ToolTip.Tip="{l:T standardToolbar.stepBack}" AutomationProperties.Name="{l:T standardToolbar.stepBack}">
+        <controls:Icon Kind="step-back" />
+      </Button>
+      <Button Classes="toolbar" Command="{Binding ReturnToLiveCommand}" IsVisible="{Binding IsInRecordedHistory}" Tag="debug.returnToLive" ToolTip.Tip="{l:T standardToolbar.returnToLive}" AutomationProperties.Name="{l:T standardToolbar.returnToLive}">
+        <controls:Icon Kind="live" Classes="accent-navigate" />
+      </Button>
       <!-- Debug Location (M14b): the process, thread and stack frame while paused. -->
       <Border Classes="toolbarSeparator" IsVisible="{Binding IsStopped}" />
       <TextBlock Text="{Binding DebugLocation.Process}" IsVisible="{Binding IsStopped}" VerticalAlignment="Center" Margin="4,0" Classes="muted"

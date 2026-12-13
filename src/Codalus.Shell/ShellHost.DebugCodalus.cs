@@ -140,6 +140,8 @@ public sealed partial class ShellHost
         Workbench.Context.Set("debugCanSetNextStatement", Debugger.CanSetNextStatement);
         Workbench.Context.Set("debugCanStepIntoSpecific", Debugger.CanStepIntoSpecific);
         Workbench.Context.Set("debugCanFreezeThreads", Debugger.CanFreezeThreads);
+        Workbench.Context.Set("debugCanStepBack", Debugger.CanStepBack);
+        Workbench.Context.Set("debugInRecordedHistory", Debugger.InRecordedHistory);
     }
 
     /// <summary>Ctrl+Shift+F10: the caret's line becomes the next statement the current thread runs; nothing in between runs.</summary>

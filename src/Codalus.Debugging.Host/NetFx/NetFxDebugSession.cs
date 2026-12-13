@@ -296,8 +296,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     SupportsExceptionFilterOptions = true,
                     SupportsSetVariable = true,
                     SupportTerminateDebuggee = true,
-                    SupportsStepBack = debugger.RecorderLibrary is not null,
-                    SupportsRecordedHistory = debugger.RecorderLibrary is not null,
+                    // Step Back only once a launch is recorded: the capabilities event below turns it on.
                     ExceptionBreakpointFilters =
                     [
                         new("all", "All exceptions", Description: "Breaks when an exception is thrown (in your code with Just My Code); its condition lists the exception types."),
@@ -843,6 +842,11 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         }
 
         log.WriteLine($"Debugging process {_process.Id.ToString(CultureInfo.InvariantCulture)} ({debugger.Runtime}, CLR {_process.RuntimeVersion}).");
+        if (_recording is not null)
+        {
+            _ = dap.SendEventAsync(DapEvents.Capabilities, new CapabilitiesEvent(new StepBackCapabilities(SupportsStepBack: true, SupportsRecordedHistory: true)), DapJsonContext.Default.CapabilitiesEvent);
+        }
+
         _ = dap.SendEventAsync(DapEvents.Process, new ProcessEvent(Path.GetFileName(arguments.Program ?? "process"), _process.Id, IsLocalProcess: true, StartMethod: attach ? "attach" : "launch"), DapJsonContext.Default.ProcessEvent);
         _ = Task.Factory.StartNew(EventLoopAsync, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
     }

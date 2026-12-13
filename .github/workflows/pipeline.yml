@@ -478,6 +478,7 @@ jobs:
           nuget-cache: true
           netcoredbg: true
           godot: true
+          recorder: true
           devtools: true
           display: true
           downloads: true
@@ -630,6 +631,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           nuget-cache: true
+          # The Codalus debugger's bundles for this runner's own platform carry the call recorder (M67a).
+          recorder: true
       - name: Build the components
         shell: bash
         run: |
@@ -680,6 +683,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           nuget-cache: true
+          # The Codalus debugger's bundles for this runner's own platform carry the call recorder (M67a).
+          recorder: true
       - name: Build the components
         shell: bash
         env:
@@ -747,6 +752,7 @@ jobs:
           downloads: true
           browser: true
           godot: true
+          recorder: true
       - name: Linux prerequisites (Native AOT, AppImage, rpm, delta packages, Xvfb)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev squashfs-tools rpm zstd xvfb
@@ -940,6 +946,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           display: true
+          recorder: true
       - name: Linux dependencies (Native AOT toolchain, VS Code)
         if: runner.os == 'Linux'
         run: |
@@ -981,6 +988,8 @@ jobs:
           status=0
           bench --scenarios cold-start --runs 6 || status=$?
           bench --scenarios editor-100k,self-driven,binary-size --runs 3 || status=$?
+          # The call recorder's cost per call (M67a, ADR 0122): 5 alternating rounds, unrecorded and recorded.
+          bench --scenarios recorder --runs 5 || status=$?
           # The everyday flows' UI-thread stalls are informative until CI's first measurements set their budgets
           # (informativeScenarios in benchmarks/budgets.json), and so is a run of them that fails: a warning, never the
           # release (the harness also annotates a run that timed out, measured fewer flows or noted a problem).
@@ -995,6 +1004,12 @@ jobs:
       - name: Report
         if: always()
         run: dotnet run --project benchmarks/Codalus.Benchmarks.Harness -c Release -- report --results ci-results --out ci-results/summary-${{ runner.os }}.md
+      - name: The call recorder's budget (ADR 0122)
+        # The one absolute budget CI's runners are held to: what a recorded call adds (recorder_added_ns in
+        # benchmarks/budgets.json), measured against the same calls unrecorded in the same run. Over it, recording is
+        # off by default until IL rewriting brings it under.
+        shell: bash
+        run: dotnet run --project benchmarks/Codalus.Benchmarks.Harness -c Release -- check --results ci-results --scenarios recorder | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Download the baseline (the last 10 runs on master whose benchmarks passed on this OS)
         if: github.ref == 'refs/heads/master'
         shell: bash

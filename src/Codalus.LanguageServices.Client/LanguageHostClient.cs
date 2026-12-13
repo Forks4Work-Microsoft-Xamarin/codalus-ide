@@ -716,6 +716,10 @@ public sealed class LanguageHostClient : IAsyncDisposable
     public Task<bool> HotReloadStartAsync(string session, string[] projects, string[] capabilities, CancellationToken cancellationToken) =>
         Invoke(Methods.HotReloadStart, new HotReloadStartParams(session, projects, capabilities), ProtocolJsonContext.Default.HotReloadStartParams, ProtocolJsonContext.Default.Boolean, cancellationToken);
 
+    /// <summary><c>codalus/debug/codeThatWontRun</c> (M67b): the lines of the stopped method the program can't reach any more from <paramref name="position"/>.</summary>
+    public async Task<Protocol.Range[]> CodeThatWontRunAsync(string uri, Position position, CancellationToken cancellationToken) =>
+        await InvokeNullable(Methods.CodeThatWontRun, At(uri, position), ProtocolJsonContext.Default.TextDocumentPositionParams, ProtocolJsonContext.Default.RangeArray, cancellationToken).ConfigureAwait(false) ?? [];
+
     /// <summary><c>codalus/debug/compileExpression</c> (M58): a debugger expression compiled where a frame is stopped.</summary>
     public Task<CompileExpressionResult> CompileExpressionAsync(CompileExpressionParams parameters, CancellationToken cancellationToken) =>
         Invoke(Methods.CompileExpression, parameters, ProtocolJsonContext.Default.CompileExpressionParams, ProtocolJsonContext.Default.CompileExpressionResult, cancellationToken);

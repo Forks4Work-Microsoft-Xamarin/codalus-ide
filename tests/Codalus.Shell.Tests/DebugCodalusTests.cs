@@ -208,6 +208,11 @@ public sealed class DebugCodalusTests
         await StoppedAtAsync(f, features, "features-measure", seconds: 180);
         await ShellFixture.PumpUntil(() => f.Shell.Debugger.CanShowTimeline);
 
+        // The code Run can't reach any more from the stop is faded: what ran before it, the loop included.
+        var editor = f.Shell.ActiveEditor!.Controller!;
+        int[] before = [Line(features, "features-start"), Line(features, "features-start") + 1, Line(features, "features-loop"), Line(features, "features-nested")];
+        await ShellFixture.PumpUntil(() => editor.CodeThatWontRunLines.Order().SequenceEqual(before), describe: () => "faded: " + string.Join(", ", editor.CodeThatWontRunLines.Order()) + " (" + editor.CodeThatWontRunOutcome + ")");
+
         // Debug → Windows → Timeline: the stopped method's call (shown, still running) and the calls it made, in order.
         await f.RunAsync("workbench.view." + TimelineViewModel.ToolWindowId);
         var timeline = f.Shell.Timeline;
@@ -235,11 +240,14 @@ public sealed class DebugCodalusTests
         await ShellFixture.PumpUntil(() => f.Shell.Debugger.InRecordedHistory);
         await StoppedAtAsync(f, features, "features-shout");
         await ShellFixture.PumpUntil(() => timeline.Rows.Any(r => r is { IsCurrent: true, Call.Name: "Debuggee.Features.Shout" }));
+        Assert.Empty(f.Shell.ActiveEditor!.Controller!.CodeThatWontRunLines); // a recorded call isn't the live program's
         await f.RunAsync("workbench.view." + VariablesViewModel.LocalsWindowId);
         await ShellFixture.PumpUntil(() => f.Shell.Locals.Roots.Any(r => r is { Name: "value", Value: "\"a-bb\"" }));
 
         await f.RunAsync("debug.returnToLive");
         await ShellFixture.PumpUntil(() => !f.Shell.Debugger.InRecordedHistory);
+        await StoppedAtAsync(f, features, "features-measure");
+        await ShellFixture.PumpUntil(() => f.Shell.ActiveEditor!.Controller!.CodeThatWontRunLines.Count == before.Length);
         await f.RunAsync("debug.stop");
         await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle && timeline.IsEmpty, seconds: 60);
     }

@@ -86,6 +86,7 @@ namespace Codalus.LanguageServices.Protocol;
 [JsonSerializable(typeof(SymbolDetails))]
 [JsonSerializable(typeof(SelectionRangeParams))]
 [JsonSerializable(typeof(SelectionRange[]))]
+[JsonSerializable(typeof(Range[]))]
 [JsonSerializable(typeof(DocCommentTemplate))]
 [JsonSerializable(typeof(CodeCleanupParams))]
 [JsonSerializable(typeof(PasteImportsParams))]

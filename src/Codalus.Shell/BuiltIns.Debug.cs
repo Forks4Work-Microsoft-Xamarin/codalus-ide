@@ -161,6 +161,13 @@ internal static partial class BuiltIns
             Description = "While the debugger is stopped, draw each line's values after it (name = value), from the method's start to the current statement, for the frame selected in the Call Stack. Locals, parameters, fields and auto-properties are shown; other properties and calls are left to the data tip, so no code of yours runs. A value that changed since the last step is highlighted. Turn it off for one language in that language's settings (for example \"[csharp]\": { \"debug.inlineValues\": false }).",
             Order = 3,
         },
+        SettingDescriptor.Create(Codalus.Shell.Editor.EditorOptions.CodeThatWontRunKey, "true", SettingType.Boolean, ContributionSource.Shell) with
+        {
+            Title = "Gray code that won't run",
+            Category = "Debugging",
+            Description = "While the debugger is stopped in C#, fade the lines of the stopped method the program can't reach any more from the current statement: the code before it outside the loops around it, and the code past a return or throw it can't get beyond. Only the method's control flow decides (a branch counts as possible whatever the values), so a faded line won't run again in this call. Not while a recorded call is shown.",
+            Order = 3,
+        },
         SettingDescriptor.Create(Codalus.Shell.Editor.EditorOptions.PerfTipsKey, "true", SettingType.Boolean, ContributionSource.Shell) with
         {
             Title = "PerfTips",

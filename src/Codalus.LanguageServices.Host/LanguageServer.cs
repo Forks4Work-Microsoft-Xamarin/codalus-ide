@@ -293,6 +293,8 @@ internal sealed class LanguageServer : IAsyncDisposable
         }, []);
         OnPosition(Methods.SymbolInfo, json.TextDocumentPositionParams, json.SymbolDetails, p => (p.TextDocument, p.Position),
             (document, offset, _, ct) => HierarchyFeature.InfoAsync(document, offset, ct), null);
+        OnPosition(Methods.CodeThatWontRun, json.TextDocumentPositionParams, json.RangeArray, p => (p.TextDocument, p.Position),
+            async (document, offset, _, ct) => await CodeThatWontRunFeature.LinesAsync(document, offset, ct).ConfigureAwait(false), [], semantics: Semantics.Analysis);
         OnDocument(Methods.InlineValue, json.InlineValueParams, json.InlineValueArray, p => p.TextDocument, async (document, p, ct) =>
         {
             var text = await document.GetTextAsync(ct).ConfigureAwait(false);

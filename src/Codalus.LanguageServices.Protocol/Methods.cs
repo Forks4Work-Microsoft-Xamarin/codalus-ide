@@ -119,4 +119,7 @@ public static class Methods
     /// debugger's own evaluator doesn't read (lambdas, LINQ, Visual Basic).
     /// </summary>
     public const string CompileExpression = "codalus/debug/compileExpression";
+
+    /// <summary>The lines of the stopped method the program can't reach any more from a stop (M67b): <c>Range[]</c>, whole lines.</summary>
+    public const string CodeThatWontRun = "codalus/debug/codeThatWontRun";
 }

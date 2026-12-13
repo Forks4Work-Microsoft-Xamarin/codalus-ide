@@ -8237,6 +8237,8 @@
   "setting.debug.console.title": "已调试程序的控制台",
   "setting.debug.containerTool.description": "用于在容器中附加的容器命令行：docker、podman，或 WSL 内的命令，例如“wsl -d Ubuntu --exec podman”。为空：使用“容器”窗口的引擎(containers.tool，否则已安装 docker 时使用 docker，否则使用 podman)。",
   "setting.debug.containerTool.title": "容器工具",
+  "setting.debug.grayCodeThatWontRun.description": "当调试器在 C# 中停止时，淡化已停止方法中程序从当前语句已无法再到达的行：其外层循环之外、位于它之前的代码，以及它无法越过的 return 或 throw 之后的代码。只由方法的控制流决定(无论值如何，分支都视为可能)，因此淡化的行在此次调用中不会再运行。显示录制的调用时不淡化。",
+  "setting.debug.grayCodeThatWontRun.title": "淡化不会运行的代码",
   "setting.debug.hotReload.description": "保存文件会将编辑应用到正在调试的程序。在 Codalus 调试器(.NET 程序的调试器)下，每个程序在调试时都可接受 C#、Visual Basic 和 Razor 编辑：“应用代码更改”(Alt+F10)可随时应用它们，“继续”会应用在停止时所做的编辑。“开始调试”还会在 dotnet watch 下运行 Blazor WebAssembly 应用的开发服务器和 Blazor Web App 的服务器，因此 WebAssembly 组件可在浏览器中接受编辑；在 Blazor Web App 中，调试器会在服务器启动后附加到它(其 Program.cs 中的断点从一开始就可调试，但无热重载)，需要重启的编辑会重启应用。在 netcoredbg 下，.NET 运行时不会将编辑应用到调试器所运行的程序：服务器会保留其启动时的代码直到您重启，其他应用需要“启动并使用热重载”。",
   "setting.debug.hotReload.title": "调试时的热重载",
   "setting.debug.inlineValues.description": "调试器停止时，针对在调用堆栈中选定的帧，从方法开头到当前语句，在每行之后绘制其值 (名称 = 值)。会显示局部变量、参数、字段和自动属性；其他属性和调用留给数据提示，因此不会运行您的任何代码。自上一步以来更改的值会高亮显示。可在某种语言的设置中为该语言关闭它(例如 \"[csharp]\": { \"debug.inlineValues\": false })。",

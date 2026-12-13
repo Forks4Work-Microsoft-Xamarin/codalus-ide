@@ -77,12 +77,10 @@ internal static class ProcessTree
                     (rootWs, rootPriv) = (w, p);
                 }
             }
-            catch (ArgumentException)
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException)
             {
-                // Exited between enumeration and sampling.
-            }
-            catch (InvalidOperationException)
-            {
+                // Exited between enumeration and sampling: on Linux, between smaps_rollup's check and its read (ESRCH,
+                // "No such process", run 49113655271's open-solution-ef).
             }
         }
 

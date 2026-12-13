@@ -15,7 +15,7 @@ The service reads the whole project: each script's `class_name`, `extends` and m
 - **Quick Info** (`Ctrl+K Ctrl+I`, or hover): a symbol's declaration (with the type Godot infers for one declared without a type: `var step := velocity * delta` shows `Vector2`) and its documentation, from your script's `##` comments or the class reference, with a link to Godot's online documentation for engine symbols.
 - **Parameter info** (`Ctrl+Shift+Space`, and after `(` and `,`): the signature of a method, a constructor (`.new()`), an annotation or `preload`, with the current parameter.
 - **Go to Definition** (`F12`): your scripts' classes, functions, variables, signals, constants and enums; an autoload's script; a `res://` path's file; and a `$Node` path's node in its scene.
-- **Find All References** (`Shift+F12`) and **Rename** (`F2`): across every script of the project. A function and its overrides in derived scripts are one symbol. Engine symbols (an engine class, or a method your script overrides from the engine, such as `_ready`) aren't renamed.
+- **Find All References** (`Shift+F12`) and **Rename** (`F2`): across every script of the project, and the scenes' signal connections (`[connection]`, made in Godot's Node dock): a function is named by the connections to a node that has its script, a signal by those from one. A function and its overrides in derived scripts are one symbol. Engine symbols (an engine class, or a method your script overrides from the engine, such as `_ready`) aren't renamed.
 - **Document Outline**, the navigation bar and sticky scroll, from the script's classes, functions, variables, signals, constants and enums; the project's scripts' symbols in **Code Search** (`Ctrl+T`, [editing.md](editing.md#code-search)).
 - **Folding** of blocks, comment runs, multiline strings and `#region` … `#endregion`.
 - **Format Document** (`Ctrl+K Ctrl+D`): indentation in the script's own style (tabs or spaces, whichever most of its lines use), no trailing whitespace, one final newline. It changes only whitespace, and nothing in a script whose code it can't tokenize the same way afterwards.
@@ -30,6 +30,6 @@ The engine's classes, built-in types, singletons, global functions, constants an
 
 - **No GDScript debugging**: breakpoints and stepping in GDScript aren't available; run and debug the game from Godot.
 - **Members of values typed only at run time**: completion and Quick Info know a value's members when Godot's analyzer knows its type (declared, inferred, or a node from a scene). On a value whose type is only known when the game runs (an untyped parameter, an untyped array's element), completion offers nothing after `.`, as in Godot.
-- **Rename stays in scripts**: it doesn't change signal connections in scenes (`[connection]`), node paths, or names in strings.
+- **Rename stays in scripts and connections**: it doesn't change node paths or names in strings, and a connection to a node whose script only derives from the renamed function's script isn't found. A scene that's open with unsaved changes is changed as it is on disk: save it first.
 - **Local folders only**: the GDScript service doesn't run in a remote window (SSH, WSL, containers) yet.
 - **No scene or resource editing**: `.tscn` and `.tres` files open as text; edit scenes in Godot.

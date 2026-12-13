@@ -114,6 +114,12 @@ internal sealed class CompletionFeature
     /// <summary>The list at a position, saying whether it's in a comment or a string (<see cref="InCommentOrStringAsync"/>).</summary>
     public async Task<LspCompletionList> CompleteAsync(Document document, int position, CompletionContext? context, CancellationToken cancellationToken)
     {
+        // In a Godot game's string: its res:// files, its nodes or its input actions (Roslyn has nothing there).
+        if (await Godot.GodotCompletion.CompleteAsync(document, position, Godot.GodotGames.Shared, cancellationToken).ConfigureAwait(false) is { } godot)
+        {
+            return godot;
+        }
+
         var list = await CompleteCoreAsync(document, position, context, cancellationToken).ConfigureAwait(false);
         return list with { InCommentOrString = await InCommentOrStringAsync(document, position, cancellationToken).ConfigureAwait(false) };
     }

@@ -496,8 +496,15 @@ public sealed class SolutionService : IAsyncDisposable
             result = new FileOperationResult([.. result.UpdatedFiles.Union(carried.UpdatedFiles, PathComparer)], result.CreatedPaths);
         }
 
+        Moved?.Invoke([(oldPath, newPath)]);
         return result;
     }
+
+    /// <summary>
+    /// Files or folders were renamed or moved (not copied) by <see cref="RenameAsync"/> or <see cref="MoveAsync"/>: each
+    /// one's old and new full path, without the companions carried along. Raised on the caller's thread.
+    /// </summary>
+    public event Action<IReadOnlyList<(string From, string To)>>? Moved;
 
     /// <summary>
     /// Moves or copies files and folders into <paramref name="targetFolder"/> and updates project and solution files. A
@@ -508,6 +515,12 @@ public sealed class SolutionService : IAsyncDisposable
     {
         var all = copy ? sources : await Task.Run(() => GodotCompanions.With(sources), cancellationToken).ConfigureAwait(false);
         var result = await FileOperationAsync(ProjectMethods.Move, new MoveParams([.. all], targetFolder, copy), ProjectJsonContext.Default.MoveParams, cancellationToken).ConfigureAwait(false);
+        if (!copy)
+        {
+            Moved?.Invoke([.. sources.Select(s => System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(s)))
+                .Select(s => (s, System.IO.Path.Combine(targetFolder, System.IO.Path.GetFileName(s))))]);
+        }
+
         if (all.Count == sources.Count)
         {
             return result;

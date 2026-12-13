@@ -148,7 +148,7 @@ public sealed class GodotChecksTests : IDisposable
     public void The_service_analyzer_describes_every_diagnostic()
     {
         Assert.All(GodotAnalyzer.Instance.SupportedDiagnostics, d => Assert.NotNull(d));
-        Assert.Equal(["GODOT0001", "GODOT0002", "GODOT0003", "GODOT0004"], GodotAnalyzer.Instance.SupportedDiagnostics.Select(d => d.Id).Distinct());
+        Assert.Equal(["GODOT0001", "GODOT0002", "GODOT0003", "GODOT0004", "GODOT0005", "GODOT0006"], GodotAnalyzer.Instance.SupportedDiagnostics.Select(d => d.Id).Distinct());
     }
 
     [Fact]
@@ -468,6 +468,112 @@ public sealed class GodotChecksTests : IDisposable
         Assert.NotNull(games.Project(_root)!.SceneTree("res://Player.tscn").Root!.Resolve(Codalus.Godot.GodotNodePath.Parse("Hitbox/Shield")).Node);
     }
 
+    [Fact]
+    public async Task Signal_names_are_signals_of_the_object()
+    {
+        WriteGame(("Player.cs", Player("""
+            var done = Callable.From(() => { });
+            EmitSignal("Hit", 1);
+            EmitSignal("Hti", 1);
+            Connect("ready", done);
+            Connect("tree_exited", done);
+            Connect("Ready", done);
+            IsConnected("velocity_changed", done);
+            EmitSignal(SignalName.Ready);
+            AddUserSignal("dash");
+            EmitSignal("dash");
+            EmitSignal("Spawned");
+            GetNode<Sprite2D>("Sprite").Connect("anything", done);
+            GetNode<Player>("/root/Main/Player").Disconnect("Hut", done);
+            _ = ToSignal(this, "hit");
+            _ = ToSignal(this, "landed");
+            """, extra: """
+            [Signal] public delegate void HitEventHandler(int damage);
+            """)), ("Boss.cs", """
+            using Godot;
+
+            public partial class Boss : Player
+            {
+                [Signal] public delegate void SpawnedEventHandler();
+            }
+            """));
+
+        var found = await AnalyzeAsync();
+        Assert.Equal(
+            [
+                "GODOT0005 Player has no signal 'Hti'.",
+                "GODOT0005 Player has no signal 'velocity_changed'.",
+                "GODOT0005 Player has no signal 'Hut'.",
+                "GODOT0005 Player has no signal 'landed'.",
+            ],
+            Messages(found));
+        Assert.Equal("Hit", found[0].Properties[GodotAnalyzer.CandidatesProperty]);
+        Assert.Equal("Hit", found[2].Properties[GodotAnalyzer.CandidatesProperty]);
+    }
+
+    [Fact]
+    public async Task A_scenes_connections_name_methods_of_the_script()
+    {
+        WriteGame(("Player.tscn", PlayerScene + """
+
+            [connection signal="body_entered" from="Hitbox" to="." method="OnHitboxBodyEntered"]
+            [connection signal="Hit" from="." to="." method="OnHit"]
+            [connection signal="ready" from="Sprite" to="." method="_on_sprite_ready"]
+            [connection signal="body_exited" from="Hitbox" to="Sprite" method="Anything"]
+            """), ("Player.cs", Player(string.Empty, extra: """
+            [Signal] public delegate void HitEventHandler(int damage);
+
+            private void OnHit(int damage) { }
+            """)));
+
+        var found = await AnalyzeAsync();
+        Assert.Equal(
+            [
+                "GODOT0006 res://Player.tscn connects 'body_entered' of Hitbox to 'OnHitboxBodyEntered', which Player doesn't have.",
+                "GODOT0006 res://Player.tscn connects 'ready' of Sprite to '_on_sprite_ready', which Player doesn't have.",
+            ],
+            Messages(found));
+        Assert.Equal("Node2D body", found[0].Properties[GodotAnalyzer.ParametersProperty]);
+        Assert.Equal(string.Empty, found[1].Properties[GodotAnalyzer.ParametersProperty]);
+    }
+
+    [Fact]
+    public async Task The_fixes_change_a_signal_name_and_generate_a_connected_method()
+    {
+        WriteGame(("Player.tscn", PlayerScene + """
+
+            [connection signal="body_entered" from="Hitbox" to="." method="OnHitboxBodyEntered"]
+            """), ("Player.cs", Player("""EmitSignal("Hti", 1);""", extra: """
+            [Signal] public delegate void HitEventHandler(int damage);
+            """)));
+
+        var fixes = await FixesAsync("Player.cs");
+        // In the file's order: the class's name (GODOT0006), then the call in _Ready (GODOT0005).
+        Assert.Equal(["Generate method 'OnHitboxBodyEntered'", "Change to Hit"], fixes.Select(f => f.Title));
+        Assert.Contains("private void OnHitboxBodyEntered(Node2D body)", fixes[0].Text, StringComparison.Ordinal);
+        Assert.EndsWith("    }\n}\n", fixes[0].Text.ReplaceLineEndings("\n").TrimEnd() + "\n", StringComparison.Ordinal);
+        Assert.Contains("EmitSignal(\"Hit\", 1);", fixes[1].Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>The engine's signal names, read back from GodotSharp's <c>SignalName</c> fields, are its documented ones.</summary>
+    [Fact]
+    public void Engine_signal_names_are_read_back_from_their_fields()
+    {
+        var docs = System.Xml.Linq.XDocument.Load(Path.ChangeExtension(GodotSharp, ".xml"));
+        var signals = docs.Descendants("member")
+            .Select(m => (Name: (string)m.Attribute("name")!, Summary: m.Element("summary")?.Value ?? string.Empty))
+            .Where(m => m.Name.StartsWith("F:Godot.", StringComparison.Ordinal) && m.Name.Contains(".SignalName.", StringComparison.Ordinal))
+            .Select(m => (Field: m.Name[(m.Name.LastIndexOf('.') + 1)..], Signal: System.Text.RegularExpressions.Regex.Match(m.Summary, "'([^']+)' signal").Groups[1].Value))
+            .Where(m => m.Signal.Length > 0)
+            .Distinct()
+            .ToList();
+        Assert.True(signals.Count > 300, $"{signals.Count} signals in GodotSharp's docs");
+
+        // Compared without case and underscores (as GODOT0005 compares), every one; exactly, all but a couple of irregular names.
+        Assert.All(signals, s => Assert.Equal(s.Signal.Replace("_", string.Empty, StringComparison.Ordinal), GodotSignals.SnakeCase(s.Field).Replace("_", string.Empty, StringComparison.Ordinal)));
+        Assert.True(signals.Count(s => GodotSignals.SnakeCase(s.Field) != s.Signal) <= 3, string.Join(", ", signals.Where(s => GodotSignals.SnakeCase(s.Field) != s.Signal)));
+    }
+
     /// <summary>Godot's own demo, "Dodge the Creeps with C#": its C# is right, so nothing is reported; a node renamed in a scene is.</summary>
     [Fact]
     public async Task A_real_game_has_no_false_alarms()
@@ -492,6 +598,70 @@ public sealed class GodotChecksTests : IDisposable
     // ------------------------------------------------------------------ helpers
 
     /// <summary>Player.cs: <paramref name="ready"/> in <c>_Ready</c>, <paramref name="extra"/> among its members.</summary>
+    [Fact]
+    public async Task Strings_complete_the_games_files_nodes_and_input_actions()
+    {
+        WriteGame(("Player.cs", Player("""
+            GD.Load<PackedScene>("res://|");
+            GD.Load<Texture2D>("|");
+            var name = "res://sp|";
+            GetNode<Node>("|");
+            Input.IsActionPressed("|");
+            InputMap.AddAction("|");
+            var plain = "|";
+            var scene = "res://Main.tscn::Node_1";
+            """)), ("sprites/player.png", string.Empty), ("sprites/player.png.import", string.Empty));
+
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject(ProjectInfo.Create(ProjectId.CreateNewId(), VersionStamp.Create(), "Contoso", "Contoso", LanguageNames.CSharp,
+            compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary), metadataReferences: s_references));
+        var path = Path.Combine(_root, "Player.cs");
+        var written = File.ReadAllText(path);
+        var carets = new List<int>();
+        for (var at = written.IndexOf('|', StringComparison.Ordinal); at >= 0; at = written.IndexOf('|', at, StringComparison.Ordinal))
+        {
+            carets.Add(at);
+            written = written.Remove(at, 1);
+        }
+
+        var document = workspace.AddDocument(DocumentInfo.Create(DocumentId.CreateNewId(project.Id), "Player.cs",
+            loader: TextLoader.From(TextAndVersion.Create(SourceText.From(written), VersionStamp.Create())), filePath: path));
+
+        async Task<string[]?> LabelsAsync(int caret) =>
+            (await GodotCompletion.CompleteAsync(document, carets[caret], _games, Ct))?.Items.OrderBy(i => i.SortText, StringComparer.Ordinal).Select(i => i.Label).ToArray();
+
+        // GD.Load<PackedScene>: the scenes; the edit replaces the whole string and nothing typed commits it.
+        Assert.Equal(["res://Global.tscn", "res://Main.tscn", "res://Player.tscn"], (await LabelsAsync(0))!);
+        var scenes = (await GodotCompletion.CompleteAsync(document, carets[0], _games, Ct))!;
+        Assert.True(scenes.InCommentOrString);
+        Assert.All(scenes.Items, i => Assert.Empty(i.CommitCharacters!));
+        Assert.Equal(carets[0] - "res://".Length, Positions.ToOffset(await document.GetTextAsync(Ct), scenes.Items[0].TextEdit!.Range.Start));
+
+        // Any other load: every file and the folders, without Godot's .import files.
+        var loads = await LabelsAsync(1);
+        Assert.Equal("res://sprites/", loads![0]);
+        Assert.Contains("res://sprites/player.png", loads);
+        Assert.Contains("res://project.godot", loads);
+        Assert.DoesNotContain("res://sprites/player.png.import", loads);
+        Assert.Contains("res://sprites/player.png", (await LabelsAsync(2))!);
+
+        // GetNode on the object itself: the nodes under the Player node, unique names first.
+        Assert.Equal(["%Health", "Hitbox", "Hitbox/Health", "Hitbox/Shape", "Sprite"], (await LabelsAsync(3))!);
+
+        // Go to Definition on a path: its file; on a path to no file, or a string that isn't a path, nothing.
+        var main = Assert.Single((await GodotCompletion.DefinitionAsync(document, written.IndexOf("Main.tscn::", StringComparison.Ordinal), _games, Ct))!);
+        Assert.Equal(Codalus.LanguageServices.Protocol.DocumentUris.FromPath(Path.Combine(_root, "Main.tscn")), main.Uri);
+        Assert.Null(await GodotCompletion.DefinitionAsync(document, carets[2], _games, Ct)); // res://sp names no file
+        Assert.Null(await GodotCompletion.DefinitionAsync(document, carets[6], _games, Ct));
+
+        // Input actions: the game's, then Godot's built-in ones; AddAction makes a new one, and a plain string has none.
+        var actions = await LabelsAsync(4);
+        Assert.Equal("jump", actions![0]);
+        Assert.Contains("ui_accept", actions);
+        Assert.Null(await LabelsAsync(5));
+        Assert.Null(await LabelsAsync(6));
+    }
+
     private static string Player(string ready, string extra = "") => $$"""
         using Godot;
 
@@ -544,6 +714,42 @@ public sealed class GodotChecksTests : IDisposable
         var options = new AnalyzerOptions([], new BuildProperties(godotProjectDir is null ? [] : new() { ["build_property.GodotProjectDir"] = godotProjectDir }));
         var found = await compilation.WithAnalyzers([new GodotAnalyzer(_games)], options).GetAnalyzerDiagnosticsAsync(Ct);
         return [.. found.OrderBy(d => d.Location.SourceTree?.FilePath, StringComparer.Ordinal).ThenBy(d => d.Location.SourceSpan.Start)];
+    }
+
+    /// <summary>Every Godot fix offered for <paramref name="file"/>'s diagnostics, with the file's text after each.</summary>
+    private async Task<List<(string Title, string Text)>> FixesAsync(string file)
+    {
+        using var workspace = new AdhocWorkspace();
+        var project = workspace.AddProject(ProjectInfo.Create(ProjectId.CreateNewId(), VersionStamp.Create(), "Contoso", "Contoso", LanguageNames.CSharp,
+            compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary), metadataReferences: s_references));
+        DocumentId? id = null;
+        foreach (var path in Directory.GetFiles(_root, "*.cs").Order(StringComparer.Ordinal))
+        {
+            var added = workspace.AddDocument(DocumentInfo.Create(DocumentId.CreateNewId(project.Id), Path.GetFileName(path),
+                loader: TextLoader.From(TextAndVersion.Create(SourceText.From(File.ReadAllText(path)), VersionStamp.Create())), filePath: path));
+            if (Path.GetFileName(path) == file)
+            {
+                id = added.Id;
+            }
+        }
+
+        var document = workspace.CurrentSolution.GetDocument(id!)!;
+        var compilation = (await document.Project.GetCompilationAsync(Ct))!;
+        var found = await compilation.WithAnalyzers([new GodotAnalyzer(_games)]).GetAnalyzerDiagnosticsAsync(Ct);
+        var fixes = new List<(string, string)>();
+        foreach (var diagnostic in found.Where(d => d.Location.SourceTree?.FilePath == document.FilePath).OrderBy(d => d.Location.SourceSpan.Start))
+        {
+            var actions = new List<CodeAction>();
+            await GodotCodeFixes.Instance.RegisterCodeFixesAsync(new CodeFixContext(document, diagnostic, (action, _) => actions.Add(action), Ct));
+            foreach (var action in actions)
+            {
+                var changed = (await action.GetOperationsAsync(Ct)).OfType<ApplyChangesOperation>().Single().ChangedSolution;
+                var text = await Microsoft.CodeAnalysis.Formatting.Formatter.FormatAsync(changed.GetDocument(document.Id)!, Microsoft.CodeAnalysis.Formatting.Formatter.Annotation, cancellationToken: Ct);
+                fixes.Add((action.Title, (await text.GetTextAsync(Ct)).ToString()));
+            }
+        }
+
+        return fixes;
     }
 
     private static string[] Messages(IEnumerable<Diagnostic> found) =>

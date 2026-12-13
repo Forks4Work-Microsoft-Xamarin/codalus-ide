@@ -27,7 +27,7 @@ Codalus IDE is a free, open-source (MIT) IDE for .NET on Windows, macOS and Linu
 21. [.NET MAUI: devices, emulators and simulators, running and debugging on Android and iOS, the workloads and the Android SDK, MAUI XAML](maui.md)
 22. [Visual Basic: editing, mixed C# and VB solutions, what the editor adds as you type, project options, tests and debugging](visual-basic.md)
 23. [F#: editing with FsAutoComplete and Fantomas, the compile order, F# Interactive, scripts, type providers, analyzers, Expecto tests and debugging](fsharp.md)
-24. [Godot games: making, opening, running and debugging games in C# and GDScript, Run Current Scene, finding Godot, and the companion files](godot.md)
+24. [Godot games: making, opening, running and debugging games in C# and GDScript, Run Current Scene, finding Godot, the companion files, `res://` paths after a rename, Godot's external editor, and C# checked against your scenes](godot.md)
 25. [GDScript: Godot projects' scripts with Godot's errors and warnings, completion, Quick Info, navigation, rename and formatting, and the Godot 4.7.2 class reference](gdscript.md)
 26. [WCF: Add Service Reference with dotnet-svcutil, CoreWCF services, the WCF Test Client, and system.serviceModel in configuration files](wcf.md)
 27. [WPF, Windows Forms and WinUI 3: opening and building them on every OS, running, debugging and testing on Windows, WPF and WinUI XAML editing, packaged apps, new projects and items](windows-desktop.md)

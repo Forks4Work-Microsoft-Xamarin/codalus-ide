@@ -33,6 +33,7 @@ internal static partial class BuiltIns
                 });
 
         Add("godot.runCurrentScene", "Run Current Scene", file => shell.RunCurrentSceneAsync(file, debug: false), "godotRunnable && !buildRunning && !programStarting");
+        Add("godot.externalEditor", "Use Codalus as Godot's External Editor…", _ => shell.ShowGodotExternalEditorAsync(), null);
         Add("godot.debugCurrentScene", "Debug Current Scene", file => shell.RunCurrentSceneAsync(file, debug: true), "godotRunnable && !debugActive && !buildRunning && !programStarting");
     }
 }

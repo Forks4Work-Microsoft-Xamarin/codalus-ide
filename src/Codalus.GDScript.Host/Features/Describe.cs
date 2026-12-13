@@ -11,7 +11,7 @@ internal static partial class Describe
 {
     private const int MaxValueLength = 60;
 
-    /// <summary>The Godot version the engine's API comes from (<c>4.7.2</c>).</summary>
+    /// <summary>The Godot version the engine's API comes from (<c>4.8</c>).</summary>
     public static string GodotVersion
     {
         get

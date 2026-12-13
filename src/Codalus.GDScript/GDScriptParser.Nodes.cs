@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_parser.h and gdscript_parser.cpp (the parser's nodes), tag
-// 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // Godot's unions (a member's node, an identifier's source, a subscript's index or attribute, a property's setter or
@@ -487,6 +487,16 @@ public sealed class ClassNode : Node
     public List<IdentifierNode> Extends = []; // List for indexing: extends A.B.C
     public DataType BaseType = new();
     public string Fqcn = ""; // Fully-qualified class name. Identifies uniquely any class in the project.
+
+    // Range for a class's "extends <CLASS_NAME>" line.
+    // Used as range for some warnings/errors.
+    public int ExtendsStartLine = -1;
+    public int ExtendsStartColumn = -1;
+    public int ExtendsEndLine = -1;
+    public int ExtendsEndColumn = -1;
+    public int ExtendsStartOffset = -1;
+    public int ExtendsEndOffset = -1;
+
     public ClassDocData DocData = new();
 
     public bool ResolvedInterface;
@@ -608,6 +618,10 @@ public sealed class FunctionNode : Node
     public MethodInfo Info = new();
     public LambdaNode? SourceLambda;
     public List<Variant> DefaultArgValues = [];
+
+    public int HeaderEndLine;
+    public int HeaderEndColumn;
+    public int HeaderEndOffset;
     public MemberDocData DocData = new();
     public int MinLocalDocLine;
     public string Signature = ""; // For autocompletion.

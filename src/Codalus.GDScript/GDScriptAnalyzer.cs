@@ -1,4 +1,4 @@
-// Ported from Godot Engine's modules/gdscript/gdscript_analyzer.h and gdscript_analyzer.cpp, tag 4.7.2-stable.
+// Ported from Godot Engine's modules/gdscript/gdscript_analyzer.h and gdscript_analyzer.cpp, tag 4.8-stable.
 // Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
@@ -487,6 +487,12 @@ public sealed partial class GDScriptAnalyzer
                 {
                     @class.ExtendsPath = GodotString.SimplifyPath(GodotString.PathJoin(GodotString.GetBaseDir(classType.ScriptPath), @class.ExtendsPath));
                 }
+                if (!HasExtension(@class.ExtendsPath, "gd"))
+                {
+                    // Godot starts this error on the extends' end line.
+                    PushError($"\"{@class.ExtendsPath}\" is not a GDScript.", @class, ExtendsRange(@class) with { StartLine = @class.ExtendsEndLine });
+                    return GodotError.ParseError;
+                }
                 var extParser = _parser.GetDependedParserFor(@class.ExtendsPath);
                 if (extParser == null)
                 {
@@ -503,7 +509,7 @@ public sealed partial class GDScriptAnalyzer
 
                 if (!_parser.IsTool() && extParser.GetParser().IsTool())
                 {
-                    _parser.PushWarning(@class, GDScriptWarning.Code.MissingTool);
+                    _parser.PushWarning(ExtendsRange(@class), GDScriptWarning.Code.MissingTool);
                 }
 
                 @base = extParser.GetParser().Head!.GetDatatype();
@@ -527,7 +533,7 @@ public sealed partial class GDScriptAnalyzer
                     {
                         @base = _parser.Head!.GetDatatype();
                     }
-                    else
+                    else if (HasExtension(basePath, "gd"))
                     {
                         var baseParser = _parser.GetDependedParserFor(basePath);
                         if (baseParser == null)
@@ -545,10 +551,15 @@ public sealed partial class GDScriptAnalyzer
 
                         if (!_parser.IsTool() && baseParser.GetParser().IsTool())
                         {
-                            _parser.PushWarning(@class, GDScriptWarning.Code.MissingTool);
+                            _parser.PushWarning(ExtendsRange(@class), GDScriptWarning.Code.MissingTool);
                         }
 
                         @base = baseParser.GetParser().Head!.GetDatatype();
+                    }
+                    else
+                    {
+                        PushError($"Global class {name} is not a GDScript.", id);
+                        return GodotError.ParseError;
                     }
                 }
                 else if (_env.GetAutoload(name) is { IsSingleton: true } info)
@@ -575,7 +586,7 @@ public sealed partial class GDScriptAnalyzer
 
                     if (!_parser.IsTool() && infoParser.GetParser().IsTool())
                     {
-                        _parser.PushWarning(@class, GDScriptWarning.Code.MissingTool);
+                        _parser.PushWarning(ExtendsRange(@class), GDScriptWarning.Code.MissingTool);
                     }
 
                     @base = infoParser.GetParser().Head!.GetDatatype();
@@ -597,6 +608,8 @@ public sealed partial class GDScriptAnalyzer
                     var found = false;
                     var scriptClasses = new List<ClassNode>();
                     GetClassNodeCurrentScopeClasses(@class, scriptClasses, id);
+                    // Classes can't inherit from their own members or themselves.
+                    scriptClasses.Remove(@class);
                     foreach (var lookClass in scriptClasses)
                     {
                         if (lookClass.Identifier != null && lookClass.Identifier.Name == name)
@@ -624,7 +637,12 @@ public sealed partial class GDScriptAnalyzer
                                 case ClassNode.Member.MemberType.Class:
                                     break; // OK.
                                 case ClassNode.Member.MemberType.Constant:
-                                    if (memberDatatype.TypeKind != DataType.Kind.Script && memberDatatype.TypeKind != DataType.Kind.Class)
+                                    if (memberDatatype.TypeKind == DataType.Kind.Script)
+                                    {
+                                        PushError($"{name} is not a GDScript.", id);
+                                        return GodotError.ParseError;
+                                    }
+                                    if (memberDatatype.TypeKind != DataType.Kind.Class)
                                     {
                                         PushError($"Constant \"{name}\" is not a preloaded script or class.", id);
                                         return GodotError.ParseError;
@@ -633,6 +651,19 @@ public sealed partial class GDScriptAnalyzer
                                 default:
                                     PushError($"Cannot use {member.GetTypeName()} \"{name}\" in extends chain.", id);
                                     return GodotError.ParseError;
+                            }
+
+                            if (memberDatatype.ClassType == @class)
+                            {
+                                if (@class.Extends.Count == 1)
+                                {
+                                    PushError("Cyclic inheritance.", id);
+                                }
+                                else
+                                {
+                                    PushError("Classes can not inherit from their own members.", id);
+                                }
+                                return GodotError.ParseError;
                             }
 
                             @base = memberDatatype;
@@ -667,9 +698,28 @@ public sealed partial class GDScriptAnalyzer
                     PushError($"Could not find nested type \"{id.Name}\".", id);
                     return GodotError.ParseError;
                 }
-                else if (idType.TypeKind != DataType.Kind.Script && idType.TypeKind != DataType.Kind.Class)
+                else if (idType.TypeKind != DataType.Kind.Class)
                 {
-                    PushError($"Identifier \"{id.Name}\" is not a preloaded script or class.", id);
+                    if (idType.TypeKind == DataType.Kind.Script)
+                    {
+                        PushError($"{id.Name} is not a GDScript.", id);
+                    }
+                    else
+                    {
+                        PushError($"Identifier \"{id.Name}\" is not a preloaded script or class.", id);
+                    }
+                    return GodotError.ParseError;
+                }
+                else if (idType.ClassType == @class)
+                {
+                    if (index == @class.Extends.Count - 1)
+                    {
+                        PushError("Cyclic inheritance.", id);
+                    }
+                    else
+                    {
+                        PushError("Classes can not inherit from their own members.", id);
+                    }
                     return GodotError.ParseError;
                 }
 
@@ -1039,10 +1089,10 @@ public sealed partial class GDScriptAnalyzer
                                     found = true;
                                     break;
                                 }
-                                PushError($"\"{first}\" is a {member.GetTypeName()} but does not contain a type.", type);
+                                PushError($"\"{first}\" is a {member.GetTypeName()}, so it can't be used as a type.", type);
                                 return badType;
                             default:
-                                PushError($"\"{first}\" is a {member.GetTypeName()} but does not contain a type.", type);
+                                PushError($"\"{first}\" is a {member.GetTypeName()}, so it can't be used as a type.", type);
                                 return badType;
                         }
                     }
@@ -1070,7 +1120,7 @@ public sealed partial class GDScriptAnalyzer
                         PushError($"Could not find type \"{type.TypeChain[i].Name}\" under base \"{@base}\".", type.TypeChain[1]);
                         return badType;
                     }
-                    else if (!result.IsMetaType)
+                    else if (!result.IsMetaType || !result.IsConstant)
                     {
                         PushError($"Member \"{type.TypeChain[i].Name}\" under base \"{@base}\" is not a valid type.", type.TypeChain[1]);
                         return badType;
@@ -1267,6 +1317,16 @@ public sealed partial class GDScriptAnalyzer
         _parser.AnalyzerPushError(message, origin);
     }
 
+    private void PushError(string message, Node? origin, SourceRange range)
+    {
+        MarkNodeUnsafe(origin);
+        _parser.AnalyzerPushError(message, range);
+    }
+
+    // A class's "extends <CLASS_NAME>" (Godot passes its extends_start_line, ... extends_end_column).
+    private static SourceRange ExtendsRange(ClassNode @class) =>
+        new(@class.ExtendsStartLine, @class.ExtendsStartColumn, @class.ExtendsEndLine, @class.ExtendsEndColumn, @class.ExtendsStartOffset, @class.ExtendsEndOffset);
+
     private void MarkNodeUnsafe(Node? node)
     {
         if (node == null)
@@ -1370,6 +1430,7 @@ public sealed partial class GDScriptAnalyzer
                         StartOffset = capture.StartOffset,
                         EndOffset = capture.EndOffset,
                     };
+                    _parser.LinkNode(captureParam);
                     captureParam.SetDatatype(capture.GetDatatype());
 
                     parameters.Add(captureParam);

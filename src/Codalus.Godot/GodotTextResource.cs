@@ -64,7 +64,7 @@ public enum GodotTextResourceKind
 
 /// <summary>
 /// A text scene (<c>.tscn</c>) or resource (<c>.tres</c>), read as Godot's <c>ResourceLoaderText</c>
-/// (<c>scene/resources/resource_format_text.cpp</c>, Godot 4.7.2) reads it: the header tag, external and internal
+/// (<c>scene/resources/resource_format_text.cpp</c>, Godot 4.8) reads it: the header tag, external and internal
 /// resources, then the nodes, connections and editable instances of a scene or the <c>[resource]</c> of a resource.
 /// Values stay as written (<see cref="GodotValue"/>). A file that stops parsing keeps what came before the error.
 /// </summary>
@@ -225,20 +225,25 @@ public sealed class GodotTextResource
                             tag["uid"]?.AsString,
                             tag.Line));
                         break;
+                    case "node" when tag["name"] is null:
+                        // Since 4.8; before, a nameless node loaded with an empty name.
+                        throw new GodotFormatException("Missing 'name' field from node tag", tag.Line);
                     case "sub_resource" or "node" or "resource":
                         open = tag;
                         break;
                     case "connection":
-                        connections.Add(new GodotConnection(
-                            tag["signal"]?.AsString ?? throw new GodotFormatException("missing 'signal' field from connection tag", tag.Line),
-                            tag["from"]?.AsString ?? throw new GodotFormatException("missing 'from' field from connection tag", tag.Line),
-                            tag["to"]?.AsString ?? throw new GodotFormatException("missing 'to' field from connection tag", tag.Line),
-                            tag["method"]?.AsString ?? throw new GodotFormatException("missing 'method' field from connection tag", tag.Line),
-                            tag["flags"]?.AsInteger ?? 0,
-                            tag.Line));
+                    {
+                        // Checked in Godot's order: from, to, signal, method.
+                        var from = tag["from"]?.AsString ?? throw new GodotFormatException("Missing 'from' field from connection tag", tag.Line);
+                        var to = tag["to"]?.AsString ?? throw new GodotFormatException("Missing 'to' field from connection tag", tag.Line);
+                        var signal = tag["signal"]?.AsString ?? throw new GodotFormatException("Missing 'signal' field from connection tag", tag.Line);
+                        var method = tag["method"]?.AsString ?? throw new GodotFormatException("Missing 'method' field from connection tag", tag.Line);
+                        connections.Add(new GodotConnection(signal, from, to, method, tag["flags"]?.AsInteger ?? 0, tag.Line));
                         break;
+                    }
+
                     case "editable":
-                        editables.Add(tag["path"]?.AsString ?? throw new GodotFormatException("missing 'path' field from editable tag", tag.Line));
+                        editables.Add(tag["path"]?.AsString ?? throw new GodotFormatException("Missing 'path' field from editable tag", tag.Line));
                         break;
                     default:
                         throw new GodotFormatException($"Unknown tag '{tag.Name}' in file", tag.Line);

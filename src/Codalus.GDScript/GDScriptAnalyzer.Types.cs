@@ -1,7 +1,7 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_analyzer.cpp (make_*_reduced_value, make_*_from_element_datatype,
 // make_variable_default_value, type_from_*, get_function_signature, validate_call_arg, is_shadowing,
 // warn_confusable_temporary_modification, get_operation_type, is_type_compatible, check_type_compatibility), tag
-// 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 using System.Globalization;
@@ -685,9 +685,9 @@ public sealed partial class GDScriptAnalyzer
         return result;
     }
 
-    private DataType TypeFromProperty(PropertyInfo property, bool isArg = false, bool isReadOnly = false)
+    private DataType TypeFromProperty(PropertyInfo property, bool isArg, Node? source)
     {
-        var result = new DataType { IsReadOnly = isReadOnly, Source = DataType.TypeSource.AnnotatedExplicit };
+        var result = new DataType { Source = DataType.TypeSource.AnnotatedExplicit };
         if (property.Type == VariantType.Nil && (isArg || property.Usage.HasFlag(PropertyUsageFlags.NilIsVariant)))
         {
             // Variant
@@ -697,21 +697,20 @@ public sealed partial class GDScriptAnalyzer
         result.BuiltinType = property.Type;
         if (property.Type == VariantType.Object)
         {
-            if (_env.IsGlobalClass(property.ClassName))
+            var className = property.ClassName.Length == 0 ? "Object" : property.ClassName;
+            if (_env.IsGlobalClass(className))
             {
-                result.TypeKind = DataType.Kind.Script;
-                result.ScriptPath = _env.GetGlobalClassPath(property.ClassName);
-                result.NativeType = _env.GetGlobalClassNativeBase(property.ClassName);
-
-                if (_env.LoadScript(_env.GetGlobalClassPath(property.ClassName)) is { } scr)
-                {
-                    result.ScriptType = scr;
-                }
+                result = TypeFromMetatype(MakeGlobalClassMetaType(className, source));
+            }
+            else if (ClassExists(className))
+            {
+                result.TypeKind = DataType.Kind.Native;
+                result.NativeType = className;
             }
             else
             {
-                result.TypeKind = DataType.Kind.Native;
-                result.NativeType = property.ClassName.Length == 0 ? "Object" : property.ClassName;
+                PushError($"Parser Bug: Could not make datatype from class '{className}'", null);
+                result.TypeKind = DataType.Kind.Variant;
             }
         }
         else
@@ -789,7 +788,7 @@ public sealed partial class GDScriptAnalyzer
             {
                 if (e.Name == function)
                 {
-                    FunctionSignatureFromInfo(e, out returnType, parTypes, out defaultArgCount, out methodFlags);
+                    FunctionSignatureFromInfo(e, out returnType, parTypes, out defaultArgCount, out methodFlags, source);
                     // Cannot use non-const methods on enums.
                     if (!methodFlags.HasFlag(MethodFlags.Static) && wasEnum && !e.Flags.HasFlag(MethodFlags.Const))
                     {
@@ -897,7 +896,7 @@ public sealed partial class GDScriptAnalyzer
 
             if (_env.GetMethodInfo(scriptClass, functionName) is { } scriptInfo)
             {
-                return FunctionSignatureFromInfo(scriptInfo, out returnType, parTypes, out defaultArgCount, out methodFlags);
+                return FunctionSignatureFromInfo(scriptInfo, out returnType, parTypes, out defaultArgCount, out methodFlags, source);
             }
         }
 
@@ -912,7 +911,7 @@ public sealed partial class GDScriptAnalyzer
 
         if (_env.GetMethodInfo(baseNative, functionName) is { } info)
         {
-            var valid = FunctionSignatureFromInfo(info, out returnType, parTypes, out defaultArgCount, out methodFlags);
+            var valid = FunctionSignatureFromInfo(info, out returnType, parTypes, out defaultArgCount, out methodFlags, source);
             if (valid && _env.HasSingleton(baseNative))
             {
                 methodFlags |= MethodFlags.Static;
@@ -924,15 +923,15 @@ public sealed partial class GDScriptAnalyzer
         return false;
     }
 
-    private bool FunctionSignatureFromInfo(MethodInfo info, out DataType returnType, List<DataType> parTypes, out int defaultArgCount, out MethodFlags methodFlags)
+    private bool FunctionSignatureFromInfo(MethodInfo info, out DataType returnType, List<DataType> parTypes, out int defaultArgCount, out MethodFlags methodFlags, Node? source)
     {
-        returnType = TypeFromProperty(info.ReturnVal);
+        returnType = TypeFromProperty(info.ReturnVal, false, source);
         defaultArgCount = info.DefaultArguments.Count;
         methodFlags = info.Flags;
 
         foreach (var e in info.Arguments)
         {
-            parTypes.Add(TypeFromProperty(e, true));
+            parTypes.Add(TypeFromProperty(e, true, source));
         }
         return true;
     }
@@ -943,7 +942,7 @@ public sealed partial class GDScriptAnalyzer
 
         foreach (var e in method.Arguments)
         {
-            argTypes.Add(TypeFromProperty(e, true));
+            argTypes.Add(TypeFromProperty(e, true, call));
         }
 
         ValidateCallArg(argTypes, method.DefaultArguments.Count, method.Flags.HasFlag(MethodFlags.Vararg), call);

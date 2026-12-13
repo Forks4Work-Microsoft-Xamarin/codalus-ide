@@ -96,7 +96,7 @@ public sealed class LanguageFeaturesTests
         Assert.Equal("func take_damage(amount: int) -> void", takeDamage.Detail);
         Assert.Contains("Hurts the player by `amount`.", takeDamage.Documentation!.Value, StringComparison.Ordinal);
         var slide = await session.Client.ResolveCompletionAsync(names.Items.First(i => i.Label == "move_and_slide"), ct);
-        Assert.Contains("From the class reference of Godot 4.7", slide.Documentation!.Value, StringComparison.Ordinal);
+        Assert.Contains("From the class reference of Godot 4.8", slide.Documentation!.Value, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -235,7 +235,7 @@ public sealed class LanguageFeaturesTests
 
         var engine = await session.Client.HoverAsync(uri, At(player, "move_and_slide", 3), ct);
         Assert.Contains("func CharacterBody2D.move_and_slide() -> bool", engine!.Contents.Value, StringComparison.Ordinal);
-        Assert.Contains("From the class reference of Godot 4.7.2.", engine.Contents.Value, StringComparison.Ordinal);
+        Assert.Contains("From the class reference of Godot 4.8.", engine.Contents.Value, StringComparison.Ordinal);
         Assert.Contains("docs.godotengine.org", engine.Contents.Value, StringComparison.Ordinal);
         Assert.Equal(At(player, "move_and_slide"), engine.Range!.Start);
 
@@ -259,7 +259,7 @@ public sealed class LanguageFeaturesTests
         // The host's own words in the IDE's language; Godot's in English.
         await session.ConfigureAsync("de");
         var german = await session.Client.HoverAsync(uri, At(player, "move_and_slide", 3), ct);
-        Assert.Contains("Aus der Klassenreferenz von Godot 4.7.2.", german!.Contents.Value, StringComparison.Ordinal);
+        Assert.Contains("Aus der Klassenreferenz von Godot 4.8.", german!.Contents.Value, StringComparison.Ordinal);
         var germanParameter = await session.Client.HoverAsync(uri, At(player, "amount\n", 1), ct);
         Assert.Contains("Parameter", germanParameter!.Contents.Value, StringComparison.Ordinal);
     }

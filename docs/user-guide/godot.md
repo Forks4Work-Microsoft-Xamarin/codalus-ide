@@ -4,7 +4,7 @@ Codalus IDE opens, runs and debugs games made with [Godot 4](https://godotengine
 
 ## Making a game
 
-**File → New → Project…** → **Godot Game** (search `godot`, or the project type **Games**) makes a game that Godot's editor would open as its own: `project.godot` with its main scene `main.tscn` (a `Node2D` with a `Label`), the scene's script `Main.cs`, which prints a greeting in `_Ready`, the C# project, `.gitignore` and `.gitattributes`. Its project uses the Godot.NET.Sdk of the Godot that Codalus IDE finds ([Finding Godot](#finding-godot)), as the SDK must match the Godot that runs the game; when it finds none, it uses Godot.NET.Sdk 4.7.2 and Create's output says so: change the version in the `.csproj` to your Godot's before you run it. `F5` runs the new game in Godot under the debugger; Godot imports it on its first run.
+**File → New → Project…** → **Godot Game** (search `godot`, or the project type **Games**) makes a game that Godot's editor would open as its own: `project.godot` with its main scene `main.tscn` (a `Node2D` with a `Label`), the scene's script `Main.cs`, which prints a greeting in `_Ready`, the C# project, `.gitignore` and `.gitattributes`. Its project uses the Godot.NET.Sdk of the Godot that Codalus IDE finds ([Finding Godot](#finding-godot)), as the SDK must match the Godot that runs the game, and the target framework Godot's editor gives that version: `net10.0` for Godot 4.8 and later, `net8.0` before. When it finds none, it makes the game for Godot 4.8 (Godot.NET.Sdk 4.8.0, `net10.0`) and Create's output says so: change the version in the `.csproj` to your Godot's before you run it. `F5` runs the new game in Godot under the debugger; Godot imports it on its first run.
 
 ## Opening a game
 
@@ -34,7 +34,7 @@ Codalus IDE looks for Godot in this order, and uses the first it finds:
 
 1. the setting **Godot Executable** (`godot.executablePath`, Options → Godot): the executable, or on macOS the app (`/Applications/Godot_mono.app`);
 2. the `GODOT` environment variable, which Godot's own tools read;
-3. the `PATH`, by the names package managers give it (`godot`, `godot4`, `godot-mono`, Flatpak's `org.godotengine.Godot`…) and the names of Godot's own downloads (`Godot_v4.7.2-stable_mono_linux.x86_64`);
+3. the `PATH`, by the names package managers give it (`godot`, `godot4`, `godot-mono`, Flatpak's `org.godotengine.Godot`…) and the names of Godot's own downloads (`Godot_v4.8-stable_mono_linux.x86_64`);
 4. the usual places: on Windows `%LOCALAPPDATA%\Programs\Godot`, `Program Files\Godot`, Scoop and Steam; on macOS `Godot*.app` in `/Applications` and `~/Applications`, and Steam; on Linux `~/.local/bin`, `~/Applications`, `~/Godot`, `/opt/godot`, Flatpak's exports and Steam.
 
 Of the ones found on the `PATH` and in the usual places, Godot's **.NET build** comes first. A game with C# needs it (Godot's standard build runs GDScript only): download the ".NET" build from [godotengine.org](https://godotengine.org/download/). When the setting or `GODOT` names a Godot that isn't there, a run says so rather than starting another one.

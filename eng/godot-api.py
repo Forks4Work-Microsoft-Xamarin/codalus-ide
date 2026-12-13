@@ -9,7 +9,7 @@ checkout has (`modules/gdscript/doc_classes/@GDScript.xml` among them), and writ
 compact JSON with short keys, one class a line, sorted, gzipped without a name or a time, so the same
 input gives the same bytes and two versions compare with `diff <(zcat old) <(zcat new)`. The library
 embeds it as `godot-api.json.gz` (`GodotApi.Load`). Godot's class reference is MIT (Godot Engine
-contributors). Example: python3 eng/godot-api.py ../godot 4.7.2-stable
+contributors). Example: python3 eng/godot-api.py ../godot 4.8-stable
 
 Shape (keys absent when empty, false or the default):
   root        tag, v (version), docs (docs URL), c: [class]
@@ -76,7 +76,9 @@ def main() -> int:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
     # One class a line, so two versions compare line by line (zcat both, then diff).
-    head = {"docs": docs_url, "tag": tag, "v": "{major}.{minor}.{patch}.{status}".format(**version)}
+    # Godot's version number leaves a patch of 0 out (version.h's GODOT_VERSION_NUMBER): "4.8.stable", "4.7.2.stable".
+    number = "{major}.{minor}".format(**version) + (".{patch}".format(**version) if version.get("patch") else "")
+    head = {"docs": docs_url, "tag": tag, "v": number + "." + version["status"]}
     text = '{"c":[\n' + ",\n".join(dump(c) for c in classes) + "\n]," + dump(head)[1:] + "\n"
     data = text.encode("utf-8")
     json.loads(data)

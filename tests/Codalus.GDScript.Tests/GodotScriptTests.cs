@@ -5,7 +5,7 @@ using Codalus.GDScript.Api;
 namespace Codalus.GDScript.Tests;
 
 /// <summary>
-/// Runs Godot's own GDScript test scripts (<c>GodotTests/</c>, copied from Godot 4.7.2-stable) through the ported
+/// Runs Godot's own GDScript test scripts (<c>GodotTests/</c>, copied from Godot 4.8-stable) through the ported
 /// tokenizer, parser and analyzer, and checks what Godot's test runner checks before it compiles: a parser error test's
 /// first error message, an analyzer error test's errors (sorted by line, as the runner sorts them), and in every other
 /// test no error and exactly the warnings in its <c>.out</c>.
@@ -88,7 +88,7 @@ public sealed class GodotScriptTests
 
         // As Godot's runner: res:// is the scripts folder, every script's class_name is a global class, no autoloads.
         var project = new FileSystemGDScriptProject(Root);
-        var cache = new GDScriptCache(new GodotApiEnvironment(GodotApi.Load(), project), TestWarningSettings());
+        var cache = new GDScriptCache(new GodotApiEnvironment(GodotApi.Load(), project), TestWarningSettings(File.ReadAllText(path, Encoding.UTF8)));
         var analysis = cache.Analyze("res://" + script);
 
         Assert.Equal(s_godotInternalErrors.GetValueOrDefault(script, []), analysis.Parser.InternalErrors);
@@ -115,13 +115,15 @@ public sealed class GodotScriptTests
         Assert.Equal(string.Join('\n', expectedWarnings), string.Join('\n', actualWarnings));
     }
 
-    // Godot's test runner sets every warning to WARN but UNTYPED_DECLARATION and INFERRED_DECLARATION.
-    private static GDScriptWarningSettings TestWarningSettings()
+    // Godot's test runner sets every warning to WARN but UNTYPED_DECLARATION and INFERRED_DECLARATION, which a script
+    // turns on with an "# enable UNTYPED_DECLARATION" or "# enable INFERRED_DECLARATION" comment.
+    private static GDScriptWarningSettings TestWarningSettings(string source)
     {
         var settings = new GDScriptWarningSettings();
         for (var code = (GDScriptWarning.Code)0; code < GDScriptWarning.Code.WarningMax; code++)
         {
-            if (code is GDScriptWarning.Code.UntypedDeclaration or GDScriptWarning.Code.InferredDeclaration)
+            if ((code == GDScriptWarning.Code.UntypedDeclaration && !source.Contains("# enable UNTYPED_DECLARATION", StringComparison.Ordinal))
+                || (code == GDScriptWarning.Code.InferredDeclaration && !source.Contains("# enable INFERRED_DECLARATION", StringComparison.Ordinal)))
             {
                 continue;
             }

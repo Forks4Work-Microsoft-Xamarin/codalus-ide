@@ -1,5 +1,5 @@
 // The parts of Godot's core (core/variant/variant.h, core/object/object.h, core/object/property_info.h,
-// core/object/method_info.h) that the GDScript front end needs, at the tag 4.7.2-stable.
+// core/object/method_info.h) that the GDScript front end needs, at the tag 4.8-stable.
 // Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur. Values match @GlobalScope in Godot's class reference.
 

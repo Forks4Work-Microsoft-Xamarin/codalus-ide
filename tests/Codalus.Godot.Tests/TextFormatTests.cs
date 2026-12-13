@@ -1,6 +1,6 @@
 namespace Codalus.Godot.Tests;
 
-/// <summary>Godot's Variant text, ConfigFile and project.godot, read as Godot 4.7.2 reads them (core/variant/variant_parser.cpp, core/io/config_file.cpp).</summary>
+/// <summary>Godot's Variant text, ConfigFile and project.godot, read as Godot 4.8 reads them (core/variant/variant_parser.cpp, core/io/config_file.cpp).</summary>
 public sealed class TextFormatTests
 {
     private static GodotValue Value(string text) => new VariantText(text).ParseValue();
@@ -120,6 +120,26 @@ public sealed class TextFormatTests
     }
 
     [Fact]
+    public void Input_events_godot_4_8_writes_over_lines_read_as_the_one_line_form()
+    {
+        // Godot 4.8's VariantWriter pretty-prints Object(…): a line per property, ": " between name and value.
+        const string Text = "[input]\n\n"
+            + "jump={\n\"deadzone\": 0.2,\n\"events\": [Object(InputEventKey,\n\"device\": -1,\n\"physical_keycode\": 32,\n\"script\": null\n)]\n}\n"
+            + "fire={\n\"deadzone\": 0.2,\n\"events\": [Object(InputEventKey,\"device\":-1,\"physical_keycode\":32,\"script\":null)\n]\n}\n";
+        var settings = GodotProjectSettings.Parse(Text);
+        Assert.Null(settings.Error);
+        Assert.Equal([("jump", 3), ("fire", 11)], settings.InputActions.Select(a => (a.Name, a.Line)));
+
+        GodotConstruct Event(string action) =>
+            Assert.IsType<GodotConstruct>(Assert.Single(Assert.IsType<GodotArray>(Assert.IsType<GodotDictionary>(settings["input/" + action])["events"]).Items));
+        var pretty = Event("jump");
+        Assert.Equal("Object", pretty.Name);
+        Assert.Equal(new GodotIdentifier("InputEventKey"), pretty.Arguments[0]);
+        Assert.Equal(new GodotPair(new GodotString("physical_keycode"), new GodotInteger(32)), pretty.Arguments[2]);
+        Assert.Equal(Event("fire").Arguments, pretty.Arguments);
+    }
+
+    [Fact]
     public void Project_settings_name_autoloads_layers_and_global_groups()
     {
         const string Text = """
@@ -153,6 +173,7 @@ public sealed class TextFormatTests
     {
         Assert.Contains("ui_accept", GodotInputMap.BuiltInActions);
         Assert.Contains("ui_text_delete_word", GodotInputMap.BuiltInActions);
+        Assert.Contains("ui_toggle_fullscreen", GodotInputMap.BuiltInActions); // new in 4.8
         Assert.DoesNotContain(GodotInputMap.BuiltInActions, a => a.Contains('.', StringComparison.Ordinal));
         Assert.DoesNotContain("jump", GodotInputMap.BuiltInActions);
     }

@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_analyzer.cpp (reduce_expression through reduce_binary_op), tag
-// 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;
@@ -276,9 +276,15 @@ public sealed partial class GDScriptAnalyzer
 
         // Increment assignment count for local variables.
         // Before we reduce the assignee because we don't want to warn about not being assigned when performing the assignment.
+        // Also remove one usage since assignment isn't usage (reducing the assignee counts one).
         if (assignment.Assignee is IdentifierNode { Source: IdentifierNode.IdentifierSource.LocalVariable, VariableSource: not null } assigneeId)
         {
             assigneeId.VariableSource.Assignments++;
+            assigneeId.VariableSource.Usages--;
+        }
+        else if (assignment.Assignee is IdentifierNode { Source: IdentifierNode.IdentifierSource.FunctionParameter, ParameterSource: not null } assigneeParameter)
+        {
+            assigneeParameter.ParameterSource.Usages--;
         }
 
         ReduceExpression(assignment.Assignee);

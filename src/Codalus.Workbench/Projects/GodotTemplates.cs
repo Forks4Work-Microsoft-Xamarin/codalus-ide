@@ -17,10 +17,16 @@ public static class GodotTemplates
     public const string Id = "godot:" + ShortName;
 
     /// <summary>The Godot the project is made for when none is found: the version Codalus IDE is tested with.</summary>
-    public static readonly Version DefaultRelease = new(4, 7, 2);
+    public static readonly Version DefaultRelease = new(4, 8, 0);
 
-    /// <summary>The one framework Godot's SDK builds a game for since Godot 4.4.</summary>
-    public const string Framework = "net8.0";
+    /// <summary>The framework of a game for <see cref="DefaultRelease"/>, which New Project lists.</summary>
+    public static string Framework => FrameworkOf(DefaultRelease);
+
+    /// <summary>
+    /// The framework Godot's own editor gives a new game of <paramref name="release"/>: <c>net10.0</c> since Godot 4.8,
+    /// whose SDK needs it, <c>net8.0</c> from 4.4 to 4.7 (<c>ProjectGenerator.GodotMinimumRequiredTfm</c>).
+    /// </summary>
+    public static string FrameworkOf(Version release) => release >= new Version(4, 8) ? "net10.0" : "net8.0";
 
     public static string Name => Localizer.Get("templates.godot", "Godot Game");
 
@@ -36,6 +42,7 @@ public static class GodotTemplates
     {
         var ns = NetFrameworkTemplates.Namespace(name);
         var version = Sdk(release);
+        var framework = FrameworkOf(release);
         var title = name.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
         var feature = string.Create(CultureInfo.InvariantCulture, $"{release.Major}.{release.Minor}");
         return
@@ -70,7 +77,7 @@ public static class GodotTemplates
             (name + ".csproj", $$"""
                 <Project Sdk="Godot.NET.Sdk/{{version}}">
                   <PropertyGroup>
-                    <TargetFramework>{{Framework}}</TargetFramework>
+                    <TargetFramework>{{framework}}</TargetFramework>
                     <EnableDynamicLoading>true</EnableDynamicLoading>
                     <RootNamespace>{{ns}}</RootNamespace>
                     <Nullable>enable</Nullable>

@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_analyzer.cpp (resolve_class_member, resolve_class_interface,
-// resolve_class_body), tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine
+// resolve_class_body), tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine
 // contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 namespace Codalus.GDScript;
@@ -638,6 +638,7 @@ public sealed partial class GDScriptAnalyzer
                                 returnDatatype = getterFunction.ReturnType.GetDatatype();
                                 returnDatatype.IsMetaType = false;
                             }
+                            returnDatatype = returnDatatype.AsHardType();
 
                             if (getterFunction.Parameters.Count != 0 || returnDatatype.HasNoType())
                             {
@@ -690,9 +691,9 @@ public sealed partial class GDScriptAnalyzer
 
                     if (variable.GetDatatype().IsVariant() && hasValidGetter && hasValidSetter)
                     {
-                        if (!IsTypeCompatible(getterFunction!.GetDatatype(), setterFunction!.Parameters[0].GetDatatype(), true))
+                        if (!IsTypeCompatible(getterFunction!.GetDatatype().AsHardType(), setterFunction!.Parameters[0].GetDatatype(), true))
                         {
-                            PushError($"Getter with type \"{getterFunction.GetDatatype()}\" cannot be used along with setter of type \"{setterFunction.Parameters[0].GetDatatype()}\".", variable);
+                            PushError($"Getter with type \"{getterFunction.GetDatatype().ToStringStrict()}\" cannot be used along with setter of type \"{setterFunction.Parameters[0].GetDatatype()}\".", variable);
                         }
                     }
                 }
@@ -739,7 +740,7 @@ public sealed partial class GDScriptAnalyzer
                             {
                                 var className = @class.Identifier == null ? GodotString.GetFile(@class.Fqcn) : @class.Identifier.Name;
                                 var baseClassName = baseClass.Identifier == null ? GodotString.GetFile(baseClass.Fqcn) : baseClass.Identifier.Name;
-                                PushError($"Class \"{className}\" must implement \"{baseClassName}.{member.Function.Identifier.Name}()\" and other inherited abstract methods or be marked as \"@abstract\".", @class);
+                                PushError($"Class \"{className}\" must implement \"{baseClassName}.{member.Function.Identifier.Name}()\" and other inherited abstract methods or be marked as \"@abstract\".", @class, ExtendsRange(@class));
                                 break;
                             }
                         }

@@ -1,6 +1,6 @@
 // The project the analyzer resolves names in: Godot's ScriptServer (global classes), ProjectSettings (autoloads) and the
 // resource file system (res:// paths), as a host feeds them. GlobalClassScanner ports Godot's
-// GDScriptLanguage::_get_global_class_name() from modules/gdscript/gdscript.cpp, tag 4.7.2-stable.
+// GDScriptLanguage::_get_global_class_name() from modules/gdscript/gdscript.cpp, tag 4.8-stable.
 // Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
@@ -103,20 +103,20 @@ public static class GlobalClassScanner
             {
                 if (subclass.ExtendsPath.Length > 0)
                 {
-                    if (subclass.Extends.Count == 0)
-                    {
-                        // We only care about the referenced class_name.
-                        Scan(subclass.ExtendsPath, readSource, ref baseType, out _, out _, visited, wantDetails: false);
-                        break;
-                    }
-
-                    var extendClasses = new List<IdentifierNode>(subclass.Extends);
                     var subpath = subclass.ExtendsPath;
                     if (GodotString.IsRelativePath(subpath))
                     {
                         subpath = GodotString.SimplifyPath(GodotString.PathJoin(GodotString.GetBaseDir(currentPath), subpath));
                     }
-                    var subsource = readSource(subclass.ExtendsPath);
+                    if (subclass.Extends.Count == 0)
+                    {
+                        // We only care about the referenced class_name.
+                        Scan(subpath, readSource, ref baseType, out _, out _, visited, wantDetails: false);
+                        break;
+                    }
+
+                    var extendClasses = new List<IdentifierNode>(subclass.Extends);
+                    var subsource = readSource(subpath);
                     if (string.IsNullOrEmpty(subsource))
                     {
                         break;

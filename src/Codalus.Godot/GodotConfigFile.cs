@@ -6,7 +6,7 @@ namespace Codalus.Godot;
 public sealed record GodotConfigEntry(string Section, string Key, GodotValue Value, int Line);
 
 /// <summary>
-/// Godot's ConfigFile text format (<c>core/io/config_file.cpp</c>, Godot 4.7.2): <c>[section]</c> lines and
+/// Godot's ConfigFile text format (<c>core/io/config_file.cpp</c>, Godot 4.8): <c>[section]</c> lines and
 /// <c>key=value</c> assignments whose values are Variant text and may span lines, with <c>;</c> comments. Also the
 /// format of <c>project.godot</c> (<see cref="GodotProjectSettings"/>), <c>.import</c> files and <c>export_presets.cfg</c>.
 /// A file that stops parsing keeps the entries before the error (<see cref="Error"/>).

@@ -86,7 +86,7 @@ public sealed class GodotProjectSettings
         [.. File.InSection("global_group").Select(e => new GodotGlobalGroup(e.Key, e.Value.AsString ?? string.Empty, e.Line))];
 }
 
-/// <summary>Godot's input map (<c>core/input/input_map.cpp</c>, Godot 4.7.2).</summary>
+/// <summary>Godot's input map (<c>core/input/input_map.cpp</c>, Godot 4.8).</summary>
 public static class GodotInputMap
 {
     /// <summary>
@@ -106,5 +106,5 @@ public static class GodotInputMap
         "ui_text_skip_selection_for_next_occurrence", "ui_text_clear_carets_and_selection", "ui_text_toggle_insert_mode", "ui_menu",
         "ui_text_submit", "ui_unicode_start", "ui_graph_duplicate", "ui_graph_delete", "ui_graph_follow_left", "ui_graph_follow_right",
         "ui_filedialog_delete", "ui_filedialog_up_one_level", "ui_filedialog_refresh", "ui_filedialog_show_hidden", "ui_filedialog_find",
-        "ui_filedialog_focus_path", "ui_swap_input_direction", "ui_colorpicker_delete_preset");
+        "ui_filedialog_focus_path", "ui_swap_input_direction", "ui_colorpicker_delete_preset", "ui_toggle_fullscreen");
 }

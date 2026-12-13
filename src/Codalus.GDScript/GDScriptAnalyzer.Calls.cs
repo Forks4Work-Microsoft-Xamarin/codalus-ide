@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_analyzer.cpp (reduce_call, reduce_cast, reduce_dictionary,
-// reduce_get_node), tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine
+// reduce_get_node), tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine
 // contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 
 using System.Text;
@@ -299,7 +299,60 @@ public sealed partial class GDScriptAnalyzer
             }
         }
 
+        // Emit an error if trying to call `self.free()`. While users can easily bypass this error, the risk is high enough to make this a hard error if we can detect it.
+        if (call.FunctionName == "free" && call.GetCalleeType() == NodeType.Subscript)
+        {
+            var subscript = (SubscriptNode)call.Callee!;
+            if (subscript.Base != null && subscript.Base.Type == NodeType.Self)
+            {
+                PushError("Calling \"self.free()\" can lead to bugs and crashes. Consider using \"queue_free()\" instead.", call);
+            }
+        }
+
         call.SetDatatype(callType);
+    }
+
+    // Godot's Color::html_is_valid().
+    private static bool ColorHtmlIsValid(string color)
+    {
+        if (color.Length == 0)
+        {
+            return false;
+        }
+
+        var currentPos = color[0] == '#' ? 1 : 0;
+        var numOfDigits = color.Length - currentPos;
+        if (numOfDigits is not (3 or 4 or 6 or 8))
+        {
+            return false;
+        }
+
+        // Check if each hex digit is valid.
+        for (var i = currentPos; i < color.Length; i++)
+        {
+            if (!char.IsAsciiHexDigit(color[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Godot's Color::find_named_color() != -1: the named colors are Color's constants.
+    private bool ColorHasNamedColor(string name)
+    {
+        // Normalize name.
+        var normalized = new StringBuilder(name.Length);
+        foreach (var c in name)
+        {
+            if (c is not (' ' or '-' or '_' or '\'' or '.'))
+            {
+                normalized.Append(c);
+            }
+        }
+        var upper = normalized.ToString().ToUpperInvariant();
+        return _env.GetBuiltinConstants(VariantType.Color).Any(n => n.Replace("_", "", StringComparison.Ordinal) == upper);
     }
 
     // The part of reduce_call for a built-in type's constructor (`Vector2(1, 2)`).
@@ -317,6 +370,18 @@ public sealed partial class GDScriptAnalyzer
         // Because in this case they would be the same reference in all constructed values.
         if (allIsConstant && !VariantOps.IsTypeShared(builtinType))
         {
+            // A workaround for GH-89357.
+            if (builtinType == VariantType.Color && call.Arguments.Count > 0 && call.Arguments[0].ReducedValue.Type == VariantType.String && !VariantOps.IsOpaque(call.Arguments[0].ReducedValue))
+            {
+                var code = call.Arguments[0].ReducedValue.ToString();
+                if (!ColorHtmlIsValid(code) && !ColorHasNamedColor(code))
+                {
+                    PushError($"Invalid color code \"{code}\".", call.Arguments[0]);
+                    call.SetDatatype(callType);
+                    return;
+                }
+            }
+
             // Construct here.
             var args = call.Arguments.Select(a => a.ReducedValue).ToList();
             var value = _env.ConstructChecked(builtinType, args, out var err);
@@ -407,7 +472,7 @@ public sealed partial class GDScriptAnalyzer
 
                 for (var i = 0; i < call.Arguments.Count; ++i)
                 {
-                    var parType = TypeFromProperty(info.Arguments[i], true);
+                    var parType = TypeFromProperty(info.Arguments[i], true, call);
                     var argType = call.Arguments[i].GetDatatype();
                     if (!IsTypeCompatible(parType, argType, true))
                     {
@@ -424,7 +489,7 @@ public sealed partial class GDScriptAnalyzer
                 {
                     for (var i = 0; i < call.Arguments.Count; ++i)
                     {
-                        var parType = TypeFromProperty(info.Arguments[i], true);
+                        var parType = TypeFromProperty(info.Arguments[i], true, call);
                         if (call.Arguments[i].IsConstant)
                         {
                             UpdateConstExpressionBuiltinType(call.Arguments[i], parType, "pass");
@@ -440,7 +505,7 @@ public sealed partial class GDScriptAnalyzer
                         }
                     }
                     match = true;
-                    callType = TypeFromProperty(info.ReturnVal);
+                    callType = TypeFromProperty(info.ReturnVal, false, call);
                     break;
                 }
             }
@@ -544,7 +609,7 @@ public sealed partial class GDScriptAnalyzer
         {
             ValidateCallArg(functionInfo, call);
         }
-        call.SetDatatype(TypeFromProperty(functionInfo.ReturnVal));
+        call.SetDatatype(TypeFromProperty(functionInfo.ReturnVal, false, call));
     }
 
     private void ReduceCast(CastNode cast)

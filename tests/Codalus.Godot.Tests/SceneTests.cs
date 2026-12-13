@@ -96,6 +96,10 @@ public sealed class SceneTests
     [InlineData("[gd_resource format=3]", 1, "Missing 'type' field in 'gd_resource' tag")]
     [InlineData("[gd_scene format=3]\n\n[ext_resource type=\"Script\" id=\"1\"]", 3, "Missing 'path' in external resource tag")]
     [InlineData("[gd_scene format=3]\n[node name=\"A\" type=\"Node\"]\nx = Vector2(1,\n", 4, "Expected value, got EOF.")]
+    [InlineData("[gd_scene format=3]\n\n[node name=\"A\" type=\"Node\"]\n\n[node type=\"Node\" parent=\".\"]", 5, "Missing 'name' field from node tag")] // since 4.8
+    [InlineData("[gd_scene format=3]\n[node name=\"A\" type=\"Node\"]\n[connection signal=\"s\" to=\".\"]", 3, "Missing 'from' field from connection tag")]
+    [InlineData("[gd_scene format=3]\n[node name=\"A\" type=\"Node\"]\n[connection from=\".\" to=\".\" method=\"m\"]", 3, "Missing 'signal' field from connection tag")]
+    [InlineData("[gd_scene format=3]\n[node name=\"A\" type=\"Node\"]\n[editable]", 3, "Missing 'path' field from editable tag")]
     public void A_broken_file_says_where_as_godot_does(string text, int line, string message)
     {
         var resource = GodotTextResource.Parse(text);

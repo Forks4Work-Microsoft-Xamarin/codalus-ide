@@ -8,21 +8,24 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/machine.sh" # machine_arch: the real processor, under Windows on Arm's x64 emulation too
 
-version="4.7.2-stable"
+version="4.8-stable"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 destination="${1:-$repo/.work/godot}"
 
 case "$(uname -s)-$(machine_arch)" in
   MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64)
-    asset="Godot_v${version}_mono_win64.zip"; sha="a2a48473a7414c5f19fab690518caebb738c09ef9601f6bd2388676a7f53b3c0" ;;
+    asset="Godot_v${version}_mono_win64.zip"; sha="b541d52f0da14d4e568d1bea2a60f3d3d35fd3598d9ccf18c831ba5b276dadf6" ;;
   MINGW*-aarch64 | MSYS*-aarch64 | MINGW*-arm64 | MSYS*-arm64)
-    asset="Godot_v${version}_mono_windows_arm64.zip"; sha="8c02d8c5cb459535ef2595f52ff3feb99744c7efff79d7c09855c267bbe91979" ;;
+    asset="Godot_v${version}_mono_windows_arm64.zip"; sha="0e9fb7a6f07a0c4dc2750ff935800752dd5a3b799928b32c9044857efd11fdf6" ;;
   Linux-x86_64)
-    asset="Godot_v${version}_mono_linux_x86_64.zip"; sha="129f82db7bafd54ae14bb5bb284041c73860e8c7a009a3a026ca5e946cbff247" ;;
+    asset="Godot_v${version}_mono_linux_x86_64.zip"; sha="f470bda737ca82c46049b8a94886f56242652b3d65e3dae40606a34a53d60324" ;;
   Linux-aarch64)
-    asset="Godot_v${version}_mono_linux_arm64.zip"; sha="0dc8ad63feacc6c19d7cb5c89ae828085b0ac3fa8039bc816a08a0537744e523" ;;
-  Darwin-*)
-    asset="Godot_v${version}_mono_macos.universal.zip"; sha="8af3977b60d2c59802f7c8ff1914b3ca02a5e294f7381fc1104ee777e33cbbd8" ;;
+    asset="Godot_v${version}_mono_linux_arm64.zip"; sha="6946f7e3d97385fac411b004b49c677f6b4ac3b8de569cb3f4cd597753dd277e" ;;
+  # 4.8 has no universal macOS build: one for Apple silicon and one for Intel Macs.
+  Darwin-arm64 | Darwin-aarch64)
+    asset="Godot_v${version}_mono_macos.arm64.zip"; sha="71418f020fb7e90fdf87c8ff5c2dc9c260b650bde52fada4ba55d191cb9e6f22" ;;
+  Darwin-x86_64)
+    asset="Godot_v${version}_mono_macos.x86_64.zip"; sha="f3f4ef15a630ca09ab8fb10d33aa962e157e7a0db3b4ee4ed3131322905ea635" ;;
   *)
     echo "Godot $version has no .NET build for $(uname -s) $(machine_arch)." >&2
     exit 2 ;;

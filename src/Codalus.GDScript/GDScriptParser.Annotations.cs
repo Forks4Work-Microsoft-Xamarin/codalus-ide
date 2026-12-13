@@ -1,5 +1,5 @@
 // Ported from Godot Engine's modules/gdscript/gdscript_parser.cpp (annotation registration, validation and the annotation
-// functions), tag 4.7.2-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
+// functions), tag 4.8-stable. Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
 // The parser applies @tool, @icon, @static_unload, @abstract (on the script) and @warning_ignore_start/restore itself;
@@ -633,16 +633,23 @@ public sealed partial class GDScriptParser
 
             var enumType = VariantType.Int;
 
-            if (exportType.TypeKind == DataType.Kind.Builtin && exportType.BuiltinType == VariantType.String)
+            if (exportType.TypeKind == DataType.Kind.Builtin)
             {
-                enumType = VariantType.String;
+                if (exportType.BuiltinType == VariantType.String)
+                {
+                    enumType = VariantType.String;
+                }
+                else if (exportType.BuiltinType == VariantType.StringName)
+                {
+                    enumType = VariantType.StringName;
+                }
             }
 
             variable.ExportInfo.Type = enumType;
 
             if (!exportType.IsVariant() && (exportType.TypeKind != DataType.Kind.Builtin || exportType.BuiltinType != enumType))
             {
-                PushError(GetAnnotationErrorString(annotation.Name, [VariantType.Int, VariantType.String], variable.GetDatatype()), annotation);
+                PushError(GetAnnotationErrorString(annotation.Name, [VariantType.Int, VariantType.String, VariantType.StringName], variable.GetDatatype()), annotation);
                 return false;
             }
         }

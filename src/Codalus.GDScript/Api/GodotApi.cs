@@ -33,13 +33,13 @@ public sealed class GodotApi
         BuiltInTypes = [.. classes.Where(c => c.IsBuiltIn)];
     }
 
-    /// <summary>Godot's version, as the engine writes it (<c>4.7.2.stable</c>).</summary>
+    /// <summary>Godot's version, as the engine writes it (<c>4.8.stable</c>).</summary>
     public string Version { get; }
 
-    /// <summary>The tag of Godot's repository it was compiled from (<c>4.7.2-stable</c>).</summary>
+    /// <summary>The tag of Godot's repository it was compiled from (<c>4.8-stable</c>).</summary>
     public string Tag { get; }
 
-    /// <summary>The address of the documentation of this version (<c>https://docs.godotengine.org/en/4.7</c>).</summary>
+    /// <summary>The address of the documentation of this version (<c>https://docs.godotengine.org/en/4.8</c>).</summary>
     public string DocsUrl { get; }
 
     /// <summary>Every class, built-in type and global scope, by name.</summary>

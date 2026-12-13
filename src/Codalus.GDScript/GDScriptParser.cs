@@ -1,4 +1,4 @@
-// Ported from Godot Engine's modules/gdscript/gdscript_parser.h and gdscript_parser.cpp, tag 4.7.2-stable.
+// Ported from Godot Engine's modules/gdscript/gdscript_parser.h and gdscript_parser.cpp, tag 4.8-stable.
 // Godot Engine is MIT-licensed: Copyright (c) 2014-present Godot Engine contributors;
 // Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.
 //
@@ -58,7 +58,7 @@ public sealed partial class GDScriptParser
 
     private sealed class PendingWarning
     {
-        public required Node Source;
+        public required SourceRange Range;
         public GDScriptWarning.Code Code = GDScriptWarning.Code.WarningMax;
         public bool TreatedAsError;
         public required IReadOnlyList<string> Symbols;
@@ -219,7 +219,6 @@ public sealed partial class GDScriptParser
 
     private void PushError(string message, Node? origin = null)
     {
-        // TODO: Improve error reporting by pointing at source code.
         // TODO: Errors might point at more than one place at once (e.g. show previous declaration).
         _panicMode = true;
         ParserError err;
@@ -243,17 +242,21 @@ public sealed partial class GDScriptParser
         _errors.Add(err);
     }
 
-    private void PushError(string message, Token origin)
+    private void PushError(string message, Token origin) => PushError(message, SourceRange.Of(origin));
+
+    private void PushError(string message, SourceRange range)
     {
         _panicMode = true;
-        _errors.Add(new ParserError(message, origin.StartLine, origin.StartColumn, origin.EndLine, origin.EndColumn)
+        _errors.Add(new ParserError(message, range.StartLine, range.StartColumn, range.EndLine, range.EndColumn)
         {
-            StartOffset = origin.StartOffset,
-            EndOffset = origin.EndOffset,
+            StartOffset = range.StartOffset,
+            EndOffset = range.EndOffset,
         });
     }
 
-    internal void PushWarning(Node source, GDScriptWarning.Code code, params string[] symbols)
+    internal void PushWarning(Node source, GDScriptWarning.Code code, params string[] symbols) => PushWarning(SourceRange.Of(source), code, symbols);
+
+    internal void PushWarning(SourceRange range, GDScriptWarning.Code code, params string[] symbols)
     {
         if (code is < 0 or >= GDScriptWarning.Code.WarningMax)
         {
@@ -274,7 +277,7 @@ public sealed partial class GDScriptParser
 
         _pendingWarnings.Add(new PendingWarning
         {
-            Source = source,
+            Range = range,
             Code = code,
             TreatedAsError = warnLevel == GDScriptWarning.WarnLevel.Error,
             Symbols = symbols,
@@ -290,11 +293,11 @@ public sealed partial class GDScriptParser
     {
         foreach (var pw in _pendingWarnings)
         {
-            if (_warningIgnoredLines[(int)pw.Code].Contains(pw.Source.StartLine))
+            if (_warningIgnoredLines[(int)pw.Code].Contains(pw.Range.StartLine))
             {
                 continue;
             }
-            if (_warningIgnoreStartLines[(int)pw.Code] <= pw.Source.StartLine)
+            if (_warningIgnoreStartLines[(int)pw.Code] <= pw.Range.StartLine)
             {
                 continue;
             }
@@ -303,17 +306,17 @@ public sealed partial class GDScriptParser
             {
                 WarningCode = pw.Code,
                 Symbols = pw.Symbols,
-                StartLine = pw.Source.StartLine,
-                StartColumn = pw.Source.StartColumn,
-                EndLine = pw.Source.EndLine,
-                EndColumn = pw.Source.EndColumn,
-                StartOffset = pw.Source.StartOffset,
-                EndOffset = pw.Source.EndOffset,
+                StartLine = pw.Range.StartLine,
+                StartColumn = pw.Range.StartColumn,
+                EndLine = pw.Range.EndLine,
+                EndColumn = pw.Range.EndColumn,
+                StartOffset = pw.Range.StartOffset,
+                EndOffset = pw.Range.EndOffset,
             };
 
             if (pw.TreatedAsError)
             {
-                PushError(warning.GetMessage() + " (Warning treated as error.)", pw.Source);
+                PushError(warning.GetMessage() + " (Warning treated as error.)", pw.Range);
                 continue;
             }
 
@@ -781,10 +784,7 @@ public sealed partial class GDScriptParser
                             // The root class is not in any class, so `head->outer == nullptr`.
                             annotation.Apply(this, _head, null);
                         }
-                        else
-                        {
-                            _head.Annotations.Add(annotation);
-                        }
+                        _head.Annotations.Add(annotation);
                     }
                     else if (annotation.AppliesTo(AnnotationInfo.TargetKind.Standalone))
                     {
@@ -820,18 +820,12 @@ public sealed partial class GDScriptParser
                     }
                 }
             }
-            else if (Check(TokenType.Literal) && _current.Literal.Type == VariantType.String)
-            {
-                // Allow strings in class body as multiline comments.
-                Advance();
-                if (!Match(TokenType.Newline))
-                {
-                    PushError("Expected newline after comment string.");
-                }
-            }
             else
             {
-                break;
+                if (!ParseStandaloneString())
+                {
+                    break;
+                }
             }
         }
 
@@ -875,13 +869,8 @@ public sealed partial class GDScriptParser
                     PushPendingAnnotationsToHead();
                     canHaveClassOrExtends = false;
                     break;
-                case TokenType.Literal when _current.Literal.Type == VariantType.String:
-                    // Allow strings in class body as multiline comments.
-                    Advance();
-                    if (!Match(TokenType.Newline))
-                    {
-                        PushError("Expected newline after comment string.");
-                    }
+                case TokenType.Literal when ParseStandaloneString():
+                    // A standalone string (Godot's `if (parse_standalone_string()) break;`, else falls through).
                     break;
                 default:
                     // No tokens are allowed between script annotations and class/extends.
@@ -1117,6 +1106,9 @@ public sealed partial class GDScriptParser
     private void ParseExtends()
     {
         _currentClass!.ExtendsUsed = true;
+        _currentClass.ExtendsStartLine = _previous.StartLine;
+        _currentClass.ExtendsStartColumn = _previous.StartColumn;
+        _currentClass.ExtendsStartOffset = _previous.StartOffset;
 
         var chainIndex = 0;
 
@@ -1130,6 +1122,7 @@ public sealed partial class GDScriptParser
 
             if (!Match(TokenType.Period))
             {
+                SetExtendsEnd();
                 return;
             }
         }
@@ -1138,6 +1131,7 @@ public sealed partial class GDScriptParser
 
         if (!Consume(TokenType.Identifier, "Expected superclass name after \"extends\"."))
         {
+            SetExtendsEnd();
             return;
         }
         _currentClass.Extends.Add(ParseIdentifier()!);
@@ -1147,10 +1141,20 @@ public sealed partial class GDScriptParser
             MakeCompletionContext(CompletionType.InheritType, _currentClass, chainIndex++);
             if (!Consume(TokenType.Identifier, "Expected superclass name after \".\"."))
             {
+                SetExtendsEnd();
                 return;
             }
             _currentClass.Extends.Add(ParseIdentifier()!);
         }
+
+        SetExtendsEnd();
+    }
+
+    private void SetExtendsEnd()
+    {
+        _currentClass!.ExtendsEndLine = _previous.EndLine;
+        _currentClass.ExtendsEndColumn = _previous.EndColumn;
+        _currentClass.ExtendsEndOffset = _previous.EndOffset;
     }
 
     private void ParseClassMember<T>(Func<bool, T?> parseFunction, AnnotationInfo.TargetKind target, string memberKind, bool isStatic = false)
@@ -1389,13 +1393,8 @@ public sealed partial class GDScriptParser
                 case TokenType.Dedent:
                     classEnd = true;
                     break;
-                case TokenType.Literal when _current.Literal.Type == VariantType.String:
-                    // Allow strings in class body as multiline comments.
-                    Advance();
-                    if (!Match(TokenType.Newline))
-                    {
-                        PushError("Expected newline after comment string.");
-                    }
+                case TokenType.Literal when ParseStandaloneString():
+                    // A standalone string (Godot's `if (parse_standalone_string()) break;`, else falls through).
                     break;
                 default:
                     // Display a completion with identifiers.
@@ -1652,6 +1651,7 @@ public sealed partial class GDScriptParser
             {
                 var function = AllocNode<FunctionNode>();
                 var identifier = AllocNode<IdentifierNode>();
+                SetSyntheticExtents(identifier);
                 CompleteExtents(identifier);
                 identifier.Name = "@" + variable.Identifier!.Name + "_setter";
                 function.Identifier = identifier;
@@ -1672,6 +1672,8 @@ public sealed partial class GDScriptParser
 
                 Consume(TokenType.ParenthesisClose, "Expected \")\" after parameter name.");
                 Consume(TokenType.Colon, "Expected \":\" after \")\".");
+
+                SetHeaderEnd(function);
 
                 var previousFunction = _currentFunction;
                 _currentFunction = function;
@@ -1717,7 +1719,10 @@ public sealed partial class GDScriptParser
                     Consume(TokenType.Colon, "Expected \":\" or \"(\" after \"get\".");
                 }
 
+                SetHeaderEnd(function);
+
                 var identifier = AllocNode<IdentifierNode>();
+                SetSyntheticExtents(identifier);
                 CompleteExtents(identifier);
                 identifier.Name = "@" + variable.Identifier!.Name + "_getter";
                 function.Identifier = identifier;
@@ -2105,6 +2110,10 @@ public sealed partial class GDScriptParser
             var signatureEndPos = _tokenizer!.CurrentPosition - 1;
             function.Signature = GodotString.StripEdges(SubstringOfSource(signatureStart, signatureEndPos - signatureStart), false, true);
         }
+
+        function.HeaderEndLine = _previous.EndLine;
+        function.HeaderEndColumn = _previous.EndColumn;
+        function.HeaderEndOffset = _previous.EndOffset;
 
         // TODO: Improve token consumption so it synchronizes to a statement boundary. This way we can get into the function body with unrecognized tokens.
         if (type == "lambda")
@@ -2583,13 +2592,6 @@ public sealed partial class GDScriptParser
                             // Standalone lambdas can't be used, so make this an error.
                             PushError("Standalone lambdas cannot be accessed. Consider assigning it to a variable.", expression);
                             break;
-                        case NodeType.Literal:
-                            // Allow strings as multiline comments.
-                            if (((LiteralNode)expression).Value.Type != VariantType.String)
-                            {
-                                PushWarning(expression, GDScriptWarning.Code.StandaloneExpression);
-                            }
-                            break;
                         case NodeType.TernaryOperator:
                             PushWarning(expression, GDScriptWarning.Code.StandaloneTernary);
                             break;
@@ -2737,6 +2739,9 @@ public sealed partial class GDScriptParser
     {
         var nFor = AllocNode<ForNode>();
 
+        // Will be overridden with the loop body suite at a later point.
+        MakeCompletionContext(CompletionType.Declaration, nFor);
+
         if (Consume(TokenType.Identifier, "Expected loop variable name after \"for\"."))
         {
             nFor.Variable = ParseIdentifier();
@@ -2767,7 +2772,10 @@ public sealed partial class GDScriptParser
             PushError("Expected iterable after \"in\".");
         }
 
-        Consume(TokenType.Colon, "Expected \":\" after \"for\" condition.");
+        if (!Match(TokenType.Colon))
+        {
+            PushError($"Expected \":\" after \"for\" condition, found \"{_current.GetName()}\" instead.", _current);
+        }
 
         // Save break/continue state.
         var couldBreak = _canBreak;
@@ -2788,6 +2796,13 @@ public sealed partial class GDScriptParser
             suite.AddLocal(new SuiteNode.Local(nFor.Variable, _currentFunction));
         }
         suite.IsInLoop = true;
+
+        // Temporarily change the `current_suite` context and recreate the completion context, so that lookup on the loop variable uses the loop body suite.
+        var previousSuite = _currentSuite;
+        _currentSuite = suite;
+        OverrideCompletionContext(nFor, CompletionType.Declaration, nFor);
+        _currentSuite = previousSuite;
+
         nFor.Loop = ParseSuite("\"for\" block", suite);
         CompleteExtents(nFor);
 
@@ -2808,7 +2823,10 @@ public sealed partial class GDScriptParser
             PushError($"Expected conditional expression after \"{token}\".");
         }
 
-        Consume(TokenType.Colon, $"Expected \":\" after \"{token}\" condition.");
+        if (!Match(TokenType.Colon))
+        {
+            PushError($"Expected \":\" after \"{token}\" condition, found \"{_current.GetName()}\" instead.", _current);
+        }
 
         nIf.TrueBlock = ParseSuite($"\"{token}\" block");
         nIf.TrueBlock.ParentIf = nIf;
@@ -3228,7 +3246,10 @@ public sealed partial class GDScriptParser
             PushError("Expected conditional expression after \"while\".");
         }
 
-        Consume(TokenType.Colon, "Expected \":\" after \"while\" condition.");
+        if (!Match(TokenType.Colon))
+        {
+            PushError($"Expected \":\" after \"while\" condition, found \"{_current.GetName()}\" instead.", _current);
+        }
 
         // Save break/continue state.
         var couldBreak = _canBreak;
@@ -3325,13 +3346,7 @@ public sealed partial class GDScriptParser
 
     private IdentifierNode? ParseIdentifier()
     {
-        var identifier = (IdentifierNode?)ParseIdentifier(null, false);
-        // Check for spoofing here (if available in TextServer) since this isn't called inside expressions. This is only relevant for declarations.
-        if (identifier != null && UnicodeSecurity.SpoofCheck(identifier.Name))
-        {
-            PushWarning(identifier, GDScriptWarning.Code.ConfusableIdentifier, identifier.Name);
-        }
-        return identifier;
+        return (IdentifierNode?)ParseIdentifier(null, false);
     }
 
     private ExpressionNode? ParseIdentifier(ExpressionNode? previousOperand, bool canAssign)
@@ -3360,27 +3375,22 @@ public sealed partial class GDScriptParser
                 case SuiteNode.Local.LocalType.Constant:
                     identifier.Source = IdentifierNode.IdentifierSource.LocalConstant;
                     identifier.ConstantSource = declaration.Constant;
-                    declaration.Constant!.Usages++;
                     break;
                 case SuiteNode.Local.LocalType.Variable:
                     identifier.Source = IdentifierNode.IdentifierSource.LocalVariable;
                     identifier.VariableSource = declaration.Variable;
-                    declaration.Variable!.Usages++;
                     break;
                 case SuiteNode.Local.LocalType.Parameter:
                     identifier.Source = IdentifierNode.IdentifierSource.FunctionParameter;
                     identifier.ParameterSource = declaration.Parameter;
-                    declaration.Parameter!.Usages++;
                     break;
                 case SuiteNode.Local.LocalType.ForVariable:
                     identifier.Source = IdentifierNode.IdentifierSource.LocalIterator;
                     identifier.BindSource = declaration.Bind;
-                    declaration.Bind!.Usages++;
                     break;
                 case SuiteNode.Local.LocalType.PatternBind:
                     identifier.Source = IdentifierNode.IdentifierSource.LocalBind;
                     identifier.BindSource = declaration.Bind;
-                    declaration.Bind!.Usages++;
                     break;
                 case SuiteNode.Local.LocalType.Undefined:
                     InternalErrors.Add("Undefined local found.");
@@ -3665,39 +3675,10 @@ public sealed partial class GDScriptParser
             return ParseExpression(false); // Return the following expression.
         }
 
-        switch (previousOperand.Type)
+        if (previousOperand.Type != NodeType.Subscript && previousOperand.Type != NodeType.Identifier)
         {
-            case NodeType.Identifier:
-            {
-                // Get source to store assignment count.
-                // Also remove one usage since assignment isn't usage.
-                var id = (IdentifierNode)previousOperand;
-                switch (id.Source)
-                {
-                    case IdentifierNode.IdentifierSource.LocalVariable:
-                        id.VariableSource!.Usages--;
-                        break;
-                    case IdentifierNode.IdentifierSource.LocalConstant:
-                        id.ConstantSource!.Usages--;
-                        break;
-                    case IdentifierNode.IdentifierSource.FunctionParameter:
-                        id.ParameterSource!.Usages--;
-                        break;
-                    case IdentifierNode.IdentifierSource.LocalIterator:
-                    case IdentifierNode.IdentifierSource.LocalBind:
-                        id.BindSource!.Usages--;
-                        break;
-                    default:
-                        break;
-                }
-                break;
-            }
-            case NodeType.Subscript:
-                // Okay.
-                break;
-            default:
-                PushError("Only identifier, attribute access, and subscription access can be used as assignment target.");
-                return ParseExpression(false); // Return the following expression.
+            PushError("Only identifier, attribute access, and subscription access can be used as assignment target.");
+            return ParseExpression(false); // Return the following expression.
         }
 
         var assignment = AllocNode<AssignmentNode>();
@@ -4519,6 +4500,7 @@ public sealed partial class GDScriptParser
     private TypeNode? ParseType(bool allowVoid = false)
     {
         TypeNode? type = AllocNode<TypeNode>();
+        ResetExtents(type, _current);
         MakeCompletionContext(allowVoid ? CompletionType.TypeNameOrVoid : CompletionType.TypeName, type);
         if (!Match(TokenType.Identifier))
         {
@@ -4587,6 +4569,23 @@ public sealed partial class GDScriptParser
 
         CompleteExtents(type);
         return type;
+    }
+
+    // TODO: Remove in 5.x.
+    private bool ParseStandaloneString()
+    {
+        if (Check(TokenType.Literal) && _current.Literal.Type == VariantType.String)
+        {
+            // For compatibility we allow standalone strings without erroring.
+            Advance();
+            PushWarning(SourceRange.Of(_previous), GDScriptWarning.Code.StandaloneExpression);
+            if (!Match(TokenType.Newline))
+            {
+                PushError("Expected newline after comment string.");
+            }
+            return true;
+        }
+        return false;
     }
 
     // Function table for expression parsing.
@@ -4806,6 +4805,20 @@ public sealed partial class GDScriptParser
         node.EndColumn = token.EndColumn;
         node.StartOffset = token.StartOffset;
         node.EndOffset = token.EndOffset;
+    }
+
+    private static void SetSyntheticExtents(Node node)
+    {
+        node.StartLine = node.EndLine = node.StartColumn = node.EndColumn = -1;
+        node.StartOffset = node.EndOffset = -1;
+    }
+
+    // A property's inline setter or getter: its header ends where its ":" starts.
+    private void SetHeaderEnd(FunctionNode function)
+    {
+        function.HeaderEndLine = _previous.StartLine;
+        function.HeaderEndColumn = _previous.StartColumn;
+        function.HeaderEndOffset = _previous.StartOffset;
     }
 
     private static void ResetExtents(Node node, Node? from)

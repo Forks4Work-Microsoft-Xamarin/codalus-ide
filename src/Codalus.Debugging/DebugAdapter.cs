@@ -236,6 +236,9 @@ public sealed partial class DebugAdapter : IDebugAdapter
 
     public DapConnection Connection => _connection;
 
+    /// <summary>The adapter's process id on this machine (its log is named after it); null for one on another machine.</summary>
+    internal int? ProcessId => _process.Id;
+
     /// <summary>The Codalus debugger (<c>codalus-debughost --clr-dap</c>, M54), which answers <c>codalus/applyChanges</c> (M55).</summary>
     public bool IsCodalus { get; private init; }
 

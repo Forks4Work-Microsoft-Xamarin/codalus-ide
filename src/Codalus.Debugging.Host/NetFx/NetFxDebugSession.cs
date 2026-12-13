@@ -1,5 +1,6 @@
 using Codalus.Debugging.Host.Disassembly;
 using Codalus.Debugging.Host.Mono;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -2420,14 +2421,16 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// (M61b), before it has the task at all: that thread is still on its way back from the method that the task is
     /// <paramref name="machine"/>'s (in its <c>MoveNext</c>, or the kickoff that started it), and the awaiting state
     /// machine is the first below that, the frames between being code that isn't the user's. Or in between: back in its
-    /// <c>MoveNext</c>, the task just returned to it (<see cref="JustReturned"/>). Its frame and its thread's frames come
-    /// with it.
+    /// <c>MoveNext</c>, the task just returned to it (<see cref="JustReturned"/>), or a few instructions on, the task
+    /// only in its frame (<see cref="HeldByItsFrame"/>). Its frame and its thread's frames come with it.
     /// </summary>
     private StackCaller? AwaiterOnAStack(IClrValue task, IClrThread except, IClrValue? machine = null)
     {
+        var stacks = new List<IReadOnlyList<IClrFrame>>();
         foreach (var thread in Process.Threads().Where(t => t.Id != except.Id))
         {
             var frames = SafeFrames(thread);
+            stacks.Add(frames);
             var top = frames.FirstOrDefault(f => f.Module is not null);
             for (var i = 0; i < frames.Count; i++)
             {
@@ -2443,8 +2446,74 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             }
         }
 
+        // Last, as none of those has it: back in the awaiting call from the method, before an awaiter of the task is stored.
+        foreach (var frames in stacks)
+        {
+            var top = frames.FirstOrDefault(f => f.Module is not null);
+            for (var i = 0; i < frames.Count; i++)
+            {
+                if (HeldByItsFrame(frames, i, ReferenceEquals(frames[i], top), task, machine) is { } holding)
+                {
+                    return new StackCaller(frames[i], holding, frames, i);
+                }
+            }
+        }
+
         return null;
     }
+
+    /// <summary>The longest frame whose own stack <see cref="HeldByItsFrame"/> reads.</summary>
+    private const int MaxFrameScan = 64 * 1024;
+
+    /// <summary>The stack pointer's number in a frame's registers: the same on every architecture (<c>CorDebugRegister</c>'s <c>REGISTER_STACK_POINTER</c>: RSP, ESP, SP).</summary>
+    private const int StackPointerRegister = 1;
+
+    /// <summary>
+    /// The state machine of a thread's frame that holds <paramref name="task"/> where only the JIT keeps it (macOS CI,
+    /// run 49124134337): the awaiting call between the call that returned the task and the awaiter's store in its
+    /// local, the task (or its awaiter, which is the task's reference alone) in a temporary of its frame or, in the
+    /// thread's top frame, in a register; <c>GetAwaiter</c> called or just returned. No local or field has it there, and
+    /// the call's return value is gone once the frame has moved past the call (<see cref="JustReturned"/>). Found by the
+    /// task's address in the frame's own stack (from its stack pointer to its caller's) and, for the top frame, its
+    /// registers. Not the state machine whose task it is (<paramref name="awaited"/>). Null otherwise.
+    /// </summary>
+    private IClrValue? HeldByItsFrame(IReadOnlyList<IClrFrame> frames, int index, bool top, IClrValue task, IClrValue? awaited)
+    {
+        var frame = frames[index];
+        if (frame.Module is not { } module || Types.Info(module)?.AsyncKind(frame.MethodToken) != ClrAsyncKind.StateMachine
+            || SafeValue(() => frame.Argument(0)) is not { Kind: ClrValueKind.Object, IsValueType: false, Address: not 0 } machine
+            || (awaited is { Address: not 0 } && machine.Address == awaited.Address)
+            || StackPointer(frame) is not { } start)
+        {
+            return null;
+        }
+
+        if (top && frame.Registers().Any(r => r.Register != StackPointerRegister && r.Value == task.Address))
+        {
+            return machine;
+        }
+
+        if (frames.Skip(index + 1).Select(StackPointer).FirstOrDefault(sp => sp > start) is not { } end || end - start > MaxFrameScan)
+        {
+            return null;
+        }
+
+        var stack = Process.ReadMemory(start, (int)(end - start));
+        for (var at = 0; at + IntPtr.Size <= stack.Length; at += IntPtr.Size)
+        {
+            var value = IntPtr.Size == 8 ? BinaryPrimitives.ReadUInt64LittleEndian(stack.AsSpan(at)) : BinaryPrimitives.ReadUInt32LittleEndian(stack.AsSpan(at));
+            if (value == task.Address)
+            {
+                return machine;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A frame's stack pointer; null for a frame without registers (one the runtime adds, or a model's).</summary>
+    private static ulong? StackPointer(IClrFrame frame) =>
+        frame.Registers().FirstOrDefault(r => r.Register == StackPointerRegister) is { Value: not 0 } sp ? sp.Value : null;
 
     /// <summary>
     /// The state machine of a thread's top frame when the call it has just returned from returned <paramref name="task"/>

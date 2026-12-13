@@ -276,6 +276,16 @@ report() {
     local oom
     oom="$(sudo -n dmesg 2>/dev/null | grep -i "out of memory\|killed process\|oom-kill" | tail -20)"
     if [[ -n "$oom" ]]; then echo "$oom"; else echo "  none"; fi
+    # Linux keeps no crash report, but the kernel logs each process a fault ended (.NET puts the default action back
+    # and the fault comes again): the thread's name and id, the address, and the library with the offset in it, which
+    # the library's symbols (Microsoft's symbol server, by its build id) turn into a function. The Codalus debugger's
+    # adapter ended by signal 11 as a program ended (Linux CI, run 49124134337, ClassConstructorEvalTests), and nothing
+    # in the job said where; a local core put it in mscordbi's transport thread (".NET DebugPipe", a null m_channel in
+    # DbgTransportSession::HandleNetworkError, docs/ci-flakes.md). This line tells the next one apart from it.
+    echo "Processes a fault ended during the tests (the kernel's lines):"
+    local faults
+    faults="$(sudo -n dmesg -T 2>/dev/null | grep -i "segfault at\|general protection\|traps:\|trap " | tail -20)"
+    if [[ -n "$faults" ]]; then echo "$faults"; else echo "  none"; fi
     if [[ -s "$results/memory.txt" ]]; then
       echo "Least free memory while the tests ran (every 15 seconds: memory.txt in the results):"
       awk '/ free=/ { v = $2; sub("free=", "", v); sub("%", "", v); print v " " $0 }' "$results/memory.txt" | sort -n | head -3 | cut -d' ' -f2-

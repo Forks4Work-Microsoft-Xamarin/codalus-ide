@@ -88,8 +88,9 @@ public sealed class AsyncCallStackTests(AsyncDebuggeeFixture fixture) : IClassFi
             // code, so not subtle; after the thread pool's frames, which end the thread's stack.
             if (callers.Count != 3)
             {
-                // The chain ended early once on macOS, after MiddleAsync (CI run 47219452898, docs/ci-flakes.md): where
-                // the program's other threads were, OuterAsync's above all, says which await its caller was still in.
+                // The chain ended early on macOS, after MiddleAsync (CI runs 47219452898 and 49124134337, docs/ci-flakes.md):
+                // OuterAsync's thread was past the call, before the awaiter's store (the test of that, below). Where the
+                // program's other threads were, OuterAsync's above all, says which await its caller was in if it's another.
                 Assert.Fail($"{shown}\n\nThe other threads:\n{await OtherThreadsAsync(adapter, stop.ThreadId!.Value)}");
             }
 
@@ -140,12 +141,64 @@ public sealed class AsyncCallStackTests(AsyncDebuggeeFixture fixture) : IClassFi
     }
 
     [Fact]
+    public async Task A_caller_past_the_call_that_hasnt_stored_its_awaiter_yet_is_found_on_its_threads_stack()
+    {
+        // macOS CI, run 49124134337 (and 47219452898): this class's chain ended after MiddleAsync. OuterAsync's thread,
+        // slowed by the load, was back from the call a few instructions on, before the awaiter's store: the task only in
+        // a temporary of its frame and a register (in GetAwaiter's call, or just back from it), not the call's return value
+        // any more. Made certain here: the caller held one instruction past the call (a Step Out of the method before its
+        // await, then a step by instruction, then its thread frozen) while the method resumes elsewhere and stops.
+        var elsewhere = fixture.Source("Elsewhere.cs");
+        var (dll, folder) = fixture.Program(AsyncDebuggeeFixture.StateMachines);
+        await using var adapter = await DebugAdapter.StartAsync(DebuggeeFixture.CodalusAdapter(), Ct);
+        var events = new EventLog(adapter);
+        await adapter.LaunchAsync(new NetFxDebugArguments(DebuggeeFixture.DotnetHost, ["exec", dll, "handed"], folder, Type: "coreclr"), s_json.NetFxDebugArguments, Ct);
+        await adapter.Initialized.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        await adapter.SetBreakpointsAsync(elsewhere, [new SourceBreakpoint(DebuggeeFixture.Line(elsewhere, "handed-start")), new SourceBreakpoint(DebuggeeFixture.Line(elsewhere, "handed-resumed"))], Ct);
+        await adapter.ConfigurationDoneAsync(Ct);
+        var stop = await events.StoppedAsync();
+        var caller = stop.ThreadId!.Value;
+        await adapter.StepOutAsync(caller, Ct);
+        stop = await events.StoppedAsync(30);
+        var top = (await adapter.StackTraceAsync(caller, 1, Ct)).StackFrames[0];
+        Assert.True(stop.ThreadId == caller && top.Line == DebuggeeFixture.Line(elsewhere, "handed-call"), $"Step Out stopped in {top.Name} on line {top.Line}, thread {stop.ThreadId}.");
+        await adapter.StepInstructionAsync(caller, into: false, Ct);
+        stop = await events.StoppedAsync(30);
+        Assert.Equal(caller, stop.ThreadId);
+
+        await adapter.FreezeThreadAsync(caller, true, Ct);
+        top = (await adapter.StackTraceAsync(caller, 1, Ct)).StackFrames[0];
+        await adapter.SetExpressionAsync("AsyncDebuggee.ResumeOnGo.Go", "true", top.Id, Ct);
+        await adapter.ContinueAsync(caller, Ct);
+        stop = await events.StoppedAsync(30);
+        Assert.Equal("breakpoint", stop.Reason);
+        Assert.NotEqual(caller, stop.ThreadId);
+        var frames = (await adapter.StackTraceAsync(stop.ThreadId!.Value, 0, Ct)).StackFrames;
+        var callers = AwaitingCallers(frames);
+        if (callers.Count != 2)
+        {
+            Assert.Fail($"{Shown(frames)}\n\nThe other threads:\n{await OtherThreadsAsync(adapter, stop.ThreadId!.Value)}");
+        }
+
+        Assert.Equal(["[Async] AsyncDebuggee.Handed.HandAsync", "[Async] AsyncDebuggee.Program.Main"], callers.Select(f => f.Name));
+        Assert.Equal(DebuggeeFixture.Line(elsewhere, "handed-call"), callers[0].Line);
+        Assert.Equal("3", (await LocalsAsync(adapter, callers[0]))["value"]);
+        await adapter.DisconnectAsync(terminateDebuggee: true, Ct);
+    }
+
+    [Fact]
     public async Task An_awaiting_caller_shows_its_variables_and_evaluates_in_its_scope()
     {
         var (adapter, events, stop) = await StopInInnerAsync(AsyncDebuggeeFixture.StateMachines);
         await using var session = adapter;
-        var callers = AwaitingCallers((await adapter.StackTraceAsync(stop.ThreadId!.Value, 0, Ct)).StackFrames);
-        Assert.Equal(3, callers.Count);
+        var stopped = (await adapter.StackTraceAsync(stop.ThreadId!.Value, 0, Ct)).StackFrames;
+        var callers = AwaitingCallers(stopped);
+        if (callers.Count != 3)
+        {
+            // The chain ended after MiddleAsync here on macOS (CI run 49124134337): OuterAsync's thread was past the call,
+            // before the awaiter's store (the test above). Where the other threads are says which await, if it's another.
+            Assert.Fail($"{Shown(stopped)}\n\nThe other threads:\n{await OtherThreadsAsync(adapter, stop.ThreadId!.Value)}");
+        }
 
         // Its state machine's fields: its parameters, and its variables (one not assigned yet, waiting for the await).
         var middle = await LocalsAsync(adapter, callers[0]);

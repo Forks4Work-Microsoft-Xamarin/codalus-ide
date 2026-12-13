@@ -15,6 +15,12 @@ internal static class NavigationFeature
     /// </summary>
     public static async Task<Location[]> DefinitionAsync(Document document, int position, CancellationToken cancellationToken)
     {
+        // A Godot game's res:// path: its file (ADR 0121).
+        if (await Godot.GodotCompletion.DefinitionAsync(document, position, Godot.GodotGames.Shared, cancellationToken).ConfigureAwait(false) is { } file)
+        {
+            return file;
+        }
+
         if (await SymbolAtAsync(document, position, cancellationToken).ConfigureAwait(false) is not { } symbol)
         {
             return [];

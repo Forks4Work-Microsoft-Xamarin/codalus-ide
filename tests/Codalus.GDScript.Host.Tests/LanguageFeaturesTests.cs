@@ -390,6 +390,48 @@ public sealed class LanguageFeaturesTests
     }
 
     [Fact]
+    public async Task A_scenes_signal_connections_are_references_and_rename_changes_them()
+    {
+        await using var session = await StartAsync();
+        var ct = Timeout();
+        const string Level = """
+            [gd_scene load_steps=2 format=3]
+
+            [ext_resource type="Script" path="res://scripts/player.gd" id="1_pl"]
+
+            [node name="Hero" type="CharacterBody2D"]
+            script = ExtResource("1_pl")
+
+            [node name="Sprite2D" type="Sprite2D" parent="."]
+
+            [connection signal="died" from="." to="." method="take_damage"]
+            [connection signal="died" from="Sprite2D" to="." method="take_damage_later"]
+            [connection signal="texture_changed" from="Sprite2D" to="." method="take_damage"]
+            [connection signal="died" from="Sprite2D" to="Sprite2D" method="take_damage"]
+
+            """;
+        await File.WriteAllTextAsync(session.PathOf("scenes/level.tscn"), Level, ct);
+        var player = await File.ReadAllTextAsync(session.PathOf("scripts/player.gd"), ct);
+        var playerUri = await session.OpenAsync("scripts/player.gd", player);
+        var levelUri = session.UriOf("scenes/level.tscn");
+
+        // The method of the connections to the node with the script; not those to another node.
+        var references = await session.Client.ReferencesAsync(playerUri, At(player, "take_damage", 1), includeDeclaration: true, ct);
+        var inScene = references.Where(r => r.Uri == levelUri).Select(r => r.Range.Start).ToArray();
+        Assert.Equal([After(Level, "to=\".\" method=\""), After(Level, "to=\".\" method=\"", 2)], inScene);
+
+        // The signal of the connections from the node with the script.
+        var died = await session.Client.ReferencesAsync(playerUri, At(player, "died", 1), includeDeclaration: true, ct);
+        Assert.Equal([After(Level, "signal=\"")], died.Where(r => r.Uri == levelUri).Select(r => r.Range.Start));
+
+        var edit = await session.Client.RenameAsync(playerUri, At(player, "take_damage", 1), "hurt", ct);
+        var scene = Assert.Single(edit!.DocumentChanges, c => c.TextDocument.Uri == levelUri);
+        Assert.Equal(2, scene.Edits.Length);
+        Assert.All(scene.Edits, e => Assert.Equal("hurt", e.NewText));
+        Assert.All(scene.Edits, e => Assert.Equal("take_damage".Length, e.Range.End.Character - e.Range.Start.Character));
+    }
+
+    [Fact]
     public async Task Symbols_outline_the_script_and_search_the_project()
     {
         await using var session = await StartAsync();
@@ -422,6 +464,70 @@ public sealed class LanguageFeaturesTests
         Assert.Contains(ranges, r => r is { StartLine: 3, EndLine: 4, Kind: FoldingKinds.Comment });
         Assert.Contains(ranges, r => r is { StartLine: 5, EndLine: 10, Kind: FoldingKinds.Member }); // to the string's end
         Assert.Contains(ranges, r => r is { StartLine: 6, EndLine: 7, Kind: null });
+    }
+
+    [Fact]
+    public async Task A_scene_is_outlined_as_its_node_tree_and_folds_by_section_but_is_never_analyzed()
+    {
+        await using var session = await StartAsync();
+        var ct = Timeout();
+        const string Text = """
+            [gd_scene load_steps=3 format=3]
+
+            [ext_resource type="Script" path="res://scripts/player.gd" id="1_pl"]
+            [ext_resource type="PackedScene" path="res://enemy.tscn" id="2_en"]
+
+            [sub_resource type="CircleShape2D" id="Circle_1"]
+            radius = 8.0
+
+            [node name="Main" type="Node2D"]
+
+            [node name="Player" type="CharacterBody2D" parent="."]
+            script = ExtResource("1_pl")
+
+            [node name="Shape" type="CollisionShape2D" parent="Player"]
+            shape = SubResource("Circle_1")
+
+            [node name="Enemy" parent="." instance=ExtResource("2_en")]
+
+            [connection signal="died" from="Player" to="." method="_on_player_died"]
+
+            """;
+        var path = session.PathOf("main.tscn");
+        await File.WriteAllTextAsync(path, Text, ct);
+        var uri = DocumentUris.FromPath(path);
+        await session.Client.DidOpenAsync(new Codalus.LanguageServices.Client.OpenDocumentState(uri, "gdscene", 1, Text), ct);
+
+        var outline = await session.Client.DocumentSymbolsAsync(uri, ct);
+        Assert.Equal(["res://scripts/player.gd", "res://enemy.tscn", "Circle_1", "Main", "died → _on_player_died"], outline.Select(s => s.Name));
+        Assert.Equal(["Script", "PackedScene", "CircleShape2D", "Node2D", "Player → ."], outline.Select(s => s.Detail));
+        var main = outline[3];
+        Assert.Equal(SymbolKind.Object, main.Kind);
+        Assert.Equal(["Player", "Enemy"], main.Children!.Select(c => c.Name));
+        Assert.Equal("res://enemy.tscn", main.Children![1].Detail);
+        Assert.Equal(["Shape"], main.Children![0].Children!.Select(c => c.Name));
+        Assert.Equal(8, main.Range.Start.Line);
+        Assert.Equal(16, main.Range.End.Line); // to its last descendant's section
+        Assert.Equal(SymbolKind.Event, outline[4].Kind);
+
+        // Ctrl+click on a path: its file.
+        var definition = Assert.Single(await session.Client.DefinitionAsync(uri, After(Text, "path=\"res://scripts/pl"), ct));
+        Assert.Equal(session.UriOf("scripts/player.gd"), definition.Uri);
+        Assert.Empty(await session.Client.DefinitionAsync(uri, After(Text, "path=\"res://enemy"), ct)); // no such file
+
+        var folds = await session.Client.FoldingRangesAsync(uri, ct);
+        Assert.Contains(folds, f => f is { StartLine: 5, EndLine: 6 });
+        Assert.Contains(folds, f => f is { StartLine: 10, EndLine: 11 });
+
+        // Nothing of GDScript: no diagnostics, completion, hover or formatting.
+        Assert.Empty((await session.Client.CompletionAsync(uri, new Position(11, 3), null, ct)).Items);
+        Assert.Empty(await session.Client.FormatAsync(uri, null, new FormattingOptions(4, false), ct));
+        Assert.Null(await session.Client.HoverAsync(uri, new Position(11, 3), ct));
+
+        // A script opened after it has its diagnostics published: the scene, opened first, has none.
+        var script = await session.OpenAsync("scripts/after_scene.gd", "extends Node\nvar x = undefined_name\n");
+        await session.DiagnosticsAsync(script, d => d.Length > 0);
+        Assert.False(session.Published(uri));
     }
 
     [Fact]

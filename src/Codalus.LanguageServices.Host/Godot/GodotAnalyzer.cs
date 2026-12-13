@@ -17,7 +17,8 @@ namespace Codalus.LanguageServices.Host.Godot;
 /// <summary>
 /// C# checked against the Godot game it belongs to (ADR 0121): <c>res://</c> paths that name no file (GODOT0001),
 /// <c>GetNode</c> paths that name no node of the scenes the script is attached to (GODOT0002) or a node of another type
-/// than the one asked for (GODOT0003), and input actions <c>project.godot</c> doesn't declare (GODOT0004). An IDE
+/// than the one asked for (GODOT0003), input actions <c>project.godot</c> doesn't declare (GODOT0004), signal names the
+/// object doesn't have (GODOT0005) and a scene's connections to methods its script doesn't have (GODOT0006). An IDE
 /// analyzer (<see cref="Features.ProviderCatalog.IdeAnalyzers"/>), so its warnings come with the open document's
 /// diagnostics, in the lightbulb with their fixes, and follow <c>#pragma</c>, <c>.editorconfig</c> and
 /// <c>[SuppressMessage]</c> as any analyzer's. It runs only in projects that reference GodotSharp (it has
@@ -32,6 +33,14 @@ internal sealed class GodotAnalyzer(GodotGames games) : DiagnosticAnalyzer
     public const string MissingNodeId = "GODOT0002";
     public const string NodeTypeId = "GODOT0003";
     public const string MissingActionId = "GODOT0004";
+    public const string MissingSignalId = "GODOT0005";
+    public const string MissingMethodId = "GODOT0006";
+
+    /// <summary>A GODOT0006 method's name (the code fix reads it).</summary>
+    public const string MethodProperty = "method";
+
+    /// <summary>A GODOT0006 method's parameters, as C# (<c>long id, Vector2 at</c>), from the signal's delegate; empty when it takes none or isn't known.</summary>
+    public const string ParametersProperty = "parameters";
 
     /// <summary>The paths a GODOT0001 fix may change to, separated by new lines (the code fix reads them).</summary>
     public const string CandidatesProperty = "candidates";
@@ -73,13 +82,26 @@ internal sealed class GodotAnalyzer(GodotGames games) : DiagnosticAnalyzer
         new HostString(() => Localizer.Get("godot.diagnostic.missingAction", "The input action '{0}' isn't declared in project.godot.")),
         Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = [MissingFile, FileInOtherCase, MissingNode, MissingRootNode, NodeType, MissingAction];
+    internal static readonly DiagnosticDescriptor MissingSignal = new(MissingSignalId,
+        new HostString(() => Localizer.Get("godot.diagnostic.missingSignal.title", "A signal name names no signal of the object")),
+        new HostString(() => Localizer.Get("godot.diagnostic.missingSignal", "{0} has no signal '{1}'.")),
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    internal static readonly DiagnosticDescriptor MissingMethod = new(MissingMethodId,
+        new HostString(() => Localizer.Get("godot.diagnostic.missingMethod.title", "A scene connects a signal to a method the script doesn't have")),
+        new HostString(() => Localizer.Get("godot.diagnostic.missingMethod", "{0} connects '{1}' of {2} to '{3}', which {4} doesn't have.")),
+        Category, DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = [MissingFile, FileInOtherCase, MissingNode, MissingRootNode, NodeType, MissingAction, MissingSignal, MissingMethod];
 
     /// <summary>The language service's: declared after the descriptors, which static initialization sets in order before it.</summary>
     public static GodotAnalyzer Instance { get; } = new();
 
     /// <summary>Node's methods that take a path from the node they're called on.</summary>
     private static readonly ImmutableHashSet<string> s_nodePathMethods = ["GetNode", "GetNodeOrNull", "HasNode"];
+
+    /// <summary>GodotObject's methods whose first <c>StringName</c> is a signal of the object they're called on (<c>ToSignal</c>'s, of its first argument).</summary>
+    private static readonly ImmutableHashSet<string> s_signalMethods = ["EmitSignal", "Connect", "Disconnect", "IsConnected", "GetSignalConnectionList", "ToSignal"];
 
     /// <summary>The classes whose methods take input actions (any <c>StringName</c> parameter): all but <c>InputMap.AddAction</c>, which makes one.</summary>
     private static readonly ImmutableHashSet<string> s_inputClasses = ["Godot.Input", "Godot.InputMap", "Godot.InputEvent"];
@@ -126,6 +148,91 @@ internal sealed class GodotAnalyzer(GodotGames games) : DiagnosticAnalyzer
         public INamedTypeSymbol? SceneTree { get; } = compilation.GetTypeByMetadataName("Godot.SceneTree");
 
         public INamedTypeSymbol? InputMap { get; } = compilation.GetTypeByMetadataName("Godot.InputMap");
+
+        public INamedTypeSymbol? GodotObject { get; } = compilation.GetTypeByMetadataName("Godot.GodotObject");
+
+        public INamedTypeSymbol? Signal { get; } = compilation.GetTypeByMetadataName("Godot.SignalAttribute");
+
+        private ImmutableArray<INamedTypeSymbol>? _sourceClasses;
+
+        /// <summary>The classes the project's own C# declares (the scripts and their bases), found once.</summary>
+        public ImmutableArray<INamedTypeSymbol> SourceClasses
+        {
+            get
+            {
+                if (_sourceClasses is { } known)
+                {
+                    return known;
+                }
+
+                var found = ImmutableArray.CreateBuilder<INamedTypeSymbol>();
+                Collect(Compilation.Assembly.GlobalNamespace, found);
+                var all = found.ToImmutable();
+                _sourceClasses = all;
+                return all;
+
+                static void Collect(INamespaceOrTypeSymbol container, ImmutableArray<INamedTypeSymbol>.Builder into)
+                {
+                    foreach (var member in container.GetMembers())
+                    {
+                        if (member is INamespaceSymbol ns)
+                        {
+                            Collect(ns, into);
+                        }
+                        else if (member is INamedTypeSymbol { TypeKind: TypeKind.Class } type)
+                        {
+                            into.Add(type);
+                            Collect(type, into);
+                        }
+                    }
+                }
+            }
+        }
+
+        private readonly ConcurrentDictionary<INamedTypeSymbol, GodotSignals> _signals = new(SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// The signals an object of a class has: its own <c>[Signal]</c> delegates and its bases' (the engine's, from their
+        /// <c>SignalName</c> classes), and those of the project's classes derived from it, which an object of it may be.
+        /// </summary>
+        public GodotSignals SignalsOf(INamedTypeSymbol type) => _signals.GetOrAdd(type.OriginalDefinition, definition =>
+        {
+            var signals = new GodotSignals();
+            for (INamedTypeSymbol? current = definition; current is not null; current = current.BaseType)
+            {
+                Add(current, signals);
+            }
+
+            foreach (var derived in SourceClasses.Where(c => !SymbolEqualityComparer.Default.Equals(c, definition) && c.InheritsFromOrEquals(definition)))
+            {
+                Add(derived, signals);
+            }
+
+            return signals;
+        });
+
+        private void Add(INamedTypeSymbol type, GodotSignals into)
+        {
+            foreach (var nested in type.GetTypeMembers())
+            {
+                if (nested.TypeKind == TypeKind.Delegate && nested.Name.EndsWith("EventHandler", StringComparison.Ordinal) && Signal is not null
+                    && nested.GetAttributes().Any(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, Signal)))
+                {
+                    into.Add(nested.Name[..^"EventHandler".Length], nested.DelegateInvokeMethod);
+                }
+                else if (nested.Name == "SignalName")
+                {
+                    // The engine's (and Godot's source generator's): a field per signal, named in PascalCase.
+                    var fromSource = !nested.DeclaringSyntaxReferences.IsEmpty;
+                    foreach (var field in nested.GetMembers().OfType<IFieldSymbol>().Where(f => f.IsStatic && SymbolEqualityComparer.Default.Equals(f.Type, StringName)))
+                    {
+                        var name = fromSource ? field.Name : GodotSignals.SnakeCase(field.Name);
+                        var handler = type.GetMembers(field.Name).OfType<IEventSymbol>().FirstOrDefault()?.Type as INamedTypeSymbol;
+                        into.Add(name, handler?.DelegateInvokeMethod);
+                    }
+                }
+            }
+        }
 
         /// <summary>The C# type of an engine class (<c>Object</c> is <c>GodotObject</c> in C#).</summary>
         public INamedTypeSymbol? EngineType(string name) => Compilation.GetTypeByMetadataName("Godot." + (name == "Object" ? "GodotObject" : name));
@@ -174,6 +281,8 @@ internal sealed class GodotAnalyzer(GodotGames games) : DiagnosticAnalyzer
             var root = Model.SyntaxTree.GetRoot(Token);
             var actions = new List<(string Name, Location Where)>();
             var added = new HashSet<string>(StringComparer.Ordinal);
+            var signals = new List<(string Name, Location Where, INamedTypeSymbol Of)>();
+            var userSignals = new HashSet<string>(StringComparer.Ordinal);
             foreach (var syntax in root.DescendantNodes())
             {
                 Token.ThrowIfCancellationRequested();
@@ -184,6 +293,10 @@ internal sealed class GodotAnalyzer(GodotGames games) : DiagnosticAnalyzer
                         break;
                     case InvocationExpressionSyntax invocation when Model.GetOperation(invocation, Token) is IInvocationOperation operation:
                         CheckInvocation(operation, actions, added);
+                        CollectSignal(operation, signals, userSignals);
+                        break;
+                    case ClassDeclarationSyntax declaration when Model.GetDeclaredSymbol(declaration, Token) is { } declared:
+                        CheckConnections(declaration, declared);
                         break;
                     case PropertyDeclarationSyntax { Initializer.Value: { } value } property when Model.GetDeclaredSymbol(property, Token) is { } symbol:
                         CheckExportDefault(symbol, symbol.Type, value);
@@ -199,7 +312,133 @@ internal sealed class GodotAnalyzer(GodotGames games) : DiagnosticAnalyzer
             {
                 context.ReportDiagnostic(Diagnostic.Create(MissingAction, where, name));
             }
+
+            // So does a signal it adds (AddUserSignal("hit")).
+            foreach (var (name, where, of) in signals.Where(s => !userSignals.Contains(s.Name)))
+            {
+                var known = symbols.SignalsOf(of);
+                if (!known.Has(name))
+                {
+                    var candidates = known.Nearest(name);
+                    context.ReportDiagnostic(Diagnostic.Create(MissingSignal, where,
+                        candidates.Count == 0 ? null : ImmutableDictionary<string, string?>.Empty.Add(CandidatesProperty, string.Join('\n', candidates)),
+                        of.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), name));
+                }
+            }
         }
+
+        // ------------------------------------------------------------------ GODOT0005: signal names
+
+        /// <summary>
+        /// A constant signal name given to one of <see cref="s_signalMethods"/>, with the class whose signals it must be: only
+        /// the game's own classes, whose signals are all known (an engine class's object may have a GDScript's).
+        /// <c>SignalName.Hit</c> isn't a constant: the compiler checks it.
+        /// </summary>
+        private void CollectSignal(IInvocationOperation invocation, List<(string, Location, INamedTypeSymbol)> uses, HashSet<string> userSignals)
+        {
+            var method = invocation.TargetMethod;
+            if (symbols.GodotObject is not { } godotObject || !SymbolEqualityComparer.Default.Equals(method.ContainingType.OriginalDefinition, godotObject))
+            {
+                return;
+            }
+
+            if (method.Name == "AddUserSignal")
+            {
+                if (invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0) is { } added && ConstantString(added.Value) is { } name)
+                {
+                    userSignals.Add(name.Text);
+                }
+
+                return;
+            }
+
+            if (!s_signalMethods.Contains(method.Name))
+            {
+                return;
+            }
+
+            var toSignal = method.Name == "ToSignal";
+            var receiver = toSignal
+                ? invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == 0)?.Value is { } source ? Unconverted(source).Type : null
+                : invocation.Instance is { } instance ? instance.Type : null;
+            if (receiver is not INamedTypeSymbol of || of.DeclaringSyntaxReferences.IsEmpty || !of.InheritsFromOrEquals(godotObject)
+                || invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == (toSignal ? 1 : 0)) is not { } argument
+                || !SymbolEqualityComparer.Default.Equals(argument.Parameter?.Type, symbols.StringName) || ConstantString(argument.Value) is not { } signal)
+            {
+                return;
+            }
+
+            uses.Add((signal.Text, signal.Where, of));
+        }
+
+        private static IOperation Unconverted(IOperation operation)
+        {
+            while (operation is IConversionOperation conversion)
+            {
+                operation = conversion.Operand;
+            }
+
+            return operation;
+        }
+
+        // ------------------------------------------------------------------ GODOT0006: a scene's connections to the script
+
+        /// <summary>
+        /// The <c>[connection]</c>s of every scene whose target node has this file's class as its script, to a method the class
+        /// (or a base) doesn't have: reported on the class's name, with the signal's parameters for Generate Method.
+        /// </summary>
+        private void CheckConnections(ClassDeclarationSyntax declaration, INamedTypeSymbol declared)
+        {
+            if (!declared.InheritsFromOrEquals(symbols.Node) || project.ToResPath(Model.SyntaxTree.FilePath) is not { } script
+                || !string.Equals(Path.GetFileNameWithoutExtension(Model.SyntaxTree.FilePath), declared.Name, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var reported = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var scene in project.Scenes)
+            {
+                if (project.TextResource(scene) is not { Connections.Length: > 0 } resource || project.SceneTree(scene).Root is not { } root)
+                {
+                    continue;
+                }
+
+                foreach (var connection in resource.Connections)
+                {
+                    Token.ThrowIfCancellationRequested();
+                    if (root.Resolve(GodotNodePath.Parse(connection.To)) is not { Result: GodotNodeLookupResult.Found, Node: { } target }
+                        || !string.Equals(target.Script, script, StringComparison.Ordinal) || HasMethod(declared, connection.Method)
+                        || !reported.Add(connection.Method))
+                    {
+                        continue;
+                    }
+
+                    var from = root.Resolve(GodotNodePath.Parse(connection.From)) is { Result: GodotNodeLookupResult.Found, Node: { } source } ? source : null;
+                    var parameters = from is not null && TypeOf(from) is INamedTypeSymbol fromType ? symbols.SignalsOf(fromType).Parameters(connection.Signal) : null;
+                    var properties = ImmutableDictionary<string, string?>.Empty
+                        .Add(MethodProperty, connection.Method)
+                        .Add(ParametersProperty, parameters is null ? string.Empty : string.Join(", ", parameters.Select(Parameter)));
+                    context.ReportDiagnostic(Diagnostic.Create(MissingMethod, declaration.Identifier.GetLocation(), properties,
+                        scene, connection.Signal, from?.Name ?? connection.From, connection.Method, declared.Name));
+                }
+            }
+        }
+
+        private static bool HasMethod(INamedTypeSymbol type, string name)
+        {
+            for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+            {
+                if (current.GetMembers(name).Any(m => m is IMethodSymbol))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string Parameter(IParameterSymbol parameter) =>
+            parameter.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat) + " " + (SyntaxFacts.GetKeywordKind(parameter.Name) != SyntaxKind.None ? "@" + parameter.Name : parameter.Name);
 
         // ------------------------------------------------------------------ GODOT0001: res:// paths
 

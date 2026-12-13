@@ -15,7 +15,10 @@ internal sealed record RenameTarget(BoundName Bound, string FamilyKey);
 /// <c>extends "res://…"</c>), a <c>$Node</c>'s heading in its scene; the engine's symbols have none. References and
 /// rename cover the project's scripts, for what the scripts declare: an override is the same name as what it overrides
 /// (Godot calls by name), so renaming a function renames its overrides and the functions it overrides, unless the
-/// engine declares it (<c>_ready</c>): the engine's names aren't renamed.
+/// engine declares it (<c>_ready</c>): the engine's names aren't renamed. A script's own function or signal is also named
+/// by the scenes' signal connections (<c>[connection signal="hit" from="Player" to="." method="_on_player_hit"]</c>)
+/// whose target node (for a function) or source node (for a signal) has the script: those are references, and rename
+/// changes them too.
 /// </summary>
 internal static class NavigationFeature
 {
@@ -122,18 +125,75 @@ internal static class NavigationFeature
 
         var family = FamilyKey(bound.Symbol);
         var target = new RenameTarget(bound, family == EngineFamily ? bound.Symbol.Key : family);
+        var occurrences = Occurrences(script, target, cancellationToken);
         return
         [
-            .. Occurrences(script, target, cancellationToken)
+            .. occurrences
                 .Where(o => includeDeclaration || !o.Bound.IsDeclaration)
                 .Select(o => new Location(DocumentUris.FromPath(o.Script.Path), o.Script.Text.RangeOf(o.Bound.Start, o.Bound.End))),
+            .. SceneConnections(bound.Symbol, occurrences, cancellationToken).Select(c => new Location(DocumentUris.FromPath(c.ScenePath), c.Range)),
         ];
+    }
+
+    /// <summary>
+    /// The scenes' connections that name a script's own function (their <c>method</c>, on a node that has a script
+    /// declaring it) or signal (their <c>signal</c>, from such a node): each name's place in its scene's text.
+    /// </summary>
+    internal static List<(string ScenePath, LspRange Range)> SceneConnections(Symbol symbol, List<(ScriptAnalysis Script, BoundName Bound)> occurrences, CancellationToken cancellationToken)
+    {
+        var found = new List<(string, LspRange)>();
+        if (symbol.Kind is not (SymbolKind.Function or SymbolKind.Signal) || symbol.Script is not { } own || !ReferenceEquals(symbol.Owner, own.Tree)
+            || own.Project.IsLoose)
+        {
+            return found;
+        }
+
+        var attribute = symbol.Kind == SymbolKind.Function ? "method" : "signal";
+        var end = symbol.Kind == SymbolKind.Function ? "to" : "from";
+        var declaring = occurrences.Where(o => o.Bound.IsDeclaration && o.Bound.Symbol.Kind == symbol.Kind && ReferenceEquals(o.Bound.Symbol.Owner, o.Script.Tree))
+            .Select(o => o.Script).Append(own).DistinctBy(s => s.Path, Paths.Comparer);
+        var nodes = declaring.SelectMany(own.Project.NodesWithScript).GroupBy(n => n.ScenePath, Paths.Comparer);
+        foreach (var scene in nodes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string text;
+            try
+            {
+                text = File.ReadAllText(scene.Key);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            var paths = scene.Select(n => n.Node.Path).ToHashSet(StringComparer.Ordinal);
+            var source = new SourceText(text);
+            foreach (var section in GodotText.Read(text))
+            {
+                if (section.Tag != "connection" || section.Attribute(attribute) != symbol.Name || section.Attribute(end) is not { } path
+                    || !paths.Contains(path.Length == 0 ? "." : path))
+                {
+                    continue;
+                }
+
+                var written = attribute + "=\"" + symbol.Name + "\"";
+                var at = text.IndexOf(written, section.Offset, StringComparison.Ordinal);
+                if (at >= 0)
+                {
+                    var start = at + attribute.Length + 2;
+                    found.Add((scene.Key, source.RangeOf(start, start + symbol.Name.Length)));
+                }
+            }
+        }
+
+        return found;
     }
 
     /// <summary>The edits that rename <paramref name="target"/> to <paramref name="newName"/> in every script that names it.</summary>
     public static WorkspaceEdit Rename(ScriptAnalysis script, RenameTarget target, string newName, OpenDocuments documents, CancellationToken cancellationToken)
     {
-        var changes = Occurrences(script, target, cancellationToken)
+        var occurrences = Occurrences(script, target, cancellationToken);
+        var changes = occurrences
             .GroupBy(o => o.Script.Path, Paths.Comparer)
             .Select(g =>
             {
@@ -143,7 +203,10 @@ internal static class NavigationFeature
                     new OptionalVersionedTextDocumentIdentifier(DocumentUris.FromPath(first.Path), version),
                     [.. g.Select(o => new TextEdit(o.Script.Text.RangeOf(o.Bound.Start, o.Bound.End), newName))]);
             });
-        return new WorkspaceEdit([.. changes]);
+        var scenes = SceneConnections(target.Bound.Symbol, occurrences, cancellationToken)
+            .GroupBy(c => c.ScenePath, Paths.Comparer)
+            .Select(g => new TextDocumentEdit(new OptionalVersionedTextDocumentIdentifier(DocumentUris.FromPath(g.Key), null), [.. g.Select(c => new TextEdit(c.Range, newName))]));
+        return new WorkspaceEdit([.. changes, .. scenes]);
     }
 
     /// <summary>

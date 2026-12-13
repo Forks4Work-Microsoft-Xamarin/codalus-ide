@@ -18,7 +18,15 @@ As for any project, the folder must be trusted to load and build its project and
 
 **Companion files.** Godot 4.4 and later keep a `.uid` file beside each script and shader (`player.gd.uid`, `Main.cs.uid`), and an `.import` file beside each asset it imports (`icon.svg.import`). In a game, Solution Explorer nests each one under its file, and a file's companions go with it: renaming, moving or deleting the file renames, moves or deletes them in the same operation, as Godot's editor does, so the game's references by UID keep working. Copying a file doesn't copy them: Godot gives a copy a new UID when it sees it.
 
-**Files.** GDScript (`.gd`), Godot shaders (`.gdshader`, `.gdshaderinc`), scenes (`.tscn`, `.escn`) and resources (`.tres`, `.import`, `project.godot`) are colored by the grammars of the Godot Tools extension (MIT), with their comments (`Ctrl+K, Ctrl+C`), brackets, folding and indentation, and have Godot's file icons. `.uid` files are plain text. GDScript also has a language service of its own, built on Godot's parser and analyzer: Godot's errors and warnings as you type, completion, Quick Info, navigation, rename and formatting ([GDScript](gdscript.md)).
+**Paths that follow a rename.** After you rename or move a file or folder of a game in Solution Explorer, the Properties window or Open Folder, Codalus looks for the `res://` paths that named its old place, in the game's scenes, resources, `project.godot`, GDScript, shaders and C#, and shows them in the preview of changes. **Apply** changes them all (open files are changed in their editor, unsaved, so `Ctrl+Z` undoes it); **Cancel** leaves them as they are. A path to a subresource (`res://Level.tscn::Mesh_1`) is changed too. A path built at run time, or written in another case, isn't found.
+
+**Files.** GDScript (`.gd`), Godot shaders (`.gdshader`, `.gdshaderinc`), scenes (`.tscn`, `.escn`) and resources (`.tres`, `.import`, `project.godot`) are colored by the grammars of the Godot Tools extension (MIT), with their comments (`Ctrl+K, Ctrl+C`), brackets, folding and indentation, and have Godot's file icons. `.uid` files are plain text. A scene has an outline in **Document Outline** and the navigation bar: its nodes as the tree Godot's Scene dock shows, each with its type or the scene it instances, after its external and internal resources and before its signal connections. Resources, `.import` files and `project.godot` are outlined by their sections, and each section of these files folds. A `res://` path is a link in scenes, resources, GDScript and C#: `Ctrl+click` it (`Cmd+click` on macOS), or **Go to Definition** (`F12`) on it, to open its file. GDScript also has a language service of its own, built on Godot's parser and analyzer: Godot's errors and warnings as you type, completion, Quick Info, navigation, rename and formatting ([GDScript](gdscript.md)).
+
+**Opening scripts from Godot's editor.** Godot's editor can open a script in Codalus at its line, when you double-click it or an error. Run **Godot: Use Codalus as Godot's External Editor…** from the command palette (`Ctrl+Shift+P`): it shows the values to set in Godot's **Editor → Editor Settings…** (with **Advanced Settings** on), with buttons that copy them:
+- for GDScript, under **Text Editor → External**: **Use External Editor** on, **Exec Path** the path of Codalus, **Exec Flags** `{file}:{line}:{col}`;
+- for C#, under **Dotnet → Editor**: **External Editor** set to **Custom**, **Custom Exec Path** the path of Codalus, **Custom Exec Path Args** `{file}:{line}:{col}`.
+
+The script opens in the Codalus window that's open, which comes to the front; when none is, a new window opens it.
 
 ## Finding Godot
 
@@ -55,6 +63,15 @@ In a Godot game written in C#, Codalus reads the game's scenes and `project.godo
 | GODOT0002 | A `GetNode`, `GetNodeOrNull` or `HasNode` path, or an `[Export] NodePath` default, that names no node in any scene the script's class is on. `..`, `%UniqueName` and paths into instanced and inherited scenes are followed. `/root/Name/…` paths are looked up in the autoload `Name` or in the scene whose root is named `Name`. The message lists the scenes checked. A default is checked only in scenes that don't set the property. |
 | GODOT0003 | `GetNode<T>` where the node is not a `T` in any scene that has it. A node's type is its C# script's class, or else its Godot class. |
 | GODOT0004 | An input action, for example in `Input.IsActionPressed("dash")` or `InputMap.HasAction(...)`, that `project.godot` doesn't declare and that isn't one of Godot's built-in `ui_*` actions. An action the same file adds with `InputMap.AddAction` counts as declared. |
+| GODOT0005 | A signal name, in `EmitSignal("hit")`, `Connect`, `Disconnect`, `IsConnected` or `ToSignal(player, "hit")`, that the object doesn't have. Its signals are the class's `[Signal]` delegates (`HitEventHandler` is the signal `Hit`), those of its Godot base classes (`ready`, `body_entered`…), those of your classes derived from it, and those the file adds with `AddUserSignal`. Only calls on your own classes are checked: an object typed as one of Godot's classes may have a GDScript with signals of its own. The lightbulb offers **Change to …** for the nearest names. `SignalName.Hit` isn't checked here: the compiler checks it. |
+| GODOT0006 | A scene's signal connection (made in Godot's Node dock, a `[connection]` in the `.tscn`) to a method that the target node's C# script doesn't have, reported on the class's name: a method Godot can't call, so the signal does nothing. The lightbulb's **Generate method** adds it to the class, `private` and empty, with the signal's parameters (`private void OnHitboxBodyEntered(Node2D body)`). |
+
+**Completion in strings.** Inside a string, completion offers what Godot's names there are:
+- the game's files and folders, in a string that starts with `res://` or that's given to `GD.Load`, `ResourceLoader` or `ChangeSceneToFile` (only scenes for `GD.Load<PackedScene>`);
+- the nodes under the node the class's script is on, in every scene it's on, for `GetNode`, `GetNodeOrNull` and `HasNode` on the object itself, with `%UniqueName` nodes first;
+- the game's input actions, then Godot's built-in `ui_*` ones, for `Input`'s, `InputMap`'s and `InputEvent`'s action names.
+
+The item replaces the whole string. `/` and `:` don't commit it, so you can type a path on; press `Tab` or `Enter`.
 
 The checks run again when you save a scene, a resource, `project.godot` or a `.uid` file, or when files of the game are added, removed or renamed, even if the C# file itself hasn't changed.
 
@@ -70,6 +87,9 @@ The checks run again when you save a scene, a resource, `project.godot` or a `.u
 - Some paths aren't checked: a path above a scene's root (`../Sibling` from a scene's own root), a path into a scene that can't be read, and a path under an autoload that is a script rather than a scene.
 - On a node other than `this`, such as `GetNode("Hitbox").GetNode("Shape")`, only absolute paths (`/root/…`) are checked.
 - Paths built at run time aren't checked: `"res://levels/" + name`, interpolated strings, `PathJoin`, `string.Format`, and paths containing wildcards.
+- Signal names are compared without case and underscores, so `"Ready"` for the signal `ready` isn't reported, though Godot names it exactly.
+- A connection to a method that a scene's own GDScript has, or that a base class defined in GDScript has, isn't known: only C# scripts are checked.
+- Completion's node paths are those under the nodes the class's own script is on, not those of scripts derived from it.
 - GDScript files are checked by the GDScript language service, not by these checks.
 
 ## Not available yet
@@ -77,4 +97,4 @@ The checks run again when you save a scene, a resource, `project.godot` or a `.u
 - Debugging GDScript (Godot's own debugger protocol): `F5` runs a GDScript game without the debugger.
 - Hot Reload into a running game: `dotnet watch` doesn't run Godot games, so Hot Reload says it isn't available for them.
 - Godot's shader compiler's checks, Godot's test frameworks (GdUnit4, GUT), and the running game's scene tree.
-- In a remote window, the companion files aren't renamed, moved or deleted with their file.
+- In a remote window, the companion files aren't renamed, moved or deleted with their file, and `res://` paths aren't updated after a rename.

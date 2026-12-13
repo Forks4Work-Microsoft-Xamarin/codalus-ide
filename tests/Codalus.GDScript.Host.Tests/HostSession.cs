@@ -81,6 +81,9 @@ internal sealed class HostSession : IAsyncDisposable
         return uri;
     }
 
+    /// <summary>Whether the host published diagnostics for the document at all.</summary>
+    public bool Published(string uri) => _diagnostics.ContainsKey(uri);
+
     /// <summary>The document's diagnostics once some satisfy <paramref name="until"/>.</summary>
     public async Task<Diagnostic[]> DiagnosticsAsync(string uri, Func<Diagnostic[], bool> until)
     {

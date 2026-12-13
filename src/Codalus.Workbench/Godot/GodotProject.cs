@@ -187,7 +187,7 @@ public static class GodotProject
     /// The game's files matching <paramref name="pattern"/>, without its <c>.godot</c> cache, hidden folders, build output
     /// and the folders Godot ignores.
     /// </summary>
-    private static IEnumerable<string> Files(string root, string pattern, CancellationToken cancellationToken)
+    internal static IEnumerable<string> Files(string root, string pattern, CancellationToken cancellationToken)
     {
         var pending = new Stack<string>();
         pending.Push(root);

@@ -19,6 +19,21 @@ namespace Codalus.Shell.Tests;
 /// </summary>
 public class DefinitionLinkTests
 {
+    [Fact]
+    public void A_word_of_a_godot_path_is_the_whole_path()
+    {
+        const string Line = "var level = GD.Load<PackedScene>(\"res://levels/first.tscn\"); // res://a.tres::Mesh_1";
+        static string? Around(string marker) =>
+            DefinitionLink.ResPathAround(Line, Line.IndexOf(marker, StringComparison.Ordinal)) is { } span ? Line[span.Start..span.End] : null;
+
+        Assert.Equal("res://levels/first.tscn", Around("res://levels"));
+        Assert.Equal("res://levels/first.tscn", Around("first"));
+        Assert.Equal("res://levels/first.tscn", Around("tscn"));
+        Assert.Equal("res://a.tres", Around("a.tres")); // without the subresource
+        Assert.Null(Around("PackedScene"));
+        Assert.Null(Around("level ="));
+    }
+
     private const string Text = "var shape = Geometry.Scale(circle, 3);";
 
     private static readonly Location s_definition = new("file:///src/Lib/Shapes.cs", new Range(new Position(10, 18), new Position(10, 23)));

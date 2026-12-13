@@ -13,16 +13,24 @@ public static class GDScriptHostLaunch
     /// <summary>The language it serves (a <see cref="LanguageRegistry"/> id).</summary>
     public const string LanguageId = "gdscript";
 
+    /// <summary>Godot's text scenes (<c>.tscn</c>, <c>.escn</c>), whose outline the service gives.</summary>
+    public const string SceneLanguageId = "gdscene";
+
+    /// <summary>Godot's text resources, <c>project.godot</c> and <c>.import</c> files, whose outline the service gives.</summary>
+    public const string ResourceLanguageId = "gdresource";
+
     /// <summary>The file a Godot project's folder has.</summary>
     public const string ProjectFile = "project.godot";
 
     /// <summary>
-    /// The service, for <see cref="LanguageServiceRegistry"/>: <c>.gd</c> files, with <paramref name="settings"/> (its
+    /// The service, for <see cref="LanguageServiceRegistry"/>: <c>.gd</c> files (and scenes' and resources' outlines), with <paramref name="settings"/> (its
     /// <c>messagesLanguage</c>) as initialization options and settings.
     /// </summary>
     public static LanguageServiceDescriptor Descriptor(Func<System.Text.Json.JsonElement> settings, Func<ProcessLaunchInfo?>? launch = null) =>
-        new(LanguageId, "GDScript", [".gd"], null, launch ?? Resolve)
+        new(LanguageId, "GDScript", [".gd", ".tscn", ".escn", ".tres", ".godot", ".import"], null, launch ?? Resolve)
         {
+            // Scenes and resources too, for their outline and folding (never analyzed as scripts).
+            Languages = [LanguageId, SceneLanguageId, ResourceLanguageId],
             InitializationOptions = settings(),
             Settings = settings,
         };

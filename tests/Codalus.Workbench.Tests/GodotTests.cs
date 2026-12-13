@@ -1,3 +1,4 @@
+using Codalus.LanguageServices.Protocol;
 using Codalus.Platform;
 using Codalus.Projects.Protocol;
 using Codalus.Workbench.Build;
@@ -153,6 +154,50 @@ public sealed class GodotTests : IDisposable
         Assert.Equal([(uid, P("game/Hero.cs.uid"))], GodotCompanions.Renames(script, P("game/Hero.cs")));
         Write("game/Hero.cs.uid");
         Assert.Empty(GodotCompanions.Renames(script, P("game/Hero.cs"))); // never over another file's
+    }
+
+    [Fact]
+    public void A_rename_updates_the_res_paths_that_named_the_file_in_scenes_settings_and_code()
+    {
+        Write("game/project.godot", "config_version=5\n[application]\nrun/main_scene=\"res://scenes/Level.tscn\"\n");
+        Write("game/scenes/Main.tscn", "[gd_scene format=3]\n\n[ext_resource type=\"PackedScene\" path=\"res://scenes/Level.tscn\" id=\"1\"]\n[ext_resource type=\"Texture2D\" path=\"res://scenes/Level.tscn.png\" id=\"2\"]\n");
+        Write("game/Player.cs", "var level = GD.Load<PackedScene>(\"res://scenes/Level.tscn\");\nvar part = \"res://scenes/Level.tscn::Mesh_1\";\n");
+        Write("game/player.gd", "const LEVEL = preload('res://scenes/Level.tscn')\n");
+        Write("game/notes.txt", "res://scenes/Level.tscn\n");
+        var moved = Write("game/levels/First.tscn", "[gd_scene format=3]\n");
+
+        var edit = GodotPathUpdates.Find([(P("game/scenes/Level.tscn"), moved)], cancellationToken: TestContext.Current.CancellationToken);
+
+        var changed = edit.DocumentChanges.ToDictionary(c => Path.GetFileName(DocumentUris.ToPath(c.TextDocument.Uri)!), c => c.Edits);
+        Assert.Equal(["Main.tscn", "Player.cs", "player.gd", "project.godot"], changed.Keys.Order(StringComparer.Ordinal));
+        Assert.All(changed.Values.SelectMany(e => e), e => Assert.Equal("res://levels/First.tscn", e.NewText));
+        Assert.Single(changed["Main.tscn"]); // not the .png whose name starts the same
+        Assert.Equal(2, changed["Player.cs"].Length); // a subresource's path too
+        Assert.Equal(new Position(1, 12), changed["Player.cs"][1].Range.Start);
+        Assert.Equal(new Position(1, 35), changed["Player.cs"][1].Range.End);
+        Assert.Equal(new Position(0, 23), changed["player.gd"][0].Range.Start);
+    }
+
+    [Fact]
+    public void A_folder_move_updates_every_path_under_it_and_open_documents_are_read_as_edited()
+    {
+        Write("game/project.godot", "config_version=5\n");
+        var player = Write("game/Player.cs", "GD.Load(\"res://art/hero.png\"); GD.Load(\"res://artwork/x.png\");\n");
+        Write("game/sprites/hero.png");
+
+        var edit = GodotPathUpdates.Find([(P("game/art"), P("game/sprites"))],
+            path => path == player ? "\n// res://art/hero.png\n" : null, TestContext.Current.CancellationToken);
+
+        var change = Assert.Single(edit.DocumentChanges);
+        var replaced = Assert.Single(change.Edits);
+        Assert.Equal("res://sprites/", replaced.NewText);
+        Assert.Equal(new Position(1, 3), replaced.Range.Start);
+
+        // Out of the game, into another one, or a companion: nothing to offer.
+        Write("other/project.godot", "config_version=5\n");
+        Assert.Empty(GodotPathUpdates.Find([(P("game/hero.png"), Write("other/hero.png"))], cancellationToken: TestContext.Current.CancellationToken).DocumentChanges);
+        Assert.Empty(GodotPathUpdates.Find([(P("game/hero.png.import"), Write("game/sprites/hero2.png.import"))], cancellationToken: TestContext.Current.CancellationToken).DocumentChanges);
+        Assert.Empty(GodotPathUpdates.Find([(P("loose/a.png"), Write("loose/b.png"))], cancellationToken: TestContext.Current.CancellationToken).DocumentChanges);
     }
 
     [Fact]

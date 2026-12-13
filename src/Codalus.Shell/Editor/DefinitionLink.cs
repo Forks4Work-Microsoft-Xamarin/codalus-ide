@@ -172,12 +172,46 @@ internal sealed class DefinitionLink(TextEditor editor, Func<int, CancellationTo
             return null;
         }
 
+        // A word of a Godot path (res://scenes/main.tscn) is the whole path: the service links it to its file.
+        if (ResPathAround(document.GetText(line.Offset, line.Length), start - line.Offset) is { } path)
+        {
+            (start, end) = (line.Offset + path.Start, line.Offset + path.End);
+        }
+
         // On the word itself, not past the end of a shorter line (GetPosition snaps to the nearest column).
         var endX = view.GetVisualPosition(new TextViewPosition(document.GetLocation(end)), VisualYPosition.LineTop).X - view.ScrollOffset.X;
         return point.X <= endX ? (start, end) : null;
     }
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>
+    /// The <c>res://</c> path a line's column is in (to a quote, a space, a bracket, a comma or a subresource's
+    /// <c>::</c>), as offsets in the line; null when the column isn't in one.
+    /// </summary>
+    internal static (int Start, int End)? ResPathAround(string line, int column)
+    {
+        static bool Ends(char c) => c is '"' or '\'' or '(' or ')' or '[' or ']' or ',' or '=' or '<' or '>' || char.IsWhiteSpace(c);
+
+        var start = column;
+        while (start > 0 && !Ends(line[start - 1]))
+        {
+            start--;
+        }
+
+        if (!line.AsSpan(start).StartsWith("res://", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var end = column;
+        while (end < line.Length && !Ends(line[end]) && !(line[end] == ':' && end + 1 < line.Length && line[end + 1] == ':' && end > start + 5))
+        {
+            end++;
+        }
+
+        return end > start + "res://".Length ? (start, end) : null;
+    }
 
     private void ShowHand()
     {

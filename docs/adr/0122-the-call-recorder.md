@@ -40,16 +40,17 @@ M67 (Step Back and the Timeline) needs the calls a program made before a stop, w
 | Machine | Unrecorded | Calls only | With values | With values, every layout read through the runtime |
 |---|---|---|---|---|
 | Linux x64, a 4-core cloud container (the spike's) | 2.2 | 63 | 78 | 222 |
-| Linux x64, CI's `ubuntu-latest` (run 49052841124, the `debug-netcoredbg` shard) | 5.7 | 95 | 164 | 739 |
-| Linux arm64, CI's `ubuntu-24.04-arm` (run 49052841124) | 5.1 | 34 | 47 | 202 |
-| Windows x64, CI's `windows-latest` (run 49052841124, under the `others` shard's load) | 3.9 | 127 | 161 | 867 |
+| Linux x64, CI's `ubuntu-latest` | 4.0 | 69 | 83 | 300 |
+| Linux arm64, CI's `ubuntu-24.04-arm` | 5.0 | 44 | 60 | 308 |
+| Windows x64, CI's `windows-latest` | 4.9 | 94 | 155 | 902 |
+| macOS arm64, CI's `macos-latest` (3 cores) | 2.6 | 25 | 41 | 219 |
 
-The test runs inside a test shard, beside its other tests: the same run's `others` shard on Linux x64 measured ten times that (39 ns unrecorded), so these are orientation, not a budget. M67a's per-call benchmark runs alone, both builds on the same runner (`benchmarks/README.md`).
+CI's rows are from run 49062002379, the spike's last. The test runs inside a test shard, beside its other tests, and each test job runs it in two shards; the table has the quieter one. The same run's `others` shard measured 23 ns unrecorded and 481 with values on Linux x64, and 4.1 and 153 on macOS. So these numbers are orientation, not a budget. M67a's per-call benchmark runs alone, both builds on the same runner (`benchmarks/README.md`).
 
-- **The runtime's hook path is most of the cost.** Hooks with information go through the runtime's slower helper, which spills the registers and calls the hook: 34 to 127 ns a call on CI's runners with no work in the hook. The recorder's own work, with cached layouts, adds 13 to 70 ns.
-- **Reading layouts through the runtime would cost four to five times as much.** Without the cache, `GetFunctionEnter3Info` and `GetFunctionLeave3Info` add 150 to 700 ns a call.
+- **The runtime's hook path is most of the cost.** Hooks with information go through the runtime's slower helper, which spills the registers and calls the hook: 25 to 94 ns a call on CI's runners with no work in the hook. The recorder's own work, with cached layouts, adds 14 to 61 ns.
+- **Reading layouts through the runtime would cost four to five times as much.** Without the cache, `GetFunctionEnter3Info` and `GetFunctionLeave3Info` add 180 to 750 ns a call.
 - **Calls only isn't a cheaper mode.** The hooks with information need one of the three flags (`CORPROF_E_INCONSISTENT_WITH_FLAGS` otherwise), and the hooks without it must keep every register, which takes assembly per platform. `CODALUS_RECORDER_VALUES=0` keeps `_FRAME_INFO` alone, to measure the values' share.
-- **IL rewriting** would avoid the runtime's helper, which is the part left to cut. That is the route if CI's budget can't take 50 to 160 ns a call.
+- **IL rewriting** would avoid the runtime's helper, which is the part left to cut. That is the route if CI's budget can't take 40 to 155 ns a call.
 
 ## Consequences
 

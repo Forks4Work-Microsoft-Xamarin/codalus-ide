@@ -1016,7 +1016,9 @@ internal sealed class CorDebugTarget : IClrProcess
     /// stepper's state and where the stepping thread is. On Windows on Arm CI (run 49147042017) a Step Over after Set
     /// Next Statement never completed, with no stop, while three modules loaded during it (as they did in the runs that
     /// passed): the program ran to its end. Next time the log says whether the runtime still had the stepper active and
-    /// where the thread was at each stop during the step. Read while the program is stopped in the callback.
+    /// where the thread was at each stop during the step. Read while the program is stopped in the callback. "Not active"
+    /// followed by the step's completion is a step that had completed already, its StepComplete queued behind this
+    /// callback in the same stop (macOS CI, run 49171880861); "active" at the program's end is a step the runtime lost.
     /// </summary>
     private void LogDuringStep(CorDebugManagedCallbackEventArgs e)
     {

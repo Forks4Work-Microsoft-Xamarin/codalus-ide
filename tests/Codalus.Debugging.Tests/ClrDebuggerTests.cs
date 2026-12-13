@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
+using System.Text.RegularExpressions;
 using Codalus.Platform;
 
 namespace Codalus.Debugging.Tests;
@@ -275,8 +276,9 @@ public sealed class ClrDebuggerTests(DebuggeeFixture fixture) : IClassFixture<De
 
             var log = await File.ReadAllTextAsync(Assert.Single(Directory.GetFiles(logs, "clr-dap-*.log")), Ct);
             var id = thread.ToString(CultureInfo.InvariantCulture);
-            Assert.True((log.Contains($"[clr] CreateThread during step 1 (thread {id}: active, the thread ", StringComparison.Ordinal)
-                    || log.Contains($"[clr] CreateThread during step 2 (thread {id}: active, the thread ", StringComparison.Ordinal))
+            // The stepper may be active or not: a step that has completed already, its StepComplete queued behind the
+            // thread's start in the same stop, says "not active" (macOS CI, run 49171880861: step 1 over worker.Start()).
+            Assert.True(Regex.IsMatch(log, $@"\[clr\] CreateThread during step [12] \(thread {id}: (active|not active), the thread ")
                 && log.Contains($"[clr] the program ended during step 4 on thread {id}: never completed nor cancelled (", StringComparison.Ordinal),
                 "The adapter's log:\n" + log);
         }

@@ -1086,7 +1086,9 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
 
         // Just My Code: the user's code is what has symbols and isn't optimized.
         var userCode = info is { HasSymbols: true, IsOptimized: false };
-        if (userCode && debugger is CoreClr.DbgShimDebugger && !_process!.EnableEditAndContinue(module))
+        // A recorded program (M67a) has a profiler, so the runtime refuses the debugger's flags (CanSetEnCBits): its modules
+        // take edits because it was launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug, which the runtime reads at their load.
+        if (userCode && debugger is CoreClr.DbgShimDebugger && _recording is null && !_process!.EnableEditAndContinue(module))
         {
             // Loaded before an attach: edits apply only when the program runs with DOTNET_MODIFIABLE_ASSEMBLIES=debug.
             log.WriteLine($"Edit and Continue's JIT flags weren't set for {info!.AssemblyName}.");

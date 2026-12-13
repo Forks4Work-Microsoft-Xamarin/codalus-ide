@@ -82,6 +82,10 @@ internal sealed partial class NetFxDebugSession
             ["CODALUS_RECORDER_SIZE_MB"] = Math.Clamp(options.SizeMegabytes, 1, 4096).ToString(CultureInfo.InvariantCulture),
             ["CODALUS_RECORDER_STRING_CHARS"] = Math.Clamp(options.StringCharacters, 0, 1024).ToString(CultureInfo.InvariantCulture),
         };
+
+        // A program with a profiler doesn't take the debugger's Edit and Continue flags (the runtime's CanSetEnCBits), so
+        // its debug-built modules take edits (Hot Reload, Edit and Continue) by the runtime's own setting, read as they load.
+        environment.TryAdd("DOTNET_MODIFIABLE_ASSEMBLIES", "debug");
         _recording = path;
         log.WriteLine($"Recording the calls of {string.Join(", ", modules)} into {path}.");
         Note($"Recording the calls of {string.Join(", ", modules)} for Step Back (the debug.recording setting turns it off).");

@@ -227,7 +227,7 @@ AI Chat can also run a coding agent that is a program of its own (to use the age
 | Agent | What runs | Version | Sign-in | How the test checks it |
 |---|---|---|---|---|
 | Claude | `npx -y @agentclientprotocol/claude-agent-acp@0.117.1` | 0.117.1 | Claude subscription or Anthropic Console account (Claude Code's own login, in the Terminal), an API key (`ANTHROPIC_API_KEY`), or signed in already | Claude reports who is signed in |
-| Codex | `npx -y @agentclientprotocol/codex-acp@2.14.0` | 2.14.0 | ChatGPT (your browser), an API key (kept by Codex), or signed in already | the session is refused while signed out |
+| Codex | `npx -y @agentclientprotocol/codex-acp@2.14.1` | 2.14.1 | ChatGPT (your browser), an API key (kept by Codex), or signed in already | the session is refused while signed out |
 | Gemini CLI | `npx -y @google/gemini-cli@0.73.0 --acp` | 0.73.0 | Google account (your browser), a Gemini API key (`GEMINI_API_KEY`), or signed in already | the session is refused while signed out |
 | GitHub Copilot | `npx -y @github/copilot@1.0.125 --acp` | 1.0.125 | a GitHub token (`GH_TOKEN`), or signed in already | not confirmed |
 | pi | `npx -y pi-acp@0.0.36` (and pi's own CLI, 0.81 or later) | 0.0.36 | pi's setup in the Terminal, or signed in already | not confirmed |

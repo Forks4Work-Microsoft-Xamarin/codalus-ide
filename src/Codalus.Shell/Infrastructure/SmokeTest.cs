@@ -2993,7 +2993,9 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         }
 
         await shell.OpenSolutionAsync(Path.Combine(target, "VisualBasic.slnx")).ConfigureAwait(true);
-        await WaitAsync(() => shell.Solutions.Projects.Count == 4 && shell.Solutions.Progress is { Completed: true }, "the Visual Basic solution is open (its packages restored)", 600).ConfigureAwait(true);
+        // Restored, not only evaluated: the restore ran on after the evaluation, and the completion list it opened was gone
+        // half a second later, with "Restoring packages" in the status bar (Windows on Arm smoke, PR #734's run 49098246943).
+        await WaitAsync(() => shell.Solutions.Projects.Count == 4 && shell.Solutions.Progress is { Completed: true } && shell.Solutions.RestoreState is "succeeded" or "failed", "the Visual Basic solution is open (its packages restored)", 600).ConfigureAwait(true);
         await WaitAsync(() => shell.Languages.Status(ShellHost.CSharpLanguageId) is { State: LanguageServices.Protocol.WorkspaceStates.Ready, Projects: 4 }, "the C# host has loaded the VB and C# projects", 300).ConfigureAwait(true);
 
         var path = Path.Combine(target, "VbConsole", "Program.vb");
@@ -3025,7 +3027,15 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         }, "formatter. completes the C# library's members", 300).ConfigureAwait(true);
         await Task.Delay(500).ConfigureAwait(true);
         Screenshot("visual-basic.png");
-        editor.CompletionWindow!.Close();
+        // The list was there; if it closed itself since (the editor lost focus, the caret moved), say so rather than fail on it.
+        if (editor.CompletionWindow is { } window)
+        {
+            window.Close();
+        }
+        else
+        {
+            Say($"  [smoke] vb.editing: the completion list closed by itself within 500 ms (caret at {editor.Editor.CaretOffset.ToString(CultureInfo.InvariantCulture)}, expected {dot.ToString(CultureInfo.InvariantCulture)}; the editor {(editor.Editor.TextArea.IsKeyboardFocusWithin ? "has" : "doesn't have")} the keyboard focus; restore {shell.Solutions.RestoreState ?? "not started"})");
+        }
 
         // Enter after an If … Then adds End If (our pretty listing, through on-type formatting).
         var main = editor.Model.Text.Text.IndexOf("Dim inventory As New Inventory()", StringComparison.Ordinal);

@@ -710,6 +710,25 @@ internal sealed class ClrModuleInfo : IDisposable
         return new ClrMethodInfo(methodToken, Metadata.GetString(method.Name), (attributes & MethodAttributes.Static) != 0, (attributes & MethodAttributes.Virtual) != 0, parameterTypes, names, generic, returnType, (attributes & MethodAttributes.SpecialName) != 0);
     }
 
+    /// <summary>A method's IL as the module's file has it (before any edit); null for one without a body, or an edit's.</summary>
+    public byte[]? MethodIl(int methodToken)
+    {
+        if (Added(methodToken) is not null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var rva = Metadata.GetMethodDefinition(MethodHandle(methodToken)).RelativeVirtualAddress;
+            return rva == 0 ? null : _pe.GetMethodBody(rva).GetILBytes();
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     public int DeclaringType(int methodToken) =>
         Added(methodToken) is { } added ? added.TypeToken : MetadataTokens.GetToken(Metadata.GetMethodDefinition(MethodHandle(methodToken)).GetDeclaringType());
 

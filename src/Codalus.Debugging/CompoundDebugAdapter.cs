@@ -1324,6 +1324,13 @@ public sealed class CompoundDebugAdapter : IDebugAdapter
         return part.Adapter.DeleteObjectIdAsync(name, frameId is null ? null : frame, cancellationToken);
     }
 
+    /// <summary>A move in one program's recorded history: the other programs stay as they are (none runs).</summary>
+    public Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken)
+    {
+        var (part, thread) = ThreadOwner(threadId, "stepBack");
+        return part.Adapter.HistoryStepAsync(thread, move, cancellationToken);
+    }
+
     public Task FreezeThreadAsync(int threadId, bool frozen, CancellationToken cancellationToken)
     {
         var (part, thread) = ThreadOwner(threadId, "codalus/freezeThread");

@@ -486,6 +486,10 @@ internal sealed class CorDebugTarget : IClrProcess
         {
             RecordEvalCallback(e);
         }
+        else if (_stepper is not null && e is not (StepCompleteCorDebugManagedCallbackEventArgs or ExitProcessCorDebugManagedCallbackEventArgs))
+        {
+            LogDuringStep(e);
+        }
 
         switch (e)
         {
@@ -693,6 +697,13 @@ internal sealed class CorDebugTarget : IClrProcess
         }
 
         _exited = true;
+        if (_stepper is { } stepper)
+        {
+            // A step that never completed (Windows on Arm CI, run 49147042017: a Step Over after Set Next Statement, and the
+            // program ran to its end): what the stepper said last, and where its thread was last seen during it.
+            Continuing?.Invoke($"[clr] the program ended during step {_stepperNumber.ToString(CultureInfo.InvariantCulture)} on thread {_stepThread?.Id.ToString(CultureInfo.InvariantCulture) ?? "?"}: "
+                + $"never completed nor cancelled ({_stepSeen})");
+        }
 
         // Each step said in the log, with its time: on Linux arm64 CI (run 46956989021, ClrDebuggerFeatureTests'
         // frozen thread) the log ended with "ExitProcess" and the session never sent exited, though every wait here
@@ -939,6 +950,8 @@ internal sealed class CorDebugTarget : IClrProcess
 
             _stepper = stepper;
             _stepperNumber = ++_steppers;
+            _stepThread = (CorThread)thread;
+            _stepSeen = "it started " + Place(corThread);
             ReleaseHandles();
             Generation++;
             Continuing?.Invoke($"[clr] continue (step {_stepperNumber.ToString(CultureInfo.InvariantCulture)}, {step.Kind.ToString().ToLowerInvariant()}{(step.JustMyCode ? ", Just My Code" : "")}, on thread {thread.Id.ToString(CultureInfo.InvariantCulture)}){At}");
@@ -979,6 +992,7 @@ internal sealed class CorDebugTarget : IClrProcess
             }
 
             _stepper = null;
+            var active = Active(stepper);
             try
             {
                 stepper.Deactivate();
@@ -986,6 +1000,71 @@ internal sealed class CorDebugTarget : IClrProcess
             catch (COMException)
             {
             }
+
+            // What this side did to a step (Windows on Arm CI, run 49147042017: a step was lost, and the log couldn't say
+            // whether the session had cancelled it).
+            Continuing?.Invoke($"[clr] step {_stepperNumber.ToString(CultureInfo.InvariantCulture)} cancelled ({active})");
+        }
+    }
+
+    /// <summary>The thread of the step that runs (<see cref="_stepper"/>), and the stepper's state and that thread's place when last seen during it.</summary>
+    private CorThread? _stepThread;
+    private string? _stepSeen;
+
+    /// <summary>
+    /// A callback that came during a step (a module's load, a thread's start, on any thread), said in the log with the
+    /// stepper's state and where the stepping thread is. On Windows on Arm CI (run 49147042017) a Step Over after Set
+    /// Next Statement never completed, with no stop, while three modules loaded during it (as they did in the runs that
+    /// passed): the program ran to its end. Next time the log says whether the runtime still had the stepper active and
+    /// where the thread was at each stop during the step. Read while the program is stopped in the callback.
+    /// </summary>
+    private void LogDuringStep(CorDebugManagedCallbackEventArgs e)
+    {
+        if (_stepper is not { } stepper || _stepThread is not { } thread)
+        {
+            return;
+        }
+
+        _stepSeen = $"{Active(stepper)}, the thread {Place(thread.Raw)}, at {EventName(e)}";
+        Continuing?.Invoke($"[clr] {EventName(e)} during step {_stepperNumber.ToString(CultureInfo.InvariantCulture)} (thread {thread.Id.ToString(CultureInfo.InvariantCulture)}: {_stepSeen})");
+    }
+
+    private static string Active(CorDebugStepper stepper)
+    {
+        try
+        {
+            return stepper.IsActive ? "active" : "not active";
+        }
+        catch (COMException ex)
+        {
+            return "active unknown: 0x" + ex.HResult.ToString("X8", CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>A thread's innermost frame for the log: its method's token and module, its IL offset and its native one.</summary>
+    private static string Place(CorDebugThread thread)
+    {
+        try
+        {
+            var frame = thread.ActiveFrame;
+            if (frame?.Raw is not ICorDebugILFrame raw)
+            {
+                // In the runtime, a stub or native code: the innermost chain's reason and the thread's instruction pointer.
+                var chain = thread.ActiveChain;
+                var pointer = chain is null ? null : CorThread.InstructionPointer(chain);
+                return (frame is null ? "outside managed code" : "in a frame that isn't IL")
+                    + (chain is null ? string.Empty : $" ({chain.Reason}{(pointer is { } at ? ", at 0x" + at.ToString("x", CultureInfo.InvariantCulture) : string.Empty)})");
+            }
+
+            var il = new CorDebugILFrame(raw);
+            var ip = il.IP;
+            var function = il.Function;
+            var native = frame.Raw is ICorDebugNativeFrame nativeFrame ? ", native +0x" + new CorDebugNativeFrame(nativeFrame).IP.ToString("x", CultureInfo.InvariantCulture) : string.Empty;
+            return $"in 0x{function.Token.Value.ToString("X8", CultureInfo.InvariantCulture)} of {Path.GetFileName(function.Module.Name)} at IL 0x{ip.pnOffset.ToString("x", CultureInfo.InvariantCulture)} ({ip.pMappingResult}{native})";
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException)
+        {
+            return "somewhere unknown: 0x" + ex.HResult.ToString("X8", CultureInfo.InvariantCulture);
         }
     }
 
@@ -1203,6 +1282,14 @@ internal sealed class CorDebugTarget : IClrProcess
 
             return null;
         });
+
+    public ClrType? TypeOfMethodTable(ulong methodTable)
+    {
+        // COR_TYPEID's first token is the type's handle: its method table (ICorDebugProcess5, as GetTypeID makes one).
+        return methodTable != 0 && Process.TryGetTypeForTypeID(new COR_TYPEID { token1 = (long)methodTable }, out var type) == HRESULT.S_OK
+            ? CorValue.TypeOf(this, type)
+            : null;
+    }
 
     public unsafe byte[] ReadMemory(ulong address, int count)
     {
@@ -1771,7 +1858,7 @@ internal sealed class CorThread(CorDebugTarget target, CorDebugThread thread) : 
     });
 
     /// <summary>The instruction pointer of a native chain's innermost frame, or null when its registers can't be read.</summary>
-    private static ulong? InstructionPointer(CorDebugChain chain)
+    internal static ulong? InstructionPointer(CorDebugChain chain)
     {
         try
         {

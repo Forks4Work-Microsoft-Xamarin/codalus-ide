@@ -281,6 +281,8 @@ public sealed class PathMappingDebugAdapter : IDebugAdapter
 
     public Task FreezeThreadAsync(int threadId, bool frozen, CancellationToken cancellationToken) => Inner.FreezeThreadAsync(threadId, frozen, cancellationToken);
 
+    public Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken) => Inner.HistoryStepAsync(threadId, move, cancellationToken);
+
     public Task PauseAsync(int threadId, CancellationToken cancellationToken) => Inner.PauseAsync(threadId, cancellationToken);
 
     public Task<DapThread[]> ThreadsAsync(CancellationToken cancellationToken) => Inner.ThreadsAsync(cancellationToken);

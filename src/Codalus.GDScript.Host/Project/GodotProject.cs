@@ -25,7 +25,7 @@ internal sealed class GodotProject
     private readonly GDScriptCache _cache;
     private int _cacheGeneration = int.MinValue;
     private volatile FileIndex _index = FileIndex.Empty;
-    private long _scannedAt = long.MinValue;
+    private long _scannedAt = NeverScanned;
     private volatile bool _stale = true;
     private int _generation;
     private (int Generation, Dictionary<string, GlobalScriptClass> Map)? _globalClasses;
@@ -337,17 +337,27 @@ internal sealed class GodotProject
         }
     }
 
+    /// <summary>The time of a scan that hasn't happened.</summary>
+    internal const long NeverScanned = long.MinValue;
+
+    /// <summary>
+    /// Whether the index read at <paramref name="scannedAt"/> can be used at <paramref name="now"/> without a scan. Never
+    /// before the first scan has ended: it clears <c>_stale</c> as it starts, and <c>now - NeverScanned</c> overflows to a
+    /// negative number, so a request during it read the empty index (macOS CI, run 49124134337).
+    /// </summary>
+    internal static bool IsFresh(bool stale, long scannedAt, long now) =>
+        !stale && scannedAt != NeverScanned && now - scannedAt < RescanInterval.TotalMilliseconds;
+
     private void Refresh()
     {
-        var now = System.Environment.TickCount64;
-        if (!_stale && now - Interlocked.Read(ref _scannedAt) < RescanInterval.TotalMilliseconds)
+        if (IsFresh(_stale, Interlocked.Read(ref _scannedAt), System.Environment.TickCount64))
         {
             return;
         }
 
         lock (_scanGate)
         {
-            if (!_stale && System.Environment.TickCount64 - Interlocked.Read(ref _scannedAt) < RescanInterval.TotalMilliseconds)
+            if (IsFresh(_stale, Interlocked.Read(ref _scannedAt), System.Environment.TickCount64))
             {
                 return;
             }

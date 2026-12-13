@@ -236,6 +236,9 @@ public sealed partial class DebugAdapter : IDebugAdapter
 
     public DapConnection Connection => _connection;
 
+    /// <summary>The adapter's process id on this machine (its log is named after it); null for one on another machine.</summary>
+    internal int? ProcessId => _process.Id;
+
     /// <summary>The Codalus debugger (<c>codalus-debughost --clr-dap</c>, M54), which answers <c>codalus/applyChanges</c> (M55).</summary>
     public bool IsCodalus { get; private init; }
 
@@ -743,6 +746,10 @@ public sealed partial class DebugAdapter : IDebugAdapter
         {
             _initialized.TrySetResult();
         }
+        else if (e.Name == DapEvents.Capabilities)
+        {
+            MergeCapabilities(e.Body);
+        }
         else if (e.Name is DapEvents.Thread or DapEvents.Module or DapEvents.Stopped)
         {
             // netcoredbg reports threads and modules once it saw the program's runtime. One it saw late goes without
@@ -760,6 +767,26 @@ public sealed partial class DebugAdapter : IDebugAdapter
         {
             _lateProcessPosted.TrySetResult();
         }
+    }
+
+    /// <summary>
+    /// DAP's <c>capabilities</c> event: the abilities it names change, the others stay as <c>initialize</c> said
+    /// (the Codalus debugger turns Step Back on once a launch is recorded).
+    /// </summary>
+    private void MergeCapabilities(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("capabilities", out var changed) || changed.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        var merged = JsonSerializer.SerializeToNode(Capabilities, DapJsonContext.Default.Capabilities)!.AsObject();
+        foreach (var property in changed.EnumerateObject())
+        {
+            merged[property.Name] = System.Text.Json.Nodes.JsonNode.Parse(property.Value.GetRawText());
+        }
+
+        Capabilities = merged.Deserialize(DapJsonContext.Default.Capabilities) ?? Capabilities;
     }
 
     private Task RaiseAsync(DapEvent e) => EventReceived?.Invoke(e) ?? Task.CompletedTask;
@@ -955,6 +982,27 @@ public sealed partial class DebugAdapter : IDebugAdapter
         Capabilities.SupportsFreezingThreads
             ? _connection.RequestAsync(FreezeThreadCommand, new FreezeThreadArguments(threadId, frozen), Json.FreezeThreadArguments, cancellationToken)
             : throw new DapException(FreezeThreadCommand, "This debugger can't freeze threads.");
+
+    /// <summary>The Codalus debugger's <c>codalus/returnToLive</c> (M67a).</summary>
+    public const string ReturnToLiveCommand = "codalus/returnToLive";
+
+    public Task HistoryStepAsync(int threadId, HistoryStep move, CancellationToken cancellationToken)
+    {
+        if (!Capabilities.SupportsStepBack)
+        {
+            throw new DapException("stepBack", "This debugger has no recorded history.");
+        }
+
+        var command = move switch
+        {
+            HistoryStep.Back => "stepBack",
+            HistoryStep.Forward => "next",
+            HistoryStep.Out => "stepOut",
+            HistoryStep.Oldest => "reverseContinue",
+            _ => ReturnToLiveCommand,
+        };
+        return _connection.RequestAsync(command, new ThreadArguments(threadId), Json.ThreadArguments, cancellationToken);
+    }
 
     public Task SetExceptionBreakpointsAsync(string[] filters, CancellationToken cancellationToken, ExceptionFilterOptions[]? options = null) =>
         _connection.RequestAsync("setExceptionBreakpoints", new SetExceptionBreakpointsArguments(filters, options), Json.SetExceptionBreakpointsArguments, cancellationToken);

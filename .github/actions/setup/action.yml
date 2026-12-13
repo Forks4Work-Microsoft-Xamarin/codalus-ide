@@ -27,7 +27,9 @@ inputs:
   recorder:
     description: >-
       The call recorder (M67; eng/build-recorder.sh) in .work/recorder, built with the runner's Rust, for the tests that
-      run a program recorded (tests/Codalus.Debugging.Tests/RecorderTests.cs); they find it there
+      run a program recorded (tests/Codalus.Debugging.Tests/RecorderTests.cs), and for the builds that ship it next to
+      codalus-debughost (M67a: Codalus.Debugging.Host.csproj takes it from there); a runner without Rust gets rustup's
+      minimal toolchain first
     default: "false"
   devtools:
     description: macOS developer tools access, for dumps (createdump) and attaching (netcoredbg)
@@ -147,7 +149,18 @@ runs:
     - name: Call recorder (Rust, from src/Codalus.Recorder)
       if: inputs.recorder == 'true'
       shell: bash
-      run: eng/build-recorder.sh
+      run: |
+        if ! command -v cargo > /dev/null 2>&1 && [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
+          # Not every image has Rust (the partner images may not): rustup's minimal stable toolchain, for this job only.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            arch=$([[ "$RUNNER_ARCH" == ARM64 ]] && echo aarch64 || echo x86_64)
+            curl -fsSL -o "$RUNNER_TEMP/rustup-init.exe" "https://static.rust-lang.org/rustup/dist/$arch-pc-windows-msvc/rustup-init.exe"
+            "$RUNNER_TEMP/rustup-init.exe" -y --profile minimal --component clippy,rustfmt
+          else
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy,rustfmt
+          fi
+        fi
+        eng/build-recorder.sh
     - if: inputs.downloads == 'true'
       id: downloads-key
       # The pinned versions and checksums are in these two files (the key from their own hash, as netcoredbg's above).

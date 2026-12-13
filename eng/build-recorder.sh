@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the call recorder (M67, D59; src/Codalus.Recorder, Rust) for this machine into .work/recorder/release, where
-# the tests find it (tests/Codalus.Debugging.Tests/RecorderLibrary.cs). It needs cargo: the CI runners have it, and
+# the tests find it (RecorderTests.Library in tests/Codalus.Debugging.Tests). It needs cargo: the CI runners have it, and
 # locally rustup installs it (https://rustup.rs). The crate uses the standard library only, and Cargo.lock is
 # committed, so the build is --locked and fetches nothing.
 # Usage: eng/build-recorder.sh
@@ -23,6 +23,8 @@ fi
 if cargo clippy --version > /dev/null 2>&1; then
   cargo clippy --release --locked --manifest-path "$manifest" -- -D warnings
 fi
+# The recorder's own tests (the signature reader).
+cargo test --locked --manifest-path "$manifest" --quiet
 cargo build --release --locked --manifest-path "$manifest"
 case "$(uname -s)" in
   Darwin) library=libcodalus_recorder.dylib ;;

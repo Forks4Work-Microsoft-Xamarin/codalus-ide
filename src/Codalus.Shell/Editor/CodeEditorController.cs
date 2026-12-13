@@ -154,6 +154,7 @@ public sealed partial class CodeEditorController : IDisposable
         {
             RunToLine = line => services.Debugger.State == DebugState.Stopped && !_disposed ? services.RunToLineAsync(Model.Path, line) : null,
             ShowMenu = (line, anchor) => services.ShowBreakpointMenu(Model.Path, line, anchor),
+            Recorded = () => services.Debugger.InRecordedHistory,
         };
         _testMargin = new TestMargin(() => Model.Path, services.Tests, services.ShowTestMenu);
         _httpMargin = new HttpRequestMargin(() => Model.LanguageId == "http", line => services.SendHttpRequestAsync(Model.Path, Model.Text.Text, line));
@@ -169,7 +170,7 @@ public sealed partial class CodeEditorController : IDisposable
         }
 
         editor.TextArea.ContextRequested += OnContextRequested;
-        _debugLines = new DebugLineRenderer(() => Model.Path, services.Debugger.Breakpoints, () => CurrentDebugLine() ?? ThrowSiteLine());
+        _debugLines = new DebugLineRenderer(() => Model.Path, services.Debugger.Breakpoints, () => CurrentDebugLine() ?? ThrowSiteLine(), () => services.Debugger.InRecordedHistory);
         view.BackgroundRenderers.Insert(0, _debugLines);
         _perfTip = new PerfTipRenderer(CurrentDebugLine, () => services.Debugger.CurrentStop?.Elapsed, () => services.Options.PerfTips);
         view.BackgroundRenderers.Add(_perfTip);

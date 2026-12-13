@@ -30,6 +30,13 @@ internal static class DebugColors
 
     public static IBrush CurrentLine(Control control) => Find(control, "Shell.Editor.CurrentStatement") ?? s_currentLine;
 
+    /// <summary>The statement of a recorded call shown by Step Back (M67a): not where the program is.</summary>
+    public static IBrush RecordedLine(Control control) => Find(control, "Shell.Editor.RecordedStatement") ?? s_recordedLine;
+
+    public static readonly IBrush Recorded = new ImmutableSolidColorBrush(Color.FromRgb(0x9B, 0x7B, 0xE0));
+    public static readonly IPen RecordedOutline = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(0x4B, 0x2E, 0x83)), 1);
+    private static readonly IBrush s_recordedLine = new ImmutableSolidColorBrush(Color.FromArgb(0x55, 0x9B, 0x7B, 0xE0));
+
     /// <summary>The breakpoint glyph's outline, in its color.</summary>
     public static IPen Outline(Control control)
     {
@@ -76,6 +83,9 @@ public sealed class BreakpointMargin : AbstractMargin
         store.Changed += OnStoreChanged;
         store.StatesChanged += OnStoreChanged;
     }
+
+    /// <summary>Whether the current statement is a recorded call's (Step Back, M67a): its arrow is drawn in the recording's color.</summary>
+    public Func<bool>? Recorded { get; init; }
 
     /// <summary>Run to Click: runs to the line, or returns null when that isn't possible now (the program isn't paused).</summary>
     public Func<int, Task?>? RunToLine { get; init; }
@@ -270,7 +280,8 @@ public sealed class BreakpointMargin : AbstractMargin
                 var arrow = new PolylineGeometry(
                     [new Point(2, center.Y - 4), new Point(8, center.Y - 4), new Point(8, center.Y - 7), new Point(14, center.Y), new Point(8, center.Y + 7), new Point(8, center.Y + 4), new Point(2, center.Y + 4)],
                     isFilled: true);
-                context.DrawGeometry(DebugColors.Current, DebugColors.ArrowOutline, arrow);
+                var recorded = Recorded?.Invoke() == true;
+                context.DrawGeometry(recorded ? DebugColors.Recorded : DebugColors.Current, recorded ? DebugColors.RecordedOutline : DebugColors.ArrowOutline, arrow);
             }
         }
     }
@@ -311,8 +322,11 @@ public sealed class BreakpointMargin : AbstractMargin
     }
 }
 
-/// <summary>Line backgrounds: breakpoints (red) and the current statement (yellow, drawn last so it wins).</summary>
-public sealed class DebugLineRenderer(Func<string> path, BreakpointStore store, Func<int?> currentLine) : IBackgroundRenderer
+/// <summary>
+/// Line backgrounds: breakpoints (red) and the current statement (yellow, drawn last so it wins; violet for a recorded
+/// call's, M67a).
+/// </summary>
+public sealed class DebugLineRenderer(Func<string> path, BreakpointStore store, Func<int?> currentLine, Func<bool>? recorded = null) : IBackgroundRenderer
 {
     public KnownLayer Layer => KnownLayer.Background;
 
@@ -333,7 +347,7 @@ public sealed class DebugLineRenderer(Func<string> path, BreakpointStore store, 
         foreach (var line in textView.VisualLines)
         {
             var number = line.FirstDocumentLine.LineNumber;
-            var brush = number == current ? DebugColors.CurrentLine(textView) : lines.Contains(number) ? DebugColors.BreakpointLine(textView) : null;
+            var brush = number == current ? (recorded?.Invoke() == true ? DebugColors.RecordedLine(textView) : DebugColors.CurrentLine(textView)) : lines.Contains(number) ? DebugColors.BreakpointLine(textView) : null;
             if (brush is null)
             {
                 continue;

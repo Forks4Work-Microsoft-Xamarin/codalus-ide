@@ -1,5 +1,6 @@
 using Codalus.Debugging.Host.Disassembly;
 using Codalus.Debugging.Host.Mono;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -30,6 +31,12 @@ internal interface IClrDebugger
 
     /// <summary>The runtime it debugs, for messages: ".NET Framework" (the desktop CLR) or ".NET" (CoreCLR, ADR 0086).</summary>
     string Runtime => ".NET Framework";
+
+    /// <summary>
+    /// The call recorder's library, which a launched program loads when <see cref="NetFxDebugArguments.Recording"/> asks
+    /// (M67a, ADR 0122); null when this debugger can't record (the desktop CLR, a build without the recorder).
+    /// </summary>
+    string? RecorderLibrary => null;
 }
 
 /// <summary>
@@ -51,6 +58,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         _localSymbols?.Dispose();
         _http?.Dispose();
         _symbolsCancel.Dispose();
+        RemoveRecording();
     }
 
     /// <summary>Where PDBs that aren't next to their modules are looked for (M58: symbol paths and servers); null: nowhere.</summary>
@@ -248,6 +256,11 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     public async Task<JsonElement?> HandleAsync(string command, JsonElement arguments, CancellationToken cancellationToken)
     {
         var json = DapJsonContext.Default;
+        if (await HandleRecordedAsync(command, arguments).ConfigureAwait(false) is (true, var recorded))
+        {
+            return recorded;
+        }
+
         switch (command)
         {
             case "initialize":
@@ -284,6 +297,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     SupportsExceptionFilterOptions = true,
                     SupportsSetVariable = true,
                     SupportTerminateDebuggee = true,
+                    // Step Back only once a launch is recorded: the capabilities event below turns it on.
                     ExceptionBreakpointFilters =
                     [
                         new("all", "All exceptions", Description: "Breaks when an exception is thrown (in your code with Just My Code); its condition lists the exception types."),
@@ -806,6 +820,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             }
 
             log.WriteLine($"Starting {arguments.Program} ({debugger.Runtime})…");
+            arguments = PrepareRecording(arguments);
             _process = debugger.Launch(arguments, (category, text) => _ = dap.SendEventAsync(DapEvents.Output, new OutputEvent(text, category), DapJsonContext.Default.OutputEvent));
         }
 
@@ -828,6 +843,11 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         }
 
         log.WriteLine($"Debugging process {_process.Id.ToString(CultureInfo.InvariantCulture)} ({debugger.Runtime}, CLR {_process.RuntimeVersion}).");
+        if (_recording is not null)
+        {
+            _ = dap.SendEventAsync(DapEvents.Capabilities, new CapabilitiesEvent(new StepBackCapabilities(SupportsStepBack: true, SupportsRecordedHistory: true)), DapJsonContext.Default.CapabilitiesEvent);
+        }
+
         _ = dap.SendEventAsync(DapEvents.Process, new ProcessEvent(Path.GetFileName(arguments.Program ?? "process"), _process.Id, IsLocalProcess: true, StartMethod: attach ? "attach" : "launch"), DapJsonContext.Default.ProcessEvent);
         _ = Task.Factory.StartNew(EventLoopAsync, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
     }
@@ -1067,7 +1087,9 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
 
         // Just My Code: the user's code is what has symbols and isn't optimized.
         var userCode = info is { HasSymbols: true, IsOptimized: false };
-        if (userCode && debugger is CoreClr.DbgShimDebugger && !_process!.EnableEditAndContinue(module))
+        // A recorded program (M67a) has a profiler, so the runtime refuses the debugger's flags (CanSetEnCBits): its modules
+        // take edits because it was launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug, which the runtime reads at their load.
+        if (userCode && debugger is CoreClr.DbgShimDebugger && _recording is null && !_process!.EnableEditAndContinue(module))
         {
             // Loaded before an attach: edits apply only when the program runs with DOTNET_MODIFIABLE_ASSEMBLIES=debug.
             log.WriteLine($"Edit and Continue's JIT flags weren't set for {info!.AssemblyName}.");
@@ -1741,6 +1763,10 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// <summary>The user lets the program run on (continue or a step): what the last stop held is let go.</summary>
     private void RunsOn()
     {
+        _history = null;
+        _recordedValues = null;
+        _recordedFrames.Clear();
+        _recordedLocals.Clear();
         _returnValue = null;
         Process.ReleaseKept();
         foreach (var release in _stepHandles)
@@ -2395,14 +2421,16 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// (M61b), before it has the task at all: that thread is still on its way back from the method that the task is
     /// <paramref name="machine"/>'s (in its <c>MoveNext</c>, or the kickoff that started it), and the awaiting state
     /// machine is the first below that, the frames between being code that isn't the user's. Or in between: back in its
-    /// <c>MoveNext</c>, the task just returned to it (<see cref="JustReturned"/>). Its frame and its thread's frames come
-    /// with it.
+    /// <c>MoveNext</c>, the task just returned to it (<see cref="JustReturned"/>), or a few instructions on, the task
+    /// only in its frame (<see cref="HeldByItsFrame"/>). Its frame and its thread's frames come with it.
     /// </summary>
     private StackCaller? AwaiterOnAStack(IClrValue task, IClrThread except, IClrValue? machine = null)
     {
+        var stacks = new List<IReadOnlyList<IClrFrame>>();
         foreach (var thread in Process.Threads().Where(t => t.Id != except.Id))
         {
             var frames = SafeFrames(thread);
+            stacks.Add(frames);
             var top = frames.FirstOrDefault(f => f.Module is not null);
             for (var i = 0; i < frames.Count; i++)
             {
@@ -2418,8 +2446,74 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             }
         }
 
+        // Last, as none of those has it: back in the awaiting call from the method, before an awaiter of the task is stored.
+        foreach (var frames in stacks)
+        {
+            var top = frames.FirstOrDefault(f => f.Module is not null);
+            for (var i = 0; i < frames.Count; i++)
+            {
+                if (HeldByItsFrame(frames, i, ReferenceEquals(frames[i], top), task, machine) is { } holding)
+                {
+                    return new StackCaller(frames[i], holding, frames, i);
+                }
+            }
+        }
+
         return null;
     }
+
+    /// <summary>The longest frame whose own stack <see cref="HeldByItsFrame"/> reads.</summary>
+    private const int MaxFrameScan = 64 * 1024;
+
+    /// <summary>The stack pointer's number in a frame's registers: the same on every architecture (<c>CorDebugRegister</c>'s <c>REGISTER_STACK_POINTER</c>: RSP, ESP, SP).</summary>
+    private const int StackPointerRegister = 1;
+
+    /// <summary>
+    /// The state machine of a thread's frame that holds <paramref name="task"/> where only the JIT keeps it (macOS CI,
+    /// run 49124134337): the awaiting call between the call that returned the task and the awaiter's store in its
+    /// local, the task (or its awaiter, which is the task's reference alone) in a temporary of its frame or, in the
+    /// thread's top frame, in a register; <c>GetAwaiter</c> called or just returned. No local or field has it there, and
+    /// the call's return value is gone once the frame has moved past the call (<see cref="JustReturned"/>). Found by the
+    /// task's address in the frame's own stack (from its stack pointer to its caller's) and, for the top frame, its
+    /// registers. Not the state machine whose task it is (<paramref name="awaited"/>). Null otherwise.
+    /// </summary>
+    private IClrValue? HeldByItsFrame(IReadOnlyList<IClrFrame> frames, int index, bool top, IClrValue task, IClrValue? awaited)
+    {
+        var frame = frames[index];
+        if (frame.Module is not { } module || Types.Info(module)?.AsyncKind(frame.MethodToken) != ClrAsyncKind.StateMachine
+            || SafeValue(() => frame.Argument(0)) is not { Kind: ClrValueKind.Object, IsValueType: false, Address: not 0 } machine
+            || (awaited is { Address: not 0 } && machine.Address == awaited.Address)
+            || StackPointer(frame) is not { } start)
+        {
+            return null;
+        }
+
+        if (top && frame.Registers().Any(r => r.Register != StackPointerRegister && r.Value == task.Address))
+        {
+            return machine;
+        }
+
+        if (frames.Skip(index + 1).Select(StackPointer).FirstOrDefault(sp => sp > start) is not { } end || end - start > MaxFrameScan)
+        {
+            return null;
+        }
+
+        var stack = Process.ReadMemory(start, (int)(end - start));
+        for (var at = 0; at + IntPtr.Size <= stack.Length; at += IntPtr.Size)
+        {
+            var value = IntPtr.Size == 8 ? BinaryPrimitives.ReadUInt64LittleEndian(stack.AsSpan(at)) : BinaryPrimitives.ReadUInt32LittleEndian(stack.AsSpan(at));
+            if (value == task.Address)
+            {
+                return machine;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A frame's stack pointer; null for a frame without registers (one the runtime adds, or a model's).</summary>
+    private static ulong? StackPointer(IClrFrame frame) =>
+        frame.Registers().FirstOrDefault(r => r.Register == StackPointerRegister) is { Value: not 0 } sp ? sp.Value : null;
 
     /// <summary>
     /// The state machine of a thread's top frame when the call it has just returned from returned <paramref name="task"/>

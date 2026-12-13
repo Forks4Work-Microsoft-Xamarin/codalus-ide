@@ -3,16 +3,18 @@ using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using Codalus.Debugging.Recording;
 using Codalus.Platform;
 
 namespace Codalus.Debugging.Tests;
 
 /// <summary>
-/// The call recorder of M67's spike (D59; <c>src/Codalus.Recorder</c>): <c>samples/Debugging/RecorderDebuggee</c> run
-/// with the recorder as its profiler, its log read back through <c>CODALUS_RECORDER_DUMP</c>. The recorder comes from
+/// The call recorder (M67, D59; <c>src/Codalus.Recorder</c>): <c>samples/Debugging/RecorderDebuggee</c> run
+/// with the recorder as its profiler, its recording read back from the file it writes (<c>CODALUS_RECORDER_LOG</c>)
+/// with <see cref="RecordingReader"/>. The recorder comes from
 /// <c>eng/build-recorder.sh</c>: these tests skip without it locally and fail without it in CI.
 /// </summary>
-public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
+public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>, IDisposable
 {
     /// <summary>The class the runtime asks the recorder's <c>DllGetClassObject</c> for (<c>src/Codalus.Recorder/src/lib.rs</c>).</summary>
     private const string ProfilerClassId = "{C0DA1005-0067-4E0C-8D5A-5EC0DED0CA11}";
@@ -21,62 +23,137 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
 
     public RecorderTests(Fixture fixture) => _fixture = fixture;
 
-    [Fact]
-    public async Task Each_call_of_the_users_module_is_recorded_with_its_arguments_returned_value_and_exceptions()
+    public void Dispose() => _metadata?.Dispose();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Each_call_of_the_users_module_is_recorded_with_its_arguments_returned_value_and_exceptions(bool verify)
     {
         var library = Library;
         Assert.SkipWhen(library is null, SkipReason);
-        var dump = Path.Combine(_fixture.Root, "calls.txt");
 
-        // Verify reads every call's layout through the runtime as well, and notes a call whose arguments or value
-        // aren't where the first call's were: the cached layouts must hold on every platform.
-        var output = await RunAsync(library!, ["calls"], new() { ["CODALUS_RECORDER_DUMP"] = dump, ["CODALUS_RECORDER_VERIFY"] = "1" });
+        // The recorder learns where each function's values are at its first call, and reads them from there after.
+        // Verify asks the runtime as well at every call, and notes a value that isn't where it was learned to be: the
+        // learned places must hold on every platform, and give the same values as asking.
+        var (output, recording) = await RecordAsync(
+            library!,
+            ["calls"],
+            verify ? new() { ["CODALUS_RECORDER_VERIFY"] = "1" } : []);
         Assert.Contains("many again 180", output);
-        var recorded = Read(dump);
+        Assert.Empty(recording.Notes);
+        Assert.Equal(0, recording.Dropped);
+        var thread = Assert.Single(recording.Threads.Values);
+        Assert.Equal(0, thread.StartDepth);
+        var calls = Calls(recording);
 
-        Assert.Empty(recorded.Notes);
-        var thread = Assert.Single(recorded.Threads);
-        Assert.Equal(thread.Enters, thread.Leaves + thread.Unwinds);
-        Assert.Equal(0, thread.Wraps);
-
-        var add = recorded.Calls["Calls.Add"];
+        var add = calls["Calls.Add"];
         Assert.Equal((1, 1, 0), (add.Enters, add.Leaves, add.Unwinds));
-        Assert.Equal(Ints(2, 3), add.Arguments);
-        Assert.Equal(Ints(5), add.Returned);
+        Assert.Equal([Int(2), Int(3)], add.Arguments.Select(Raw));
+        Assert.Equal(Int(5), Raw(add.Returned!));
 
-        var fibonacci = recorded.Calls["Calls.Fibonacci"];
+        var fibonacci = calls["Calls.Fibonacci"];
         Assert.Equal((15, 15), (fibonacci.Enters, fibonacci.Leaves));
-        Assert.Equal(Ints(5), fibonacci.Arguments);
+        Assert.Equal(Int(5), Raw(fibonacci.Arguments[0]));
 
         // The thrower's frame is left by the exception, and the frame that catches it returns.
-        var throws = recorded.Calls["Calls.Throws"];
+        var throws = calls["Calls.Throws"];
         Assert.Equal((1, 0, 1, 1), (throws.Enters, throws.Leaves, throws.Unwinds, throws.Throws));
-        Assert.Equal(Ints(7), throws.Arguments);
-        var catches = recorded.Calls["Calls.Catches"];
-        Assert.Equal((1, 1, 0), (catches.Enters, catches.Leaves, catches.Unwinds));
+        Assert.Equal(Int(7), Raw(throws.Arguments[0]));
+        Assert.Equal(RecordedValueKind.Object, throws.Exception!.Kind);
+        var catches = calls["Calls.Catches"];
+        Assert.Equal((1, 1, 0, 1), (catches.Enters, catches.Leaves, catches.Unwinds, catches.Catches));
+        Assert.Equal("code 7", catches.Returned!.Text);
 
         // Eight integers, the last ones on the stack on every ABI, and a 32-byte struct (by reference on Windows x64,
         // on the stack elsewhere), each from two callers.
-        var many = recorded.Calls["Calls.Many"];
+        var many = calls["Calls.Many"];
         Assert.Equal(2, many.Enters);
-        Assert.Equal(Ints(1, 2, 3, 4, 5, 6, 7, 8), many.Arguments);
-        Assert.Equal(Ints(36), many.Returned);
-        var big = recorded.Calls["Calls.Big"];
+        Assert.Equal(Enumerable.Range(1, 8).Select(Int), many.Arguments.Select(Raw));
+        Assert.Equal(Int(36), Raw(many.Returned!));
+        var big = calls["Calls.Big"];
         Assert.Equal(2, big.Enters);
-        Assert.Equal(Longs(1, 2, 3, 4), big.Arguments);
-        Assert.Equal(Longs(10), big.Returned);
+        Assert.Equal(RecordedValueKind.Struct, big.Arguments[0].Kind);
+        Assert.Equal(Longs(1, 2, 3, 4), Raw(big.Arguments[0]));
+        Assert.Equal(Longs(10), Raw(big.Returned!));
 
-        // A 32-byte struct returned through the caller's buffer, from two callers: the first 16 bytes are kept.
-        var twice = recorded.Calls["Calls.Twice"];
+        // A 32-byte struct returned through the caller's buffer, from two callers.
+        var twice = calls["Calls.Twice"];
         Assert.Equal(2, twice.Enters);
-        Assert.Equal(Longs(1, 2, 3, 4), twice.Arguments);
-        Assert.Equal(Longs(2, 4), twice.Returned);
+        Assert.Equal(Longs(1, 2, 3, 4), Raw(twice.Arguments[0]));
+        Assert.Equal(Longs(2, 4, 6, 8), Raw(twice.Returned!));
 
-        Assert.Equal(Ints(3, 4), recorded.Calls["Calls.Length"].Arguments);
-        Assert.Equal(Ints(25), recorded.Calls["Calls.Length"].Returned);
+        Assert.Equal(Ints(3, 4), Raw(calls["Calls.Length"].Arguments[0]));
+        Assert.Equal(Int(25), Raw(calls["Calls.Length"].Returned!));
+
+        // Strings by their characters (cut at 256), arrays by their length, null as null, and the returned string.
+        var greet = calls["Calls.Greet"];
+        Assert.Equal(3, greet.Enters);
+        Assert.Equal("Ada", greet.Arguments[0].Text);
+        Assert.Equal("hello Ada", greet.Returned!.Text);
+        var sum = calls["Calls.Sum"];
+        Assert.Equal((RecordedValueKind.Array, 3L), (sum.Arguments[0].Kind, sum.Arguments[0].Length));
+        Assert.Equal(Int(6), Raw(sum.Returned!));
+        var greetings = Events(recording, "Calls.Greet", RecordedEventKind.Enter).Select(e => e.Values[0]).ToList();
+        Assert.Equal((300L, 256, false), (greetings[1].Length, greetings[1].Text!.Length, greetings[1].IsWhole));
+        Assert.Equal(RecordedValueKind.Null, greetings[2].Kind);
+
+        // An instance method has this first, and one object passed twice has one identity.
+        var next = Events(recording, "Counter.Next", RecordedEventKind.Enter).ToList();
+        Assert.Equal(2, next.Count);
+        Assert.Equal(RecordedValueKind.Object, next[0].Values[0].Kind);
+        Assert.Equal(Int(5), Raw(next[0].Values[1]));
+        var same = Events(recording, "Calls.Same", RecordedEventKind.Enter).Single();
+        Assert.Equal((same.Values[0].Address, same.Values[0].MethodTable), (same.Values[1].Address, same.Values[1].MethodTable));
+        Assert.Equal(next[0].Values[0].MethodTable, same.Values[0].MethodTable);
 
         // Only the user's module: nothing of the framework's.
-        Assert.All(recorded.Calls.Keys, name => Assert.DoesNotContain("System", name, StringComparison.Ordinal));
+        Assert.All(recording.Functions, f => Assert.EndsWith("RecorderDebuggee.dll", f.Module, StringComparison.Ordinal));
+        Assert.All(calls.Keys, name => Assert.DoesNotContain("System", name, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Each_thread_has_its_own_events()
+    {
+        var library = Library;
+        Assert.SkipWhen(library is null, SkipReason);
+
+        var (output, recording) = await RecordAsync(library!, ["threads"], []);
+
+        Assert.Contains("threads 2", output);
+        var workers = recording.Threads.Values.Where(t => t.Events.Any(e => Name(e.Function) == "Calls.Add")).ToList();
+        Assert.Equal(2, workers.Count);
+        Assert.Equal(
+            [Int(100), Int(200)],
+            workers.Select(t => Raw(t.Events.First(e => e.Kind == RecordedEventKind.Enter && Name(e.Function) == "Calls.Add").Values[0])).Order());
+    }
+
+    [Fact]
+    public async Task A_recording_that_wrapped_keeps_its_newest_calls()
+    {
+        var library = Library;
+        Assert.SkipWhen(library is null, SkipReason);
+
+        // 1 MB holds a few thousand calls: the oldest drop out, the newest stay, and the thread's depth says the calls
+        // it was already in.
+        var (output, recording) = await RecordAsync(library!, ["wrap", "200000"], new() { ["CODALUS_RECORDER_SIZE_MB"] = "1" });
+
+        Assert.Contains("wrap 200000", output);
+        var events = Assert.Single(recording.Threads.Values).Events;
+        Assert.InRange(events.Count(e => e.Kind == RecordedEventKind.Enter), 1_000, 199_999);
+        var last = events.Last(e => e.Kind == RecordedEventKind.Enter);
+        Assert.Equal(Int(199_999), Raw(last.Values[0]));
+    }
+
+    [Fact]
+    public async Task The_programs_children_run_unrecorded()
+    {
+        var library = Library;
+        Assert.SkipWhen(library is null, SkipReason);
+
+        var (output, _) = await RecordAsync(library!, ["child"], []);
+
+        Assert.Contains("child unprofiled", output);
     }
 
     [Fact]
@@ -84,14 +161,12 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
     {
         var library = Library;
         Assert.SkipWhen(library is null, SkipReason);
-        var dump = Path.Combine(_fixture.Root, "none.txt");
 
-        var output = await RunAsync(library!, ["calls"], new() { ["CODALUS_RECORDER_DUMP"] = dump, ["CODALUS_RECORDER_MODULES"] = "Contoso.Missing" });
+        var (output, recording) = await RecordAsync(library!, ["calls"], new() { ["CODALUS_RECORDER_MODULES"] = "Contoso.Missing" });
 
         Assert.Contains("add 5", output);
-        var recorded = Read(dump);
-        Assert.Empty(recorded.Calls);
-        Assert.All(recorded.Threads, t => Assert.Equal(0, t.Enters));
+        Assert.Empty(recording.Functions);
+        Assert.DoesNotContain(recording.Threads.Values.SelectMany(t => t.Events), e => e.Function is not null);
     }
 
     /// <summary>
@@ -117,7 +192,8 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
         {
             foreach (var (name, variables) in modes)
             {
-                var output = await RunAsync(variables is null ? null : library!, ["bench", calls.ToString(CultureInfo.InvariantCulture)], variables ?? []);
+                var log = Path.Combine(_fixture.Root, "bench.recording");
+                var output = await RunAsync(variables is null ? null : library!, ["bench", calls.ToString(CultureInfo.InvariantCulture)], variables is null ? [] : new(variables) { ["CODALUS_RECORDER_LOG"] = log });
                 var line = output.Split('\n').Single(l => l.StartsWith("ns/call ", StringComparison.Ordinal));
                 samples[name].Add(double.Parse(line.Split(' ')[1], CultureInfo.InvariantCulture));
             }
@@ -156,14 +232,14 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
     }
 
     /// <summary>The recorder for this machine, or null locally when <c>eng/build-recorder.sh</c> hasn't built it (CI fails instead).</summary>
-    private static string? Library =>
+    internal static string? Library =>
         Environment.GetEnvironmentVariable("CODALUS_RECORDER") is { Length: > 0 } path && File.Exists(path) ? path
             : Path.Combine(DebuggeeFixture.RepoRoot, ".work", "recorder", "release", LibraryName) is var built && File.Exists(built) ? built
             : Environment.GetEnvironmentVariable("CI") == "true"
                 ? throw new InvalidOperationException("The call recorder was not found: run eng/build-recorder.sh (or point CODALUS_RECORDER at it).")
                 : null;
 
-    private const string SkipReason = "The call recorder isn't built (eng/build-recorder.sh, which needs Rust).";
+    internal const string SkipReason = "The call recorder isn't built (eng/build-recorder.sh, which needs Rust).";
 
     private static string LibraryName =>
         OperatingSystem.IsWindows() ? "codalus_recorder.dll" : OperatingSystem.IsMacOS() ? "libcodalus_recorder.dylib" : "libcodalus_recorder.so";
@@ -209,53 +285,62 @@ public sealed class RecorderTests : IClassFixture<RecorderTests.Fixture>
         return (await output).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
+    /// <summary>Runs the fixture recorded into a file of its own, and reads the recording back.</summary>
+    private async Task<(string Output, RecordingSnapshot Recording)> RecordAsync(string library, string[] arguments, Dictionary<string, string> variables)
+    {
+        var log = Path.Combine(_fixture.Root, Guid.NewGuid().ToString("N") + ".recording");
+        var output = await RunAsync(library, arguments, new(variables) { ["CODALUS_RECORDER_LOG"] = log });
+        var recording = RecordingReader.Read(log);
+        Assert.True(recording is not null, "The recorder wrote no recording: it wasn't loaded, or couldn't create the file.");
+        return (output, recording!);
+    }
+
+    private static string Int(int value) => Convert.ToHexStringLower(BitConverter.GetBytes(value));
+
     private static string Ints(params int[] values) => Convert.ToHexStringLower([.. values.SelectMany(BitConverter.GetBytes)]);
 
     private static string Longs(params long[] values) => Convert.ToHexStringLower([.. values.SelectMany(BitConverter.GetBytes)]);
 
-    private sealed record ThreadCounts(long Enters, long Leaves, long Unwinds, long Throws, long Wraps);
+    private static string Raw(RecordedValue value) => Convert.ToHexStringLower(value.Bytes);
 
-    private sealed record Calls(long Enters, long Leaves, long Unwinds, long Throws, string Arguments, string Returned);
+    private sealed record CallSummary(
+        int Enters, int Leaves, int Unwinds, int Throws, int Catches,
+        IReadOnlyList<RecordedValue> Arguments, RecordedValue? Returned, RecordedValue? Exception);
 
-    private sealed record Recording(List<string> Notes, List<ThreadCounts> Threads, Dictionary<string, Calls> Calls);
-
-    /// <summary>The recorder's dump, its functions named <c>Type.Method</c> from the fixture's metadata.</summary>
-    private Recording Read(string dump)
+    /// <summary>Each recorded function's calls by <c>Type.Method</c>: their counts, the first call's arguments and the first return's value.</summary>
+    private Dictionary<string, CallSummary> Calls(RecordingSnapshot recording)
     {
-        Assert.True(File.Exists(dump), "The recorder wrote no dump: it wasn't loaded, or the runtime didn't shut down.");
-        using var pe = new PEReader(File.OpenRead(_fixture.Dll));
-        var metadata = pe.GetMetadataReader();
-        var recording = new Recording([], [], []);
-        foreach (var line in File.ReadAllLines(dump))
-        {
-            var words = line.Split(' ');
-            switch (words[0])
-            {
-                case "note":
-                    recording.Notes.Add(line[5..]);
-                    break;
-                case "thread":
-                    recording.Threads.Add(new(Number(words, "enters"), Number(words, "leaves"), Number(words, "unwinds"), Number(words, "throws"), Number(words, "wraps")));
-                    break;
-                case "function":
-                    Assert.Equal("RecorderDebuggee.dll", words[1]);
-                    var token = int.Parse(words[2].AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                    var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(token & 0xFFFFFF));
-                    var type = metadata.GetTypeDefinition(method.GetDeclaringType());
-                    var name = metadata.GetString(type.Name) + "." + metadata.GetString(method.Name);
-                    recording.Calls[name] = new(
-                        Number(words, "enters"), Number(words, "leaves"), Number(words, "unwinds"), Number(words, "throws"),
-                        Word(words, "arguments"), Word(words, "returned"));
-                    break;
-            }
-        }
-
-        return recording;
+        var events = recording.Threads.Values.SelectMany(t => t.Events).Where(e => e.Function is not null).ToList();
+        return events.GroupBy(e => Name(e.Function)).ToDictionary(g => g.Key, g => new CallSummary(
+            g.Count(e => e.Kind == RecordedEventKind.Enter),
+            g.Count(e => e.Kind == RecordedEventKind.Leave),
+            g.Count(e => e.Kind == RecordedEventKind.Unwind),
+            g.Count(e => e.Kind == RecordedEventKind.Throw),
+            g.Count(e => e.Kind == RecordedEventKind.Catch),
+            g.FirstOrDefault(e => e.Kind == RecordedEventKind.Enter)?.Values ?? [],
+            g.FirstOrDefault(e => e.Kind == RecordedEventKind.Leave)?.Values.SingleOrDefault(),
+            g.FirstOrDefault(e => e.Kind == RecordedEventKind.Throw)?.Values.SingleOrDefault()));
     }
 
-    private static string Word(string[] words, string name) => words[Array.IndexOf(words, name) + 1];
+    private IEnumerable<RecordedEvent> Events(RecordingSnapshot recording, string name, RecordedEventKind kind) =>
+        recording.Threads.Values.SelectMany(t => t.Events).Where(e => e.Kind == kind && Name(e.Function) == name);
 
-    private static long Number(string[] words, string name) => long.Parse(Word(words, name), CultureInfo.InvariantCulture);
+    /// <summary>A recorded function's <c>Type.Method</c>, from the fixture's metadata.</summary>
+    private string Name(RecordedFunction? function)
+    {
+        if (function is null)
+        {
+            return "?";
+        }
+
+        _metadata ??= new PEReader(File.OpenRead(_fixture.Dll));
+        var metadata = _metadata.GetMetadataReader();
+        var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(function.Token & 0xFFFFFF));
+        var type = metadata.GetTypeDefinition(method.GetDeclaringType());
+        return metadata.GetString(type.Name) + "." + metadata.GetString(method.Name);
+    }
+
+    private PEReader? _metadata;
 
     /// <summary><c>samples/Debugging</c>'s <c>Recorder.slnx</c>, copied to a temp folder and built once for the class.</summary>
     public sealed class Fixture : IAsyncLifetime

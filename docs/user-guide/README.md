@@ -75,6 +75,7 @@ Writing plugins is covered in [plugins.md](../plugins.md), with the [API referen
 | Debugging | `F5` | Start debugging, continue |
 | | `Shift+F5`, `Ctrl+Shift+F5` | Stop, restart |
 | | `F10`, `F11`, `Shift+F11` | Step over, into, out |
+| | `Alt+[`, `Alt+]` | Step back, step forward through the recorded calls |
 | | `F9`, `Ctrl+F9` | Toggle a breakpoint, enable or disable it |
 | | `Ctrl+Alt+P` | Attach to process |
 | | `Shift+Alt+P` | Reattach to the last process |

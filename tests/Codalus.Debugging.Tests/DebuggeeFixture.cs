@@ -176,7 +176,40 @@ internal sealed class EventLog
     /// runtime's <c>ExitProcess</c>, with no line from any thread after it, though its end's waits are bounded and a timer
     /// was due to write 10 s later: a crashed adapter and a stuck one looked the same.
     /// </summary>
-    private string AdapterState() => " The adapter: " + _adapter.Describe();
+    private string AdapterState() => " The adapter: " + _adapter.Describe() + AdapterLogTail();
+
+    /// <summary>
+    /// The last lines of the Codalus debugger's own log (<c>CODALUS_CLR_DEBUGGER_LOG</c>, which CI sets), when there is one:
+    /// what it did last, in the failure itself. On Linux CI (run 49124134337, <c>ClassConstructorEvalTests</c>) the
+    /// adapter ended by signal 11 after the program's last output, and its log, the only record of which continue or
+    /// callback came last, was only in the shard's artifact, which was gone by the time the failure was read.
+    /// </summary>
+    private string AdapterLogTail()
+    {
+        if (Environment.GetEnvironmentVariable("CODALUS_CLR_DEBUGGER_LOG") is not { Length: > 0 } folder || _adapter.ProcessId is not { } id)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            if (Directory.GetFiles(folder, $"clr-dap-*-{id.ToString(System.Globalization.CultureInfo.InvariantCulture)}.log") is not [var file])
+            {
+                return string.Empty;
+            }
+
+            // Shared for writing: the adapter may still have it open.
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var lines = reader.ReadToEnd().Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).TakeLast(30)
+                .Select(l => l.Length > 300 ? l[..300] + "…" : l);
+            return $" Its log's last lines ({Path.GetFileName(file)}):\n" + string.Join("\n", lines);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $" Its log couldn't be read: {ex.Message}";
+        }
+    }
 
     public IReadOnlyList<DapEvent> All
     {

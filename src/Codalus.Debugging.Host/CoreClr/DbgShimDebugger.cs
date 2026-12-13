@@ -32,6 +32,8 @@ internal sealed class DbgShimDebugger : IClrDebugger
     /// </summary>
     public Func<RunInTerminalRequestArguments, int?>? RunInTerminal { get; set; }
 
+    public string? RecorderLibrary => Recorder.Library;
+
     public IClrProcess Launch(NetFxDebugArguments arguments, Action<string, string> output)
     {
         if (RuntimeLocator.StartsHeld)

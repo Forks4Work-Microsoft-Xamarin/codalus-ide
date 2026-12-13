@@ -123,6 +123,10 @@ public sealed class ToolbarViewModel : ObservableObject
 
     public ICommand StepOutCommand => _command("debug.stepOut");
 
+    public ICommand StepBackCommand => _command("debug.stepBack");
+
+    public ICommand ReturnToLiveCommand => _command("debug.returnToLive");
+
     public ICommand SearchCommand => _command("workbench.action.featureSearch");
 
     public ObservableCollection<string> Configurations { get; } = [];
@@ -209,6 +213,17 @@ public sealed class ToolbarViewModel : ObservableObject
         get => _isStopped;
         private set => SetField(ref _isStopped, value);
     }
+
+    /// <summary>A recorded call is shown (Step Back, M67a): Return to Live applies.</summary>
+    public bool IsInRecordedHistory
+    {
+        get => _isInRecordedHistory;
+        private set => SetField(ref _isInRecordedHistory, value);
+    }
+
+    private bool _isInRecordedHistory;
+
+    public void SetRecordedHistory(bool shown) => IsInRecordedHistory = shown;
 
     /// <summary>Running under the debugger: Break All applies.</summary>
     public bool CanBreak => _isDebugging && !_isStopped;

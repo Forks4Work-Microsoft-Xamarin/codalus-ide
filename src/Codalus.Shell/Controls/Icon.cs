@@ -308,6 +308,8 @@ public static class IconSet
         ["step-over"] = "arrow_step_over_16_regular",
         ["step-into"] = "arrow_step_in_16_regular",
         ["step-out"] = "arrow_step_out_16_regular",
+        ["step-back"] = "arrow_step_back_16_regular",
+        ["live"] = "live_16_regular",
         ["cloud"] = "cloud_16_regular",
         ["pull-request"] = "branch_request_16_regular",
         ["comment"] = "comment_16_regular",
@@ -756,6 +758,8 @@ public static class IconSet
         ["step-over"] = "M2.5,9 C2.5,5 5,3 8,3 C11,3 13.5,5 13.5,8.5 M11,6.5 L13.5,8.75 L15.5,6.25 M8,12.5 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0",
         ["step-into"] = "M8,1.5 V9 M5,6 L8,9 L11,6 M8,13 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0",
         ["step-out"] = "M8,9.5 V2 M5,5 L8,2 L11,5 M8,13 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0",
+        ["step-back"] = "M13.5,9 C13.5,5 11,3 8,3 C5,3 2.5,5 2.5,8.5 M5,6.5 L2.5,8.75 L0.5,6.25 M8,12.5 m-1.5,0 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0",
+        ["live"] = Circle(8, 8, 1.5) + "M5,5 A4.25,4.25 0 0 0 5,11 M11,5 A4.25,4.25 0 0 1 11,11 M3,3 A7,7 0 0 0 3,13 M13,3 A7,7 0 0 1 13,13",
 
         // Git hosting and repositories (M13b).
         ["cloud"] = "M4.5,12.5 C2.8,12.5 1.5,11.2 1.5,9.6 C1.5,8.1 2.6,6.9 4.1,6.75 C4.6,4.6 6.2,3.25 8.25,3.25 C10.4,3.25 12.1,4.9 12.35,7 C13.6,7.25 14.5,8.3 14.5,9.65 C14.5,11.2 13.25,12.5 11.6,12.5 Z",

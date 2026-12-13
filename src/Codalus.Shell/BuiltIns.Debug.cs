@@ -19,6 +19,8 @@ internal static partial class BuiltIns
           { "key": "f10", "command": "debug.stepOver", "when": "debugStopped" },
           { "key": "f11", "command": "debug.stepInto", "when": "debugStopped" },
           { "key": "shift+f11", "command": "debug.stepOut", "when": "debugStopped" },
+          { "key": "alt+[", "command": "debug.stepBack", "when": "debugCanStepBack" },
+          { "key": "alt+]", "command": "debug.stepForward", "when": "debugInRecordedHistory" },
           { "key": "ctrl+alt+pause", "mac": "cmd+alt+p", "command": "debug.pause", "when": "debugRunning" },
           { "key": "f9", "command": "debug.toggleBreakpoint", "when": "editorTextFocus" },
           { "key": "ctrl+f9", "command": "debug.toggleBreakpointEnabled", "when": "editorTextFocus" },
@@ -97,6 +99,31 @@ internal static partial class BuiltIns
             Category = "Debugging",
             Description = "Step Into steps over property getters and setters and operators (applies from the next session).",
             Order = 1,
+        },
+        SettingDescriptor.Create(ShellHost.RecordingSetting, "true", SettingType.Boolean, ContributionSource.Shell) with
+        {
+            Title = "Record calls for Step Back",
+            Category = "Debugging",
+            Description = "The Codalus debugger records each call of your code in the .NET programs it starts (its arguments, this, and the value it returned or the exception it threw), so that Step Back (Alt+[) shows the calls before a stop. Only your own code's debug builds are recorded; the newest calls that fit in the recording are kept (applies from the next session).",
+            Order = 2,
+        },
+        SettingDescriptor.Create(ShellHost.RecordingSizeSetting, "64", SettingType.Integer, ContributionSource.Shell) with
+        {
+            Title = "Recording size (MB)",
+            Category = "Debugging",
+            Description = "The memory each program's recording takes: the newest calls that fit are kept. A bigger recording reaches further back, and each call costs a little more.",
+            Minimum = 1,
+            Maximum = 1024,
+            Order = 2,
+        },
+        SettingDescriptor.Create(ShellHost.RecordingStringsSetting, "256", SettingType.Integer, ContributionSource.Shell) with
+        {
+            Title = "Recorded string length",
+            Category = "Debugging",
+            Description = "How many characters of each string argument and return value the recording keeps (0: none).",
+            Minimum = 0,
+            Maximum = 1024,
+            Order = 2,
         },
         SettingDescriptor.Create(ShellHost.BreakAllProcessesSetting, "true", SettingType.Boolean, ContributionSource.Shell) with
         {
@@ -271,6 +298,9 @@ internal static partial class BuiltIns
         Add("debug.stepOver", "Step Over", _ => shell.Debugger.StepOverAsync(), "debugStopped");
         Add("debug.stepInto", "Step Into", _ => shell.Debugger.StepIntoAsync(), "debugStopped");
         Add("debug.stepOut", "Step Out", _ => shell.Debugger.StepOutAsync(), "debugStopped");
+        Add("debug.stepBack", "Step Back", _ => shell.StepBackAsync(), "debugCanStepBack");
+        Add("debug.stepForward", "Step Forward", _ => shell.StepForwardAsync(), "debugInRecordedHistory");
+        Add("debug.returnToLive", "Return to Live", _ => shell.ReturnToLiveAsync(), "debugInRecordedHistory");
         Add("debug.pause", "Break All", _ => shell.Debugger.PauseAsync(), "debugRunning");
         Add("debug.attach", "Attach to Process…", shell.AttachToProcessAsync, "!debugActive || debugCanAddProgram");
         Add("debug.webPage", "Debug a Web Page…", shell.DebugWebPageAsync, "!debugActive || debugCanAddProgram");

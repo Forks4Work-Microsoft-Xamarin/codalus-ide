@@ -320,9 +320,12 @@ public sealed class DebugService : IAsyncDisposable
     /// </summary>
     public Func<CompileExpressionArguments, CancellationToken, Task<CompileExpressionResponse>>? ExpressionCompiler { get; set; }
 
-    /// <summary>Codalus IDE's CoreCLR adapter's launch arguments for a plan (M54): the desktop-CLR adapter's, as a launch of .NET.</summary>
+    /// <summary>
+    /// Codalus IDE's CoreCLR adapter's launch arguments for a plan (M54): the desktop-CLR adapter's, as a launch of .NET,
+    /// with the call recorder when it's on (M67a).
+    /// </summary>
     public NetFxDebugArguments CoreClrArguments(LaunchPlan plan) =>
-        DesktopClrArguments(plan with { Environment = WithHotReloadAgent(plan.Environment) }, newConsole: false) with { Name = ".NET", Type = "coreclr" };
+        DesktopClrArguments(plan with { Environment = WithHotReloadAgent(plan.Environment) }, newConsole: false) with { Name = ".NET", Type = "coreclr", Recording = Recording?.Invoke() };
 
     /// <summary>
     /// The pipe the programs this debugger launches report to for Hot Reload (ADR 0090): through the startup hook, they
@@ -2077,6 +2080,7 @@ public sealed class DebugService : IAsyncDisposable
         SelectedThreadId = null;
         _runTo = null;
         _process.TrySetCanceled();
+        SetRecordedPosition(null);
         Breakpoints.ClearStates();
         SetState(DebugState.Idle);
         Ended?.Invoke(this, _exitCode);
@@ -2096,11 +2100,14 @@ public sealed class DebugService : IAsyncDisposable
 
     public Task ContinueAsync() => ResumeAsync(a => a.ContinueAsync(CurrentThread, _session.Token));
 
-    public Task StepOverAsync() => ResumeAsync(a => a.NextAsync(CurrentThread, _session.Token));
+    /// <summary>Step Over, or a step forward in the recorded history while one of its calls is shown (M67a).</summary>
+    public Task StepOverAsync() => InRecordedHistory ? MoveInHistoryAsync(HistoryStep.Forward) : ResumeAsync(a => a.NextAsync(CurrentThread, _session.Token));
 
-    public Task StepIntoAsync() => ResumeAsync(a => a.StepInAsync(CurrentThread, _session.Token));
+    /// <summary>Step Into, or a step forward in the recorded history while one of its calls is shown (M67a).</summary>
+    public Task StepIntoAsync() => InRecordedHistory ? MoveInHistoryAsync(HistoryStep.Forward) : ResumeAsync(a => a.StepInAsync(CurrentThread, _session.Token));
 
-    public Task StepOutAsync() => ResumeAsync(a => a.StepOutAsync(CurrentThread, _session.Token));
+    /// <summary>Step Out, or in the recorded history to where the shown call returns (M67a).</summary>
+    public Task StepOutAsync() => InRecordedHistory ? MoveInHistoryAsync(HistoryStep.Out) : ResumeAsync(a => a.StepOutAsync(CurrentThread, _session.Token));
 
     public async Task PauseAsync()
     {
@@ -2123,6 +2130,80 @@ public sealed class DebugService : IAsyncDisposable
 
     /// <summary>Whether the session's debugger freezes threads (the Codalus debugger).</summary>
     public bool CanFreezeThreads => _adapter is { } adapter && State != DebugState.Idle && adapter.CapabilitiesOf(CurrentThread).SupportsFreezingThreads;
+
+    // ------------------------------------------------------------------ recorded history: Step Back (M67a, ADR 0122)
+
+    /// <summary>
+    /// The recorder's options for the programs the Codalus debugger launches, read at each launch: their calls into your
+    /// code are recorded, for Step Back. Null: nothing is recorded (<c>debug.recording</c> off).
+    /// </summary>
+    public Func<RecordingOptions?>? Recording { get; set; }
+
+    /// <summary>Where in the recorded history the stopped thread is shown; null while the live program is.</summary>
+    public RecordedPositionEvent? RecordedPosition { get; private set; }
+
+    /// <summary>Whether a recorded call is shown, not the live program: steps move in the history, and nothing can be changed.</summary>
+    public bool InRecordedHistory => RecordedPosition is not null;
+
+    /// <summary>Raised when the shown position moves into, within or out of the recorded history (on any thread).</summary>
+    public event EventHandler? RecordedPositionChanged;
+
+    /// <summary>Whether the stopped thread's debugger recorded the program's calls (the Codalus debugger with <c>debug.recording</c>).</summary>
+    public bool CanStepBack => StoppedCapabilities?.SupportsStepBack == true;
+
+    /// <summary>The next stop is a move in the recorded history (or back to the live program): no time elapsed in the program.</summary>
+    private int _historyStop;
+
+    /// <summary>Step Back: shows the recorded call before the one shown, or the newest one. Returns why it couldn't, or null.</summary>
+    public Task<string?> StepBackAsync() => MoveInHistoryAsync(HistoryStep.Back);
+
+    /// <summary>Step Forward: the recorded call after the one shown; past the newest, the live program again.</summary>
+    public Task<string?> StepForwardAsync() => MoveInHistoryAsync(HistoryStep.Forward);
+
+    /// <summary>Return to Live: shows the live program again, stopped where it was.</summary>
+    public Task<string?> ReturnToLiveAsync() => MoveInHistoryAsync(HistoryStep.Live);
+
+    /// <summary>
+    /// A move in the recorded history. The program doesn't run, so nothing is applied before it (Hot Reload) and the
+    /// session stays stopped: the adapter's position and stop events show where it moved.
+    /// </summary>
+    private async Task<string?> MoveInHistoryAsync(HistoryStep move)
+    {
+        if (_adapter is not { } adapter || State != DebugState.Stopped)
+        {
+            return Localizer.Get("msg.debugService.programIsntStopped", "The program isn't stopped.");
+        }
+
+        if (move != HistoryStep.Live && !CanStepBack)
+        {
+            return Localizer.Get("msg.debugService.notRecorded", "The program's calls aren't recorded: Step Back needs the Codalus debugger with recording on (debug.recording).");
+        }
+
+        try
+        {
+            await adapter.HistoryStepAsync(CurrentThread, move, _session.Token).ConfigureAwait(false);
+            return null;
+        }
+        catch (DapException ex)
+        {
+            return ex.Message;
+        }
+        catch (Exception ex) when (ex is DapConnectionLostException or OperationCanceledException or NotSupportedException)
+        {
+            return ex.Message;
+        }
+    }
+
+    private void SetRecordedPosition(RecordedPositionEvent? position)
+    {
+        if (RecordedPosition == position)
+        {
+            return;
+        }
+
+        RecordedPosition = position;
+        RecordedPositionChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     /// <summary>
     /// Set Next Statement: moves the current thread's next statement to <paramref name="line"/> of <paramref name="path"/>
@@ -2326,6 +2407,7 @@ public sealed class DebugService : IAsyncDisposable
 
     private void MarkRunning()
     {
+        SetRecordedPosition(null);
         Interlocked.Increment(ref _stops);
         _resumedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         CurrentStop = null;
@@ -2955,6 +3037,10 @@ public sealed class DebugService : IAsyncDisposable
             case DapEvents.Stopped when DebugAdapter.Read(e.Body, DapJsonContext.Default.StoppedEvent) is { } stopped:
                 await OnStoppedAsync(stopped).ConfigureAwait(false);
                 break;
+            case DapEvents.RecordedPosition when DebugAdapter.Read(e.Body, DapJsonContext.Default.RecordedPositionEvent) is { } position:
+                Volatile.Write(ref _historyStop, 1);
+                SetRecordedPosition(position.Recorded ? position : null);
+                break;
             case DapEvents.Continued:
                 if (State == DebugState.Stopped)
                 {
@@ -3032,7 +3118,7 @@ public sealed class DebugService : IAsyncDisposable
             return;
         }
 
-        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_resumedAt);
+        TimeSpan? elapsed = Interlocked.Exchange(ref _historyStop, 0) == 1 ? null : System.Diagnostics.Stopwatch.GetElapsedTime(_resumedAt);
         Interlocked.Increment(ref _stops);
         try
         {

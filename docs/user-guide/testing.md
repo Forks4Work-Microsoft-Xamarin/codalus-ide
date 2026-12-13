@@ -169,4 +169,5 @@ DiffTools.AddTool(
 
 - .NET Framework test projects run and debug on Windows only ([.NET Framework](net-framework.md#tests)), without code coverage.
 - Tests that run in child processes they start themselves can't be debugged.
+- Debugging a test has no [Step Back](debugging.md#step-back): the debugger attaches to the test host, and only programs it starts are recorded.
 - Tests in other environments run but can't be debugged or covered there yet. There's no Live Unit Testing yet: rerunning the tests an edit reaches when you save is planned ([roadmap](../roadmap.md#m74--continuous-testing-and-failed-test-pictures)).

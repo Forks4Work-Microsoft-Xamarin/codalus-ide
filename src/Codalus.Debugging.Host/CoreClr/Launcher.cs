@@ -54,6 +54,9 @@ internal static class Launcher
         var reader = new StreamReader(pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
 
+        // The call recorder, when the adapter asked for it (M67a): for the program, not this process.
+        var environment = Recorder.LoadIntoChild() && !OperatingSystem.IsWindows() ? Recorder.EnvironmentBlock() : IntPtr.Zero;
+
         // A Windows GUI program gets this process's standard handles only when they're passed to it (GuiProgram).
         var gui = OperatingSystem.IsWindows() && GuiProgram.IsWindowsGui(args[1]);
         int processId;
@@ -66,7 +69,7 @@ internal static class Launcher
             }
             else
             {
-                var launch = DbgShimLibrary.Shim.CreateProcessForLaunch(DesktopClr.CommandLine(args[1], args[2..]), bSuspendProcess: true, lpEnvironment: IntPtr.Zero, lpCurrentDirectory: null);
+                var launch = DbgShimLibrary.Shim.CreateProcessForLaunch(DesktopClr.CommandLine(args[1], args[2..]), bSuspendProcess: true, lpEnvironment: environment, lpCurrentDirectory: null);
                 (processId, resumeHandle) = (launch.ProcessId, launch.ResumeHandle);
             }
         }
@@ -74,6 +77,13 @@ internal static class Launcher
         {
             Send(writer, $"error {args[1]} couldn't be started: {ex.Message}");
             return 127;
+        }
+        finally
+        {
+            if (environment != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(environment);
+            }
         }
 
         var exit = new ChildExit(processId);

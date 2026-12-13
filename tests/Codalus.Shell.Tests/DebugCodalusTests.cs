@@ -145,6 +145,56 @@ public sealed class DebugCodalusTests
         Assert.Contains("exited with code 3", f.Shell.DebugLog.GetText(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Step Back (M67a, ADR 0122) from its commands: the recorder next to the debugger records the program's calls, so
+    /// at a stop the calls that already returned are shown with their values, the step commands move in the recording,
+    /// Return to Live shows the stop again, and <c>debug.recording</c> off leaves the next session unrecorded.
+    /// </summary>
+    [AvaloniaFact]
+    public async Task Step_back_shows_the_calls_before_a_stop_and_return_to_live_shows_the_stop_again()
+    {
+        await using var f = ShellFixture.Create();
+        var features = await OpenAsync(f);
+        f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));
+        await f.RunAsync("debug.start");
+        await StoppedAtAsync(f, features, "features-measure", seconds: 180);
+        await ShellFixture.PumpUntil(() => Equals(f.Shell.Workbench.Context.GetValue("debugCanStepBack"), true));
+        Assert.Equal(false, f.Shell.Workbench.Context.GetValue("debugInRecordedHistory"));
+        Assert.Contains("Recording the calls of Debuggee for Step Back", f.Shell.DebugLog.GetText(), StringComparison.Ordinal);
+
+        // The newest recorded call: Shout's return, with its value, marked as recorded, where nothing can be changed.
+        await f.RunAsync("debug.stepBack");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.InRecordedHistory && f.Shell.Locals.Roots.Any(r => r is { Name: "Shout returned", Value: "\"A-BB!\"" }));
+        await StoppedAtAsync(f, features, "features-shout");
+        Assert.Equal(true, f.Shell.Workbench.Context.GetValue("debugInRecordedHistory"));
+        Assert.True(f.Shell.Toolbar.IsInRecordedHistory);
+        Assert.Null(f.Shell.Debugger.CurrentStop?.Elapsed); // no PerfTip: the program didn't run
+        Assert.NotNull(await f.Shell.Debugger.SetNextStatementAsync(features, Line(features, "features-shout")));
+
+        // Back once more: Shout's call, with its argument; Step Out goes to where it returned.
+        await f.RunAsync("debug.stepBack");
+        await ShellFixture.PumpUntil(() => f.Shell.Locals.Roots.Any(r => r is { Name: "value", Value: "\"a-bb\"" }) && !f.Shell.Locals.Roots.Any(r => r.Name == "Shout returned"));
+        await f.RunAsync("debug.stepOut");
+        await ShellFixture.PumpUntil(() => f.Shell.Locals.Roots.Any(r => r.Name == "Shout returned"));
+
+        // Return to Live: the stop as it was, and the step commands step the program again.
+        await f.RunAsync("debug.returnToLive");
+        await ShellFixture.PumpUntil(() => !f.Shell.Debugger.InRecordedHistory);
+        await StoppedAtAsync(f, features, "features-measure");
+        Assert.Equal(false, f.Shell.Workbench.Context.GetValue("debugInRecordedHistory"));
+        Assert.False(f.Shell.Toolbar.IsInRecordedHistory);
+        await f.RunAsync("debug.stop");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle, seconds: 60);
+
+        // Recording off: the next session's program isn't recorded, and Step Back isn't offered.
+        await f.Shell.Workbench.Settings.SetAsync(ShellHost.RecordingSetting, false, SettingScope.User, CancellationToken.None);
+        await f.RunAsync("debug.start");
+        await StoppedAtAsync(f, features, "features-measure", seconds: 180);
+        Assert.Equal(false, f.Shell.Workbench.Context.GetValue("debugCanStepBack"));
+        await f.RunAsync("debug.stop");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle, seconds: 60);
+    }
+
     private static async Task<IReadOnlyList<VariableNode>> ExpandAsync(VariableNode node)
     {
         node.IsExpanded = true;

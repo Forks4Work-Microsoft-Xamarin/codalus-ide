@@ -19,7 +19,7 @@
 <img src="website/wwwroot/assets/screenshots/debugging.png" alt="Codalus IDE stopped at a breakpoint in a C# program: the current line highlighted, Hot Reload ready in the status bar, the Solution Explorer on the right and the debugger's toolbar with Continue, Stop and Restart">
 
 - **Work anywhere: remote development built in.** Open a folder over SSH, in WSL or in a Dev Container, and the build, C# language service, terminals, tests and debugger run on the far side, with ports forwarded and reconnecting after a drop ([remote](docs/user-guide/remote.md)).
-- **Debug and fix without restarting.** Codalus IDE's own debugger: conditional and dependent breakpoints, logpoints, Hot Reload while paused or running, Set Next Statement, Step Into Specific, return values, data tips, visualizers, and every service of a compose file or an Aspire app debugged at once ([debugging](docs/user-guide/debugging.md)).
+- **Debug and fix without restarting.** Codalus IDE's own debugger: conditional and dependent breakpoints, logpoints, Hot Reload while paused or running, Step Back through the calls before a stop, Set Next Statement, Step Into Specific, return values, data tips, visualizers, and every service of a compose file or an Aspire app debugged at once ([debugging](docs/user-guide/debugging.md)).
 - **See where time and memory go.** CPU call trees and flame graphs, allocations, memory snapshots and their growth, async, threads and counters, from your first run ([profiling](docs/user-guide/profiling.md)).
 - **Your coding agent uses the IDE too.** `codalus mcp` gives Claude Code, Codex, Copilot or any MCP agent the compiler, tests, debugger, profiler and Git: it builds, steps through code, reads variables, and clicks through the app it builds ([AI](docs/user-guide/ai.md#codalus-as-an-mcp-server)).
 - **Feels like home.** The classic IDE's layout, themes and keyboard scheme on every system, or VS Code's, ReSharper's and Emacs's keys; your settings imported in the first-run setup ([getting started](docs/user-guide/getting-started.md#the-first-run-setup)).
@@ -48,7 +48,7 @@
 - **Debugging** with the Codalus debugger, Codalus IDE's own (netcoredbg as a fallback):
   - launch (F5) and attach
   - breakpoints with conditions, hit counts and logpoints
-  - stepping and threads
+  - stepping and threads, and Step Back through the calls your code made before a stop, with their arguments and returned values
   - Call Stack, Locals, Autos, Watch, data tips, a Debug Console, and exception settings
   - Run to Cursor and Run to Click; function, temporary and dependent breakpoints with labels, import and export; QuickWatch and editing values; Text, JSON, XML and HTML visualizers; PerfTips; the Threads and Modules windows
 - **Git** through the git CLI:

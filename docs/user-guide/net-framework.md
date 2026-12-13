@@ -87,7 +87,7 @@ File → New Project lists **.NET Framework Console App** and **.NET Framework C
 
 ## Not supported
 
-- Running and debugging on Mono; mixed-mode (native) debugging and Edit and Continue for .NET Framework apps; code coverage of .NET Framework tests.
+- Running and debugging on Mono; mixed-mode (native) debugging, Edit and Continue and [Step Back](debugging.md#step-back) for .NET Framework apps; code coverage of .NET Framework tests.
 - Building with the classic IDE's MSBuild or Build Tools; COM references (`ResolveComReference`), ClickOnce publishing, the Entity Framework 6 designer, Web Forms, C++/CLI and VSTO.
 
 - The Windows Forms designer and WPF's previewer with .NET Framework apps haven't been validated yet: their forms and XAML edit as code.

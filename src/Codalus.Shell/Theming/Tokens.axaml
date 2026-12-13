@@ -147,6 +147,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#E51400" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#F9C4BF" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#FFEEAA" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#E6DAF7" />
       <!-- Shapes (M45; rounded corners since 0.6, D46): 4 px cards and tabs on 6 px of window, the selected tab outlined, captions without a dot. -->
       <x:Double x:Key="Shell.Gutter">6</x:Double>
       <SolidColorBrush x:Key="Shell.Gutter.Background" Color="#EEEEF2" />
@@ -396,6 +397,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#E51400" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#501C16" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#695814" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <!-- Shapes (M45; rounded corners since 0.6, D46): 4 px cards and tabs on 6 px of window, the selected tab outlined, captions without a dot. -->
       <x:Double x:Key="Shell.Gutter">6</x:Double>
       <SolidColorBrush x:Key="Shell.Gutter.Background" Color="#1F1F1F" />
@@ -591,6 +593,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#E51400" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#F9C4BF" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#FFEEAA" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#E6DAF7" />
       <!-- Shapes (M45; rounded corners since 0.6, D46): 4 px cards and tabs on 6 px of window, the selected tab outlined, captions without a dot. -->
       <x:Double x:Key="Shell.Gutter">6</x:Double>
       <SolidColorBrush x:Key="Shell.Gutter.Background" Color="#CCD5F0" />
@@ -886,6 +889,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#E51400" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#3A0500" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#554400" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <!-- Shapes (M45; rounded corners since 0.6, D46): 4 px cards and tabs on 6 px of window, the selected tab outlined, captions without a dot. -->
       <x:Double x:Key="Shell.Gutter">6</x:Double>
       <SolidColorBrush x:Key="Shell.Gutter.Background" Color="#000000" />
@@ -1049,6 +1053,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#C4314B" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#FCE9EC" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#FFF1B8" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#E6DAF7" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#1E7F34" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#C62828" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -1322,6 +1327,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#F05A6E" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#3A1E2A" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#3D3514" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#73C991" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#F14C4C" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -1595,6 +1601,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#FF5C5C" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#4A0010" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#2E2600" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#00FF00" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#FF6B6B" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved (High contrast: the outline only), a solid outline once resolved. -->
@@ -1888,6 +1895,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#C4314B" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#FCE9EA" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#FFF1B8" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#E6DAF7" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#1E7F34" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#C62828" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -2166,6 +2174,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#F05A6E" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#3A1E22" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#3D3514" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#73C991" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#F14C4C" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -2444,6 +2453,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#FF5C5C" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#4A0010" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#2E2600" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#00FF00" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#FF6B6B" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved (High contrast: the outline only), a solid outline once resolved. -->
@@ -2742,6 +2752,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#C4314B" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#FCEDEC" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#FFF3BF" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#E6DAF7" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#1E7F34" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#C62828" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -3015,6 +3026,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#F05A6E" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#3A1E26" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#3D3514" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#73C991" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#F14C4C" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -3288,6 +3300,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#FF5C5C" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#4A0010" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#2E2600" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#00FF00" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#FF6B6B" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved (High contrast: the outline only), a solid outline once resolved. -->
@@ -3581,6 +3594,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#C4314B" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#FCE9E7" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#FFF0BF" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#E6DAF7" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#1E7F34" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#C62828" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -3854,6 +3868,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#F05A5A" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#3A1C1C" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#3B3112" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#73C991" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#F14C4C" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved, a solid outline once resolved. -->
@@ -4127,6 +4142,7 @@
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint" Color="#FF5C5C" />
       <SolidColorBrush x:Key="Shell.Editor.Breakpoint.Line" Color="#4A0010" />
       <SolidColorBrush x:Key="Shell.Editor.CurrentStatement" Color="#3D3300" />
+      <SolidColorBrush x:Key="Shell.Editor.RecordedStatement" Color="#3B2B5C" />
       <SolidColorBrush x:Key="Shell.Diff.Added" Color="#00FF00" />
       <SolidColorBrush x:Key="Shell.Diff.Removed" Color="#FF6B6B" />
       <!-- The merge editor's conflict blocks (2026-10-19): a muted red fill with a dashed outline while unresolved (High contrast: the outline only), a solid outline once resolved. -->

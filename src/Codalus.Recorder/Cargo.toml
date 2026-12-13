@@ -1,0 +1,23 @@
+# The call recorder (M67, D59): a library CoreCLR loads into a program the Codalus debugger launches, as its profiler.
+# Built by eng/build-recorder.sh; the standard library only, so nothing else is recorded in THIRD-PARTY-NOTICES.md.
+[package]
+name = "codalus_recorder"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+# A panic inside the user's program must never unwind into the runtime's frames.
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = 3
+debug = false
+strip = true

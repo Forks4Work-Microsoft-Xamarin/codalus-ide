@@ -96,6 +96,7 @@ Each host variable takes the path of the host's apphost or its `.dll` (run with 
 
 | Variable | What it does |
 |---|---|
+| `CODALUS_RECORDER` | The call recorder's library for the tests that run a program recorded (M67), instead of the one `eng/build-recorder.sh` builds in `.work/recorder/release`. Without either the tests skip locally and fail in CI; the pipeline's setup builds it (`recorder: true`). `tests/Codalus.Debugging.Tests/RecorderTests.cs` |
 | `CODALUS_UPDATE_PUBLIC_API` | `1`: `PublicApiTests` rewrites `src/Codalus.Plugins.Abstractions/PublicAPI.txt` from the plugin API instead of failing on additions. `tests/Codalus.Plugins.Tests/PublicApiTests.cs` |
 | `CODALUS_UPDATE_API_REFERENCE` | `1`: `ApiReferenceTests` regenerates `docs/user-guide/plugin-api.md` from the plugin API's XML docs. `tests/Codalus.Plugins.Tests/ApiReferenceTests.cs` |
 | `CODALUS_UPDATE_LOCALIZATION` | `1`: the shell tests rewrite `src/Codalus.Shell/Localization/en.json` and `tests/Codalus.Shell.Tests/localization-literals.txt` after UI text changed, and remove the keys the English no longer has from every translation (`docs/translating.md`). `tests/Codalus.Shell.Tests/LocalizationCatalogTests.cs`, `TranslationCatalogTests.cs` |
@@ -147,6 +148,11 @@ These are set by the IDE for its own child processes. Don't set them yourself.
 |---|---|
 | `CODALUS_ASKPASS_PIPE` | The pipe of the running IDE's askpass server, set for git and ssh with `GIT_ASKPASS` and `SSH_ASKPASS` pointing at `codalus`. Started with it, the token and one argument, `codalus` asks the IDE for the answer and prints it. `src/Codalus.Workbench/Git/Askpass.cs` |
 | `CODALUS_ASKPASS_TOKEN` | The secret that the askpass pipe expects with each question. `src/Codalus.Workbench/Git/Askpass.cs` |
+| `CODALUS_RECORDER_MODULES` | The modules the call recorder records (M67), by file name without the extension, separated by `;`: other modules' calls aren't hooked. Read by the recorder inside the program it is loaded into; in M67's spike only the tests set it. `src/Codalus.Recorder/src/log.rs` |
+| `CODALUS_RECORDER_VALUES` | `0`: the call recorder records the calls without their arguments and returned values, which the runtime calls the hooks for on a cheaper path (the spike's measure of the difference). `src/Codalus.Recorder/src/log.rs` |
+| `CODALUS_RECORDER_VERIFY` | `1`: the call recorder reads every call's argument and value layout through the runtime as well as from the first call's, and notes a function whose layout moved (the tests' proof that the cached layouts hold). `src/Codalus.Recorder/src/log.rs` |
+| `CODALUS_RECORDER_THREAD_KB` | The size of each thread's log in the call recorder's spike, in KB (4096 when unset). `src/Codalus.Recorder/src/log.rs` |
+| `CODALUS_RECORDER_DUMP` | A file the call recorder writes what its logs hold to when the runtime shuts down: each thread's counts and each recorded function's calls with their first argument and value bytes, for the tests. `src/Codalus.Recorder/src/log.rs` |
 | `CODALUS_DEBUG_WAIT` | An empty temporary folder for a program held for the debugger: the startup hook writes the process id to `pid` there and waits for `go`. The hook clears it. `src/Codalus.Workbench/Debugging/HeldLaunch.cs` |
 | `CODALUS_DEBUG_WAIT_CREATE` | `1`: the startup hook makes `CODALUS_DEBUG_WAIT`'s folder before it reports there. Set for an app on an Android device or emulator (ADR 0116), whose folder is in the app's own storage, which the IDE can't reach before the app is installed. The hook clears it. `src/Codalus.Workbench/Mobile/AndroidDebugging.cs` |
 | `CODALUS_DEBUG_PORT` | Set by the IDE in the environment of an app it debugs on an iPhone or iPad (ADR 0117), never read by the IDE: the TCP port the in-app debugger (`CodalusDebugger.framework`) serves DAP on, which the IDE reaches over the device's tunnel. Without it the in-app debugger doesn't start. `src/Codalus.Debugging/InAppDebugger.cs` |

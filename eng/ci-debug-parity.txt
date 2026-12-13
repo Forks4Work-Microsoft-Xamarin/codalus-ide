@@ -31,3 +31,6 @@ Codalus.Shell.Tests.DebugSessionsTests
 Codalus.Shell.Tests.CompoundDebugTests
 Codalus.Shell.Tests.BlazorWebAppHotReloadDebugTests
 Codalus.Plugins.Tests.DotNetTestRunControlTests.Debugging_a_test_stops_at_its_breakpoint()
+# Not a debugger's: the call recorder (M67, ADR 0122) runs in the program alone. Here so Linux arm64, which runs no
+# other shard, records too.
+Codalus.Debugging.Tests.RecorderTests

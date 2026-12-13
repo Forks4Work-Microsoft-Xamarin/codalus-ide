@@ -1,8 +1,8 @@
 name: Setup
 description: >-
-  The .NET SDK of global.json, and what a job asks for: the extra SDKs, the NuGet cache, the debugger, Godot, the macOS
-  developer tools access and a display (Xvfb on Linux, a 1920x1080 screen on Windows). Every workflow's jobs set up
-  through it, so each pin lives here once.
+  The .NET SDK of global.json, and what a job asks for: the extra SDKs, the NuGet cache, the debugger, Godot, the call
+  recorder, the macOS developer tools access and a display (Xvfb on Linux, a 1920x1080 screen on Windows). Every
+  workflow's jobs set up through it, so each pin lives here once.
 inputs:
   extra-sdks:
     description: >-
@@ -23,6 +23,11 @@ inputs:
     description: >-
       Godot's .NET build (eng/get-godot.sh, pinned and checksummed) in .work/godot, for the tests that run and debug
       samples/Godot (ADR 0121); they find it there
+    default: "false"
+  recorder:
+    description: >-
+      The call recorder (M67; eng/build-recorder.sh) in .work/recorder, built with the runner's Rust, for the tests that
+      run a program recorded (tests/Codalus.Debugging.Tests/RecorderTests.cs); they find it there
     default: "false"
   devtools:
     description: macOS developer tools access, for dumps (createdump) and attaching (netcoredbg)
@@ -139,6 +144,10 @@ runs:
       run: |
         eng/get-godot.sh
         echo "CODALUS_GODOT=$GITHUB_WORKSPACE/.work/godot/$(cat .work/godot/.executable)" >> "$GITHUB_ENV"
+    - name: Call recorder (Rust, from src/Codalus.Recorder)
+      if: inputs.recorder == 'true'
+      shell: bash
+      run: eng/build-recorder.sh
     - if: inputs.downloads == 'true'
       id: downloads-key
       # The pinned versions and checksums are in these two files (the key from their own hash, as netcoredbg's above).

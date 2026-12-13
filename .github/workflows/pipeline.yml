@@ -308,6 +308,7 @@ jobs:
           nuget-cache: true
           netcoredbg: true
           godot: true
+          recorder: true
           devtools: true
           display: true
           downloads: true

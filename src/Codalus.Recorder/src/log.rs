@@ -316,8 +316,6 @@ mod probe {
     #[cfg(all(target_arch = "x86_64", windows))]
     pub const PROFILED_STACK: usize = 0x20;
     #[cfg(all(target_arch = "x86_64", windows))]
-    pub const FIRST_ARGUMENT: Option<usize> = None;
-    #[cfg(all(target_arch = "x86_64", windows))]
     pub const BUFFER: Option<(usize, usize)> = None;
 
     #[cfg(target_arch = "aarch64")]

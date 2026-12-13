@@ -119,6 +119,7 @@ For test hosts of .NET Core 2.0 to .NET 7 (M33, ADR 0030), the plugin also ships
 | Component | Version | License | Used by |
 |---|---|---|---|
 | Mono.Debugger.Soft ([mono/debugger-libs](https://github.com/mono/debugger-libs)), in `src/ThirdParty/Mono.Debugger.Soft` | commit e7fbb713 (2026-02-11) | MIT (Novell, Xamarin) | debug companion host (`debughost/`): the Mono debugger adapter (M20b, ADR 0065) |
+| The CLR profiling interfaces' layouts ([dotnet/runtime](https://github.com/dotnet/runtime), `src/coreclr/inc/corprof.idl`: the order of `ICorProfilerCallback`'s, `ICorProfilerCallback2`'s and `ICorProfilerInfo`'s to `ICorProfilerInfo3`'s methods, their GUIDs, the `COR_PRF_*` flags and the argument-range structures), transcribed into `src/Codalus.Recorder/src/{lib,info}.rs` | main (2026-12-13) | MIT (.NET Foundation and Contributors) | the call recorder (M67, ADR 0122): the runtime's profiler interfaces, called through their tables of methods |
 | VS Code's language configurations (`language-configuration.json` of its built-in language extensions, [microsoft/vscode](https://github.com/microsoft/vscode), as TextMateSharp.Grammars 2.0.5 shipped them), in `src/Codalus.Shell/Editor/LanguageConfigurations` | TextMateSharp.Grammars 2.0.5's copies | MIT (Microsoft Corporation) | shell: comments, brackets, auto-closing pairs, folding and indentation of the built-in languages (ADR 0016), embedded resources |
 | Godot Engine's class reference (`doc/classes/*.xml`, `modules/*/doc_classes/*.xml` with `@GDScript.xml`, [godotengine/godot](https://github.com/godotengine/godot)), compiled by `eng/godot-api.py` into `src/Codalus.GDScript/Api/godot-api.json.gz`: classes, built-in types, signatures, constants, enums, annotations and the first sentence of each description | `4.7.2-stable` | MIT (Godot Engine contributors; Juan Linietsky, Ariel Manzur) | GDScript language service (ADR 0121): the engine's API for analysis, completion, hover and signature help, an embedded resource |
 | Godot Engine's GDScript front end ([godotengine/godot](https://github.com/godotengine/godot), `modules/gdscript/gdscript_tokenizer`, `gdscript_parser`, `gdscript_warning`, `gdscript_analyzer`, `gdscript_cache` and `gdscript_utility_functions`; from `core/variant` the operator tables, `Variant::evaluate`, conversions and constructors; `ProjectSettings` autoloads and `ResourceLoader` paths), ported to C# in `src/Codalus.GDScript` | 4.7.2-stable | MIT (Copyright (c) 2014-present Godot Engine contributors; Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur) | `Codalus.GDScript`: the GDScript tokenizer, parser, analyzer (types, constant folding, errors and warnings) and script cache of the GDScript language service (ADR 0121) |
@@ -212,7 +213,13 @@ The `.deb` and `.rpm` are built with `dpkg-deb` and `rpmbuild` from the build ma
 
 ## Rust
 
-None. The GPUI prototype (M0) and its crates were removed when Avalonia was chosen (ADR 0001).
+The call recorder (`src/Codalus.Recorder`, M67, ADR 0122) is Rust, built by `eng/build-recorder.sh` with the machine's Rust toolchain. It depends on no crate (its `Cargo.lock` lists itself alone). Linked into it:
+
+| Component | Version | License | Used by |
+|---|---|---|---|
+| The Rust standard library (`std`, `core`, `alloc`; [rust-lang/rust](https://github.com/rust-lang/rust)) | the toolchain's (1.97 when the spike was built) | MIT OR Apache-2.0 (The Rust Project Developers) | the call recorder, statically linked into its library |
+
+The GPUI prototype (M0) and its crates were removed when Avalonia was chosen (ADR 0001).
 
 ## Tools used by the benchmark harness (downloaded, not committed or redistributed)
 

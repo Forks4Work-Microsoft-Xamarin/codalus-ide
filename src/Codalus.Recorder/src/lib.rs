@@ -6,15 +6,17 @@
 //! it is told are the user's (`SetFunctionIDMapper2`), and writes each call into its thread's log,
 //! with no lock on the way.
 //!
-//! This is the spike's recorder: the log is a buffer per thread in the process's own memory, and
-//! `CODALUS_RECORDER_DUMP` writes what it holds at the runtime's shutdown, for the tests. M67a
-//! moves the logs into memory the debug companion maps, and decodes the values by their signatures.
+//! The log is a file the program maps (`CODALUS_RECORDER_LOG`), which the debug companion reads at
+//! a stop (`shared.rs`); what is captured of each value comes from the method's signature
+//! (`sig.rs`), and the companion decodes it by the same signature.
 //!
 //! The COM objects are plain tables of function pointers, as in `Codalus.Debugging.Device`'s
 //! `ProfilerEntry`; the interfaces' layouts are dotnet/runtime's `corprof.idl` (MIT).
 
 mod info;
 mod log;
+mod shared;
+mod sig;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
@@ -41,11 +43,11 @@ const IID_ICORPROFILERCALLBACK2: Guid =
 /// answers for.
 const CALLBACK_SLOTS: usize = 80;
 const SLOT_INITIALIZE: usize = 3;
-const SLOT_SHUTDOWN: usize = 4;
 const SLOT_EXCEPTION_THROWN: usize = 54;
 const SLOT_EXCEPTION_UNWIND_FUNCTION_ENTER: usize = 62;
 const SLOT_EXCEPTION_UNWIND_FUNCTION_LEAVE: usize = 63;
 const SLOT_EXCEPTION_CATCHER_ENTER: usize = 66;
+const SLOT_GARBAGE_COLLECTION_STARTED: usize = 73;
 
 // COR_PRF_MONITOR flags (corprof.idl).
 const COR_PRF_MONITOR_EXCEPTIONS: u32 = 0x0000_0040;
@@ -53,6 +55,20 @@ const COR_PRF_MONITOR_ENTERLEAVE: u32 = 0x0000_1000;
 const COR_PRF_ENABLE_FUNCTION_ARGS: u32 = 0x0200_0000;
 const COR_PRF_ENABLE_FUNCTION_RETVAL: u32 = 0x0400_0000;
 const COR_PRF_ENABLE_FRAME_INFO: u32 = 0x0800_0000;
+/// GarbageCollectionStarted and Finished alone, which leaves the GC as it is (COR_PRF_MONITOR_GC
+/// would turn concurrent collections off).
+const COR_PRF_HIGH_BASIC_GC: u32 = 0x0000_0010;
+
+/// The variables that load a profiler: the recorder clears them once loaded, so the program's own
+/// children run unrecorded.
+const PROFILER_VARIABLES: [&str; 6] = [
+    "CORECLR_ENABLE_PROFILING",
+    "CORECLR_PROFILER",
+    "CORECLR_PROFILER_PATH",
+    "DOTNET_ENABLE_PROFILING",
+    "DOTNET_PROFILER",
+    "DOTNET_PROFILER_PATH",
+];
 
 /// A COM object: its first field points at its table of methods. The objects live as long as the
 /// process.
@@ -143,13 +159,13 @@ unsafe extern "system" fn create_instance(
         vtable[1] = add_ref as *const () as usize;
         vtable[2] = release as *const () as usize;
         vtable[SLOT_INITIALIZE] = initialize as *const () as usize;
-        vtable[SLOT_SHUTDOWN] = shutdown as *const () as usize;
         vtable[SLOT_EXCEPTION_THROWN] = exception_thrown as *const () as usize;
         vtable[SLOT_EXCEPTION_UNWIND_FUNCTION_ENTER] =
             exception_unwind_function_enter as *const () as usize;
         vtable[SLOT_EXCEPTION_UNWIND_FUNCTION_LEAVE] =
             exception_unwind_function_leave as *const () as usize;
         vtable[SLOT_EXCEPTION_CATCHER_ENTER] = exception_catcher_enter as *const () as usize;
+        vtable[SLOT_GARBAGE_COLLECTION_STARTED] = garbage_collection_started as *const () as usize;
         let _ =
             PROFILER.compare_exchange(0, new_object(vtable), Ordering::AcqRel, Ordering::Acquire);
     }
@@ -182,13 +198,26 @@ extern "system" fn ignored(_this: *mut c_void) -> HResult {
 /// ICorProfilerCallback::Initialize, on the runtime's starting thread, before any managed code.
 /// Whatever fails here, the program runs: unrecorded, rather than not at all.
 unsafe extern "system" fn initialize(_this: *mut c_void, info_unknown: *mut c_void) -> HResult {
+    // The program's children run unrecorded: the variables that loaded the recorder go, from the C
+    // library's environment (native code's) and from the runtime's own copy (managed code's).
+    for variable in PROFILER_VARIABLES {
+        std::env::remove_var(variable);
+    }
+
     let Some(info) = Info::query(info_unknown) else {
-        log::note("the runtime has no ICorProfilerInfo3: not recording");
         return S_OK;
     };
 
-    log::configure();
+    for variable in PROFILER_VARIABLES {
+        info.remove_environment_variable(variable);
+    }
+
     INFO.store(info.0, Ordering::Release);
+    if !log::configure(info) {
+        // Nowhere to record to.
+        return S_OK;
+    }
+
     // The hooks with information need one of the three flags at least
     // (CORPROF_E_INCONSISTENT_WITH_FLAGS otherwise).
     let values = if log::values() {
@@ -197,7 +226,7 @@ unsafe extern "system" fn initialize(_this: *mut c_void, info_unknown: *mut c_vo
         COR_PRF_ENABLE_FRAME_INFO
     };
     let mask = COR_PRF_MONITOR_ENTERLEAVE | COR_PRF_MONITOR_EXCEPTIONS | values;
-    let hr = info.set_event_mask(mask);
+    let hr = info.set_event_masks(mask, COR_PRF_HIGH_BASIC_GC);
     if hr < 0 {
         log::note(&format!("SetEventMask failed ({hr:#x}): not recording"));
         return S_OK;
@@ -219,8 +248,13 @@ unsafe extern "system" fn initialize(_this: *mut c_void, info_unknown: *mut c_vo
     S_OK
 }
 
-extern "system" fn shutdown(_this: *mut c_void) -> HResult {
-    log::dump();
+extern "system" fn garbage_collection_started(
+    _this: *mut c_void,
+    _generations: i32,
+    _collected: *const i32,
+    _reason: i32,
+) -> HResult {
+    log::gc_started();
     S_OK
 }
 
@@ -243,9 +277,9 @@ extern "system" fn exception_unwind_function_leave(_this: *mut c_void) -> HResul
 
 extern "system" fn exception_catcher_enter(
     _this: *mut c_void,
-    _function: usize,
+    function: usize,
     _object: usize,
 ) -> HResult {
-    log::caught();
+    log::caught(function);
     S_OK
 }

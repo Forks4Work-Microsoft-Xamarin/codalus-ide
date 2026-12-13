@@ -1,87 +1,76 @@
-//! The threads' logs and the hooks that write them. Each thread writes only its own log, through a
-//! thread-local pointer: no lock is taken on the recording path. The mapper, called once a function
-//! as it is compiled, and the first event of a thread take the one lock, to list what the dump
-//! reads.
+//! The hooks and what they write. Each thread writes its events into the chunk of the recording it
+//! holds (`shared.rs`), through a thread-local pointer: no lock is taken on the recording path. The
+//! mapper, called once a function as it is compiled, adds the function to the recording.
+//!
+//! An event is a 16-byte header (its kind, flags, its whole size, the function's index and the
+//! clock), then its values. A value is a tag and its data:
+//!
+//! | Tag | Value | Data |
+//! |---|---|---|
+//! | 1 | bytes as they are | a byte count, the bytes (up to 16) |
+//! | 2 | a null reference | none |
+//! | 3 | an object | its method table, address and the GC count when it was seen |
+//! | 4 | a string | its address, the GC count, its length, the characters kept and them (UTF-16) |
+//! | 5 | a struct's bytes | a 2-byte count, the bytes (up to 256) |
+//! | 6 | an array | its method table, address, the GC count and its length |
+//! | 7 | not recorded | none |
+//!
+//! An object's address and the GC count it was seen at are its identity: two values are the same
+//! object if both are equal (a GC between them may have moved it, which the companion can't tell).
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::fmt::Write as _;
-use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::mem::{size_of, MaybeUninit};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::info::{ArgumentInfo, ArgumentRange, Info, MAX_RANGES};
+use crate::shared::{Recording, CHUNK_HEADER, CHUNK_SIZE};
+use crate::sig::{self, Capture, Plan};
 use crate::INFO;
 
-const EVENT_ENTER: u8 = 1;
-const EVENT_LEAVE: u8 = 2;
-const EVENT_UNWIND: u8 = 3;
-const EVENT_THROW: u8 = 4;
-const EVENT_TAILCALL: u8 = 5;
+pub const EVENT_ENTER: u8 = 1;
+pub const EVENT_LEAVE: u8 = 2;
+pub const EVENT_UNWIND: u8 = 3;
+pub const EVENT_THROW: u8 = 4;
+pub const EVENT_TAILCALL: u8 = 5;
+pub const EVENT_CATCH: u8 = 6;
 
-/// An event's header: its kind, its payload's length, the function and the clock.
-const HEADER: usize = 1 + 1 + 8 + 8;
+/// An event's flag: its values were read through the runtime with no signature to go by, as bytes.
+const FLAG_RAW: u8 = 1;
+/// An event's flag: the buffer was full, so its last values are missing.
+const FLAG_CUT: u8 = 2;
 
-/// The most bytes of a call's arguments recorded (the spike copies them raw; M67a decodes them by
-/// signature).
-const MAX_ARGUMENT_BYTES: usize = 64;
+const MAX_EVENT: usize = 4096;
+const MAX_RAW: usize = 16;
+const MAX_STRUCT: usize = 256;
 
-/// The most bytes of a returned value recorded.
-const MAX_RETURN_BYTES: usize = 16;
+const TAG_RAW: u8 = 1;
+const TAG_NULL: u8 = 2;
+const TAG_OBJECT: u8 = 3;
+const TAG_STRING: u8 = 4;
+const TAG_STRUCT: u8 = 5;
+const TAG_ARRAY: u8 = 6;
+const TAG_MISSING: u8 = 7;
 
 struct Settings {
     /// The modules recorded, by file name without the extension, in lower case
     /// (`CODALUS_RECORDER_MODULES`).
     modules: Vec<String>,
-    /// Each thread's log's size (`CODALUS_RECORDER_THREAD_KB`).
-    thread_bytes: usize,
-    /// Whether the calls' arguments and returned values are recorded (`CODALUS_RECORDER_VALUES`, 1
-    /// unless 0): without them the runtime calls the hooks on a cheaper path, which the spike
-    /// measures against.
-    values: bool,
-    /// Where `Shutdown` writes what the logs hold (`CODALUS_RECORDER_DUMP`), for the tests.
-    dump: Option<String>,
+    /// The most characters kept of a string (`CODALUS_RECORDER_STRING_CHARS`).
+    string_chars: usize,
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
+static RECORDING: OnceLock<Recording> = OnceLock::new();
 
-/// The functions the mapper hooked: their module's file name and metadata token, for the dump.
-static FUNCTIONS: Mutex<Option<HashMap<usize, (String, u32)>>> = Mutex::new(None);
+/// Each module the mapper saw: its offset in the recording if it is recorded.
+static MODULES: Mutex<Option<HashMap<usize, Option<u32>>>> = Mutex::new(None);
 
-/// Whether each module the mapper saw is recorded, and its file name.
-static MODULES: Mutex<Option<HashMap<usize, Option<String>>>> = Mutex::new(None);
-
-/// Every thread's log, for the dump. A log outlives its thread.
-static LOGS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-
-static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-pub fn configure() {
-    let modules = std::env::var("CODALUS_RECORDER_MODULES")
-        .unwrap_or_default()
-        .split([';', ':'])
-        .map(|m| m.trim().to_lowercase())
-        .filter(|m| !m.is_empty())
-        .collect();
-    let thread_kb = std::env::var("CODALUS_RECORDER_THREAD_KB")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(4096);
-    let dump = std::env::var("CODALUS_RECORDER_DUMP").ok().filter(|v| !v.is_empty());
-    let values = std::env::var("CODALUS_RECORDER_VALUES").map_or(true, |v| v.trim() != "0");
-    VALUES.store(values, Ordering::Relaxed);
-    VERIFY.store(
-        std::env::var("CODALUS_RECORDER_VERIFY").is_ok_and(|v| v.trim() == "1"),
-        Ordering::Relaxed,
-    );
-    let _ = SETTINGS.set(Settings {
-        modules,
-        thread_bytes: thread_kb.clamp(64, 1 << 20) * 1024,
-        values,
-        dump,
-    });
-}
+/// Where a string's length and characters are, from the start of the object.
+static STRING_LENGTH_AT: AtomicU32 = AtomicU32::new(8);
+static STRING_CHARS_AT: AtomicU32 = AtomicU32::new(12);
 
 static VALUES: AtomicBool = AtomicBool::new(true);
 
@@ -90,96 +79,160 @@ static VALUES: AtomicBool = AtomicBool::new(true);
 /// platform.
 static VERIFY: AtomicBool = AtomicBool::new(false);
 
-pub fn values() -> bool {
-    SETTINGS.get().is_none_or(|s| s.values)
-}
+/// Reads the settings and creates the recording. False when there is nowhere to record to
+/// (`CODALUS_RECORDER_LOG` unset, or the file can't be made).
+pub fn configure(info: Info) -> bool {
+    let modules = std::env::var("CODALUS_RECORDER_MODULES")
+        .unwrap_or_default()
+        .split([';', ':'])
+        .map(|m| m.trim().to_lowercase())
+        .filter(|m| !m.is_empty())
+        .collect();
+    let number = |name: &str, default: usize| {
+        std::env::var(name).ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(default)
+    };
+    let megabytes = number("CODALUS_RECORDER_SIZE_MB", 64);
+    let string_chars = number("CODALUS_RECORDER_STRING_CHARS", 256).clamp(0, 1024);
+    VALUES.store(
+        std::env::var("CODALUS_RECORDER_VALUES").map_or(true, |v| v.trim() != "0"),
+        Ordering::Relaxed,
+    );
+    VERIFY.store(
+        std::env::var("CODALUS_RECORDER_VERIFY").is_ok_and(|v| v.trim() == "1"),
+        Ordering::Relaxed,
+    );
+    let _ = SETTINGS.set(Settings { modules, string_chars });
+    if let Some((length, chars)) = unsafe { info.string_layout() } {
+        STRING_LENGTH_AT.store(length, Ordering::Relaxed);
+        STRING_CHARS_AT.store(chars, Ordering::Relaxed);
+    }
 
-pub fn note(text: &str) {
-    if let Ok(mut notes) = NOTES.lock() {
-        notes.push(text.to_owned());
+    let Some(path) = std::env::var("CODALUS_RECORDER_LOG").ok().filter(|p| !p.is_empty()) else {
+        return false;
+    };
+
+    match Recording::create(&path, megabytes.clamp(1, 4096) << 20) {
+        Some(recording) => RECORDING.set(recording).is_ok(),
+        None => false,
     }
 }
 
-struct ThreadLog {
-    index: usize,
-    buffer: Box<[u8]>,
-    position: usize,
-    wraps: u64,
-    /// The hooked frames on this thread, innermost last: an unwinding frame is popped only if it is
-    /// one of them.
-    frames: Vec<usize>,
-    /// The frame the exception's unwind entered last, popped when the unwind leaves it.
-    unwinding: Option<usize>,
-    enters: u64,
-    leaves: u64,
-    unwinds: u64,
-    throws: u64,
+pub fn values() -> bool {
+    VALUES.load(Ordering::Relaxed)
 }
 
-impl ThreadLog {
+pub fn note(text: &str) {
+    if let Some(recording) = RECORDING.get() {
+        recording.note(text);
+    }
+}
+
+pub fn gc_started() {
+    if let Some(recording) = RECORDING.get() {
+        recording.gc_started();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    id: usize,
+    index: u32,
+}
+
+struct ThreadState {
+    thread: u64,
+    chunk: *mut u8,
+    used: usize,
+    /// The hooked frames on this thread, innermost last: an unwinding frame is popped only if it is
+    /// one of them.
+    frames: Vec<Frame>,
+    /// The frame the exception's unwind entered last, popped when the unwind leaves it.
+    unwinding: Option<usize>,
+}
+
+impl ThreadState {
+    /// Writes an event; dropped (and counted) when no chunk can be had. `depth` is how many recorded
+    /// calls the thread was in before the event (a chunk's first event says where its calls start).
     #[inline(always)]
-    fn write(&mut self, kind: u8, function: usize, payload: &[u8]) {
-        let size = HEADER + payload.len();
-        if self.position + size > self.buffer.len() {
-            // A zero kind ends the written part before the wrap.
-            if self.position < self.buffer.len() {
-                self.buffer[self.position] = 0;
+    fn write(&mut self, event: &[u8], depth: usize) {
+        if self.chunk.is_null() || self.used + event.len() > CHUNK_SIZE {
+            if !self.chunk.is_null() {
+                Recording::release_chunk(self.chunk);
             }
 
-            self.position = 0;
-            self.wraps += 1;
+            let Some(recording) = RECORDING.get() else {
+                return;
+            };
+
+            self.chunk =
+                recording.take_chunk(self.thread, depth as u32).unwrap_or(std::ptr::null_mut());
+            self.used = CHUNK_HEADER;
+            if self.chunk.is_null() {
+                return;
+            }
         }
 
-        let at = &mut self.buffer[self.position..self.position + size];
-        at[0] = kind;
-        at[1] = payload.len() as u8;
-        at[2..10].copy_from_slice(&(function as u64).to_le_bytes());
-        at[10..18].copy_from_slice(&ticks().to_le_bytes());
-        at[18..].copy_from_slice(payload);
-        self.position += size;
+        // SAFETY: the chunk is this thread's, and the event fits in it.
+        unsafe {
+            std::ptr::copy_nonoverlapping(event.as_ptr(), self.chunk.add(self.used), event.len());
+        }
+        self.used += event.len();
+        Recording::set_used(self.chunk, self.used as u32);
+    }
+}
+
+/// Gives the thread's chunk back when the thread ends, so another can take it.
+struct Release;
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        let state = STATE.with(Cell::get);
+        if !state.is_null() {
+            // SAFETY: the thread's own state; the thread is ending.
+            let state = unsafe { &mut *state };
+            if !state.chunk.is_null() {
+                Recording::release_chunk(state.chunk);
+                state.chunk = std::ptr::null_mut();
+            }
+        }
     }
 }
 
 thread_local! {
-    static LOG: Cell<*mut ThreadLog> = const { Cell::new(std::ptr::null_mut()) };
+    static STATE: Cell<*mut ThreadState> = const { Cell::new(std::ptr::null_mut()) };
+    static RELEASE: Release = const { Release };
 }
 
 #[inline(always)]
-fn log() -> &'static mut ThreadLog {
-    let log = LOG.with(Cell::get);
-    if !log.is_null() {
-        // SAFETY: only this thread writes its log, and the log is never freed.
-        return unsafe { &mut *log };
+fn state() -> &'static mut ThreadState {
+    let state = STATE.with(Cell::get);
+    if !state.is_null() {
+        // SAFETY: only this thread uses its state, and the state is never freed.
+        return unsafe { &mut *state };
     }
 
-    new_log()
+    new_state()
 }
 
 #[cold]
-fn new_log() -> &'static mut ThreadLog {
-    let bytes = SETTINGS.get().map_or(4 << 20, |s| s.thread_bytes);
-    let mut logs = LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    let log = Box::leak(Box::new(ThreadLog {
-        index: logs.len(),
-        buffer: vec![0u8; bytes].into_boxed_slice(),
-        position: 0,
-        wraps: 0,
+fn new_state() -> &'static mut ThreadState {
+    let state = Box::leak(Box::new(ThreadState {
+        thread: crate::shared::thread_id(),
+        chunk: std::ptr::null_mut(),
+        used: 0,
         frames: Vec::with_capacity(256),
         unwinding: None,
-        enters: 0,
-        leaves: 0,
-        unwinds: 0,
-        throws: 0,
     }));
-    logs.push(log as *mut ThreadLog as usize);
-    LOG.with(|cell| cell.set(log));
-    log
+    STATE.with(|cell| cell.set(state));
+    // Registers the release for the thread's end.
+    RELEASE.with(|_| {});
+    state
 }
 
 /// A clock that costs a few cycles to read: the time stamp counter on x64, the virtual counter on
 /// arm64.
 #[inline(always)]
-fn ticks() -> u64 {
+pub fn ticks() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: every x64 processor has the time stamp counter.
@@ -211,12 +264,17 @@ fn info() -> Info {
 /// the hooks get it without a lookup.
 struct Function {
     id: usize,
-    /// Where the arguments are, as offsets from the hook's `COR_PRF_ELT_INFO`, learned at the first
-    /// call: the runtime works them out from the signature on every `GetFunctionEnter3Info`, which
-    /// costs more than the rest of the call. None: read through the runtime every call.
-    arguments: OnceLock<Option<Vec<(isize, u32)>>>,
+    /// Its index in the recording's functions.
+    index: u32,
+    /// What is captured of each argument and of the returned value; None when the signature
+    /// couldn't be read (the values are then recorded as bytes).
+    plan: Option<Plan>,
+    /// Where the arguments are, learned at the first call: the runtime works them out from the
+    /// signature on every `GetFunctionEnter3Info`, which costs more than the rest of the call. None
+    /// when the runtime reported none.
+    arguments: OnceLock<Option<Vec<(Place, u32)>>>,
     /// Where the returned value is, the same way.
-    returned: OnceLock<Option<(isize, u32)>>,
+    returned: OnceLock<Option<(Place, u32)>>,
     /// Whether the verify mode found a call whose layout differed from the first one's (it notes it
     /// once).
     mismatched: AtomicBool,
@@ -227,6 +285,121 @@ struct Function {
 /// A range farther away is read through the runtime every call.
 const LAYOUT_WINDOW: isize = 1024;
 
+/// Where a value is at each call, learned from where the runtime put it at the first.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    /// At this offset from the hook's `COR_PRF_ELT_INFO`: a register the hook stub saved, or the
+    /// stack above it.
+    Fixed(isize),
+    /// The `this` pointer, in the register (or home slot) the hook stub saved it in. The runtime
+    /// reports it in a slot of its own that it fills only when asked (`pThis`).
+    This,
+    /// Read through the runtime every call: the runtime copied it into its scratch buffer, or it
+    /// is the caller's copy somewhere in the caller's frame.
+    Runtime,
+}
+
+/// The runtime's `PROFILE_PLATFORM_SPECIFIC_DATA`, the hook stub's saved registers (dotnet/runtime's
+/// `vm/<arch>/asmconstants.h`, MIT): where the stub saved the first argument register, and the
+/// scratch buffer `GetFunctionEnter3Info` and `GetFunctionLeave3Info` copy a struct passed in
+/// registers into.
+mod probe {
+    /// `COR_PRF_ELT_INFO_INTERNAL`: the handle to the saved registers, then `pThis`.
+    pub const THIS_SLOT: usize = 8;
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    pub const FIRST_ARGUMENT: Option<usize> = Some(0x78); // rdi
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    pub const BUFFER: Option<(usize, usize)> = Some((0xb0, 16 * 8));
+
+    /// Windows x64: `this` is in its home slot, at the profiled method's stack pointer.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    pub const PROFILED_STACK: usize = 0x20;
+    #[cfg(all(target_arch = "x86_64", windows))]
+    pub const FIRST_ARGUMENT: Option<usize> = None;
+    #[cfg(all(target_arch = "x86_64", windows))]
+    pub const BUFFER: Option<(usize, usize)> = None;
+
+    #[cfg(target_arch = "aarch64")]
+    pub const FIRST_ARGUMENT: Option<usize> = Some(24); // x0
+    #[cfg(target_arch = "aarch64")]
+    pub const BUFFER: Option<(usize, usize)> = Some((256, 64));
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub const FIRST_ARGUMENT: Option<usize> = None;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub const BUFFER: Option<(usize, usize)> = None;
+}
+
+/// The hook stub's saved registers.
+#[inline(always)]
+unsafe fn handle(elt_info: usize) -> usize {
+    *(elt_info as *const usize)
+}
+
+/// Where the `this` pointer is this call; None where the platform's rule isn't known.
+#[inline(always)]
+unsafe fn this_now(elt_info: usize) -> Option<usize> {
+    #[cfg(all(target_arch = "x86_64", windows))]
+    {
+        Some(*((handle(elt_info) + probe::PROFILED_STACK) as *const usize))
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", windows)))]
+    {
+        probe::FIRST_ARGUMENT.map(|offset| handle(elt_info) + offset)
+    }
+}
+
+/// Where a range the runtime reported will be at the calls after this one.
+///
+/// A range in a register the hook stub saved, or on the stack above it, stays at the same offset.
+/// One the runtime filled in for the question (`this`, a struct it copied into its buffer) holds
+/// whatever the last question left there until it is asked again, and one the calling convention
+/// passes by reference is the caller's copy, or the caller's buffer for the returned value,
+/// somewhere in the caller's frame, so it moves with the caller (run 49052841124, Windows x64).
+unsafe fn place(start: usize, length: u32, elt_info: usize, returned: bool) -> Place {
+    if start == elt_info + probe::THIS_SLOT {
+        return if this_now(elt_info).is_some() { Place::This } else { Place::Runtime };
+    }
+
+    if let Some((offset, size)) = probe::BUFFER {
+        let buffer = handle(elt_info) + offset;
+        if (buffer..buffer + size).contains(&start) {
+            return Place::Runtime;
+        }
+    }
+
+    if by_reference(length, returned) {
+        return Place::Runtime;
+    }
+
+    let offset = (start as isize).wrapping_sub(elt_info as isize);
+    if (-LAYOUT_WINDOW..LAYOUT_WINDOW).contains(&offset) {
+        Place::Fixed(offset)
+    } else {
+        Place::Runtime
+    }
+}
+
+/// Where a value at a learned place is this call; None when it must be read through the runtime.
+#[inline(always)]
+unsafe fn locate(place: Place, elt_info: usize) -> Option<usize> {
+    match place {
+        Place::Fixed(offset) => Some(elt_info.wrapping_add_signed(offset)),
+        Place::This => this_now(elt_info),
+        Place::Runtime => None,
+    }
+}
+
+/// Whether two ranges hold the same bytes: the verify mode's check that a learned place holds what
+/// the runtime reports.
+unsafe fn same_bytes(a: usize, b: usize, length: u32) -> bool {
+    let length = (length as usize).min(MAX_STRUCT);
+    std::slice::from_raw_parts(a as *const u8, length)
+        == std::slice::from_raw_parts(b as *const u8, length)
+}
+
 /// FunctionIDMapper2: whether a function's calls are hooked, decided once as it is compiled, by its
 /// module. A hooked function's client ID is its `Function`.
 pub unsafe extern "system" fn map_function(
@@ -235,7 +408,7 @@ pub unsafe extern "system" fn map_function(
     hook: *mut i32,
 ) -> usize {
     *hook = 0;
-    let Some(settings) = SETTINGS.get() else {
+    let (Some(settings), Some(recording)) = (SETTINGS.get(), RECORDING.get()) else {
         return function;
     };
 
@@ -243,56 +416,55 @@ pub unsafe extern "system" fn map_function(
         return function;
     };
 
-    let name = {
+    let offset = {
         let mut modules = MODULES.lock().unwrap_or_else(|e| e.into_inner());
-        let modules = modules.get_or_insert_with(HashMap::new);
-        modules
-            .entry(module)
-            .or_insert_with(|| {
-                let path = info().module_path(module)?;
-                let file = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
-                let stem =
-                    file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem).to_lowercase();
-                settings.modules.contains(&stem).then_some(file)
-            })
-            .clone()
+        *modules.get_or_insert_with(HashMap::new).entry(module).or_insert_with(|| {
+            let path = info().module_path(module)?;
+            let file = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+            let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_lowercase();
+            if !settings.modules.contains(&stem) {
+                return None;
+            }
+
+            let offset = recording.add_module(&path);
+            if offset.is_none() {
+                recording.note(&format!("no room for module {path}: not recorded"));
+            }
+
+            offset
+        })
     };
 
-    let Some(name) = name else {
+    let Some(offset) = offset else {
         return function;
     };
 
+    let plan = info().metadata(function).and_then(|(metadata, _)| {
+        let (class, signature) = metadata.method(token)?;
+        let value_this =
+            signature.first().is_some_and(|c| c & 0x20 != 0) && metadata.is_value_type(class);
+        sig::plan(signature, value_this)
+    });
+    let index = recording.add_function(
+        offset,
+        token,
+        plan.as_ref().map_or(0, |p| p.arguments.len() as u32),
+        plan.as_ref().is_some_and(|p| p.returned.is_some()),
+    );
+    if index == 0 {
+        return function;
+    }
+
     *hook = 1;
-    FUNCTIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(function, (name, token));
     let record = Box::leak(Box::new(Function {
         id: function,
+        index,
+        plan,
         arguments: OnceLock::new(),
         returned: OnceLock::new(),
         mismatched: AtomicBool::new(false),
     }));
     record as *mut Function as usize
-}
-
-/// Where a range the runtime reported is, as an offset from the hook's `COR_PRF_ELT_INFO`, for the
-/// calls after this one; None when it may be somewhere else next time.
-///
-/// A range in a register the hook stub spilled, or on the stack above it, stays at the same offset.
-/// One the calling convention passes by reference doesn't: it is the caller's copy, or the caller's
-/// buffer for the returned value, somewhere in the caller's frame, so it moves with the caller (run
-/// 49052841124, Windows x64). The spike's second try looked for the slot holding its address near
-/// the hook's data and found none there (run 49055564241), so such a range is read through the
-/// runtime every call. M67a decodes values by signature, which names the slot.
-unsafe fn place(start: usize, length: u32, elt_info: usize, returned: bool) -> Option<isize> {
-    if by_reference(length, returned) {
-        return None;
-    }
-
-    let offset = (start as isize).wrapping_sub(elt_info as isize);
-    (-LAYOUT_WINDOW..LAYOUT_WINDOW).contains(&offset).then_some(offset)
 }
 
 /// Whether the calling convention passes a value of this size by reference: a copy the caller
@@ -311,16 +483,7 @@ fn by_reference(length: u32, returned: bool) -> bool {
         // costs speed).
         length > 16
     } else {
-        length as usize > std::mem::size_of::<usize>()
-    }
-}
-
-/// A function's module and token, for a note.
-fn describe(function: usize) -> String {
-    let functions = FUNCTIONS.lock().unwrap_or_else(|e| e.into_inner());
-    match functions.as_ref().and_then(|f| f.get(&function)) {
-        Some((module, token)) => format!("{module} {token:#010x}"),
-        None => format!("{function:#x}"),
+        length as usize > size_of::<usize>()
     }
 }
 
@@ -343,61 +506,238 @@ unsafe fn arguments_now(
     Some(count)
 }
 
-/// FunctionEnter3WithInfo: the call and its arguments' bytes.
-pub unsafe extern "system" fn enter(client: usize, elt_info: usize) {
-    let function = &*(client as *const Function);
-    let log = log();
-    log.enters += 1;
-    log.frames.push(function.id);
-    let mut payload = [0u8; MAX_ARGUMENT_BYTES];
-    let mut length = 0;
-    if VALUES.load(Ordering::Relaxed) {
-        let mut ranges = [(0usize, 0u32); MAX_RANGES];
-        let mut count = 0;
-        let layout = function.arguments.get_or_init(|| {
-            let count = arguments_now(function.id, elt_info, &mut ranges)?;
-            ranges[..count]
-                .iter()
-                .map(|&(start, length)| place(start, length, elt_info, false).map(|p| (p, length)))
-                .collect()
-        });
-        match layout {
-            Some(layout) if !VERIFY.load(Ordering::Relaxed) => {
-                for (i, &(offset, size)) in layout.iter().enumerate().take(MAX_RANGES) {
-                    ranges[i] = (elt_info.wrapping_add_signed(offset), size);
-                }
-                count = layout.len().min(MAX_RANGES);
-            }
-            Some(layout) => {
-                if let Some(now) = arguments_now(function.id, elt_info, &mut ranges) {
-                    count = now;
-                    let same = now == layout.len()
-                        && layout.iter().zip(&ranges).all(|(&(offset, l), &(start, length))| {
-                            elt_info.wrapping_add_signed(offset) == start && l == length
-                        });
-                    if !same && !function.mismatched.swap(true, Ordering::Relaxed) {
-                        note(&format!("arguments moved {}", describe(function.id)));
-                    }
-                }
-            }
-            None => count = arguments_now(function.id, elt_info, &mut ranges).unwrap_or(0),
+/// An event being built on the stack. Its buffer isn't zeroed (that alone cost more than the rest of
+/// a short call's event): only the bytes up to `length` are ever written and read.
+struct Event {
+    bytes: [MaybeUninit<u8>; MAX_EVENT],
+    length: usize,
+}
+
+impl Event {
+    #[inline(always)]
+    fn new(kind: u8, function: u32) -> Event {
+        let mut event = Event { bytes: [const { MaybeUninit::uninit() }; MAX_EVENT], length: 0 };
+        event.put(&[kind, 0, 0, 0]);
+        event.put(&function.to_le_bytes());
+        event.put(&ticks().to_le_bytes());
+        event
+    }
+
+    #[inline(always)]
+    fn room(&self) -> usize {
+        MAX_EVENT - self.length
+    }
+
+    #[inline(always)]
+    fn put(&mut self, bytes: &[u8]) {
+        assert!(bytes.len() <= self.room());
+        // SAFETY: the bytes fit, checked above.
+        unsafe { self.put_from(bytes.as_ptr() as usize, bytes.len()) }
+    }
+
+    /// Copies `length` bytes from memory; the caller makes sure they fit.
+    #[inline(always)]
+    unsafe fn put_from(&mut self, from: usize, length: usize) {
+        debug_assert!(length <= self.room());
+        std::ptr::copy_nonoverlapping(
+            from as *const u8,
+            self.bytes.as_mut_ptr().add(self.length).cast::<u8>(),
+            length,
+        );
+        self.length += length;
+    }
+
+    fn flag(&mut self, flag: u8) {
+        // SAFETY: the header's bytes were written by `new`.
+        unsafe { *self.bytes[1].assume_init_mut() |= flag };
+    }
+
+    #[inline(always)]
+    fn finish(&mut self) -> &[u8] {
+        // Each event starts 4-byte aligned, for the next one's header.
+        let aligned = self.length.div_ceil(4) * 4;
+        while self.length < aligned {
+            self.bytes[self.length] = MaybeUninit::new(0);
+            self.length += 1;
         }
 
-        for &(start, size) in &ranges[..count] {
-            let take = (size as usize).min(MAX_ARGUMENT_BYTES - length);
-            std::ptr::copy_nonoverlapping(
-                start as *const u8,
-                payload.as_mut_ptr().add(length),
-                take,
-            );
-            length += take;
-            if length == MAX_ARGUMENT_BYTES {
-                break;
+        let size = (self.length as u16).to_le_bytes();
+        self.bytes[2] = MaybeUninit::new(size[0]);
+        self.bytes[3] = MaybeUninit::new(size[1]);
+        // SAFETY: every byte up to `length` was written.
+        unsafe { std::slice::from_raw_parts(self.bytes.as_ptr().cast::<u8>(), self.length) }
+    }
+
+    /// A value, captured as its plan says, from the range the runtime reported. False when it
+    /// didn't fit (the event is then cut).
+    #[inline(always)]
+    unsafe fn value(&mut self, capture: Capture, start: usize, length: u32) -> bool {
+        const POINTER: usize = size_of::<usize>();
+        let reference = matches!(capture, Capture::Reference | Capture::String | Capture::Array);
+        if start == 0 || (reference && length as usize != POINTER) {
+            return self.raw(start, length);
+        }
+
+        match capture {
+            Capture::Raw => self.raw(start, length),
+            Capture::Struct => {
+                let take = (length as usize).min(MAX_STRUCT);
+                if self.room() < 3 + take {
+                    return false;
+                }
+
+                self.put(&[TAG_STRUCT]);
+                self.put(&(take as u16).to_le_bytes());
+                self.put_from(start, take);
+                true
+            }
+            _ => {
+                let object = *(start as *const usize);
+                if object == 0 {
+                    if self.room() < 1 {
+                        return false;
+                    }
+
+                    self.put(&[TAG_NULL]);
+                    return true;
+                }
+
+                let gc = RECORDING.get().map_or(0, |r| r.gc_count());
+                if capture == Capture::String {
+                    let total = *((object + STRING_LENGTH_AT.load(Ordering::Relaxed) as usize)
+                        as *const u32);
+                    let wanted =
+                        (total as usize).min(SETTINGS.get().map_or(256, |s| s.string_chars));
+                    if self.room() < 19 {
+                        return false;
+                    }
+
+                    let kept = wanted.min((self.room() - 19) / 2);
+                    self.put(&[TAG_STRING]);
+                    self.put(&(object as u64).to_le_bytes());
+                    self.put(&gc.to_le_bytes());
+                    self.put(&total.to_le_bytes());
+                    self.put(&(kept as u16).to_le_bytes());
+                    self.put_from(
+                        object + STRING_CHARS_AT.load(Ordering::Relaxed) as usize,
+                        kept * 2,
+                    );
+                    return true;
+                }
+
+                let array = capture == Capture::Array;
+                if self.room() < 21 + if array { 8 } else { 0 } {
+                    return false;
+                }
+
+                let method_table = *(object as *const usize);
+                self.put(&[if array { TAG_ARRAY } else { TAG_OBJECT }]);
+                self.put(&(method_table as u64).to_le_bytes());
+                self.put(&(object as u64).to_le_bytes());
+                self.put(&gc.to_le_bytes());
+                if array {
+                    // A one-dimensional array's length follows its method table.
+                    let length = *((object + POINTER) as *const u32) as u64;
+                    self.put(&length.to_le_bytes());
+                }
+
+                true
             }
         }
     }
 
-    log.write(EVENT_ENTER, function.id, &payload[..length]);
+    #[inline(always)]
+    unsafe fn raw(&mut self, start: usize, length: u32) -> bool {
+        if start == 0 {
+            if self.room() < 1 {
+                return false;
+            }
+
+            self.put(&[TAG_MISSING]);
+            return true;
+        }
+
+        let take = (length as usize).min(MAX_RAW);
+        if self.room() < 2 + take {
+            return false;
+        }
+
+        self.put(&[TAG_RAW, take as u8]);
+        self.put_from(start, take);
+        true
+    }
+}
+
+/// FunctionEnter3WithInfo: the call and its arguments.
+pub unsafe extern "system" fn enter(client: usize, elt_info: usize) {
+    let function = &*(client as *const Function);
+    let state = state();
+    state.frames.push(Frame { id: function.id, index: function.index });
+    let mut event = Event::new(EVENT_ENTER, function.index);
+    if VALUES.load(Ordering::Relaxed) {
+        let mut ranges = [(0usize, 0u32); MAX_RANGES];
+        let mut fresh = false;
+        let layout = function.arguments.get_or_init(|| {
+            let count = arguments_now(function.id, elt_info, &mut ranges)?;
+            fresh = true;
+            Some(
+                ranges[..count]
+                    .iter()
+                    .map(|&(start, length)| (place(start, length, elt_info, false), length))
+                    .collect(),
+            )
+        });
+        let count = match layout {
+            Some(layout) if !fresh => {
+                let count = layout.len().min(MAX_RANGES);
+                let verify = VERIFY.load(Ordering::Relaxed);
+                let mut now = [(0usize, 0u32); MAX_RANGES];
+                let asked = (verify || layout.iter().any(|&(p, _)| p == Place::Runtime))
+                    .then(|| arguments_now(function.id, elt_info, &mut now))
+                    .flatten();
+                for (i, &(place, size)) in layout.iter().enumerate().take(count) {
+                    ranges[i] = match (locate(place, elt_info), asked) {
+                        (Some(start), Some(n)) if verify && i < n => {
+                            if (now[i].1 != size || !same_bytes(start, now[i].0, size))
+                                && !function.mismatched.swap(true, Ordering::Relaxed)
+                            {
+                                note(&format!(
+                                    "argument {i} ({place:?}) of function {} isn't where it was",
+                                    function.index
+                                ));
+                            }
+                            (start, size)
+                        }
+                        (Some(start), _) => (start, size),
+                        (None, Some(n)) if i < n => now[i],
+                        (None, _) => (0, size),
+                    };
+                }
+                count
+            }
+            Some(layout) => layout.len().min(MAX_RANGES),
+            None => 0,
+        };
+
+        let plan = function.plan.as_ref().filter(|p| p.arguments.len() == count);
+        if plan.is_none() {
+            event.flag(FLAG_RAW);
+        }
+
+        event.put(&[count as u8]);
+        for (i, &(start, size)) in ranges[..count].iter().enumerate() {
+            let capture = plan.map_or(Capture::Raw, |p| p.arguments[i]);
+            if !event.value(capture, start, size) {
+                event.flag(FLAG_CUT);
+                break;
+            }
+        }
+    } else {
+        event.put(&[0]);
+    }
+
+    let depth = state.frames.len() - 1;
+    state.write(event.finish(), depth);
 }
 
 unsafe fn returned_now(function: usize, elt_info: usize) -> Option<(usize, u32)> {
@@ -406,59 +746,83 @@ unsafe fn returned_now(function: usize, elt_info: usize) -> Option<(usize, u32)>
         .then_some((value.start, value.length))
 }
 
-/// FunctionLeave3WithInfo: the return and its value's bytes.
+/// FunctionLeave3WithInfo: the return and its value.
 pub unsafe extern "system" fn leave(client: usize, elt_info: usize) {
     let function = &*(client as *const Function);
-    let log = log();
-    log.leaves += 1;
-    log.frames.pop();
-    let mut payload = [0u8; MAX_RETURN_BYTES];
-    let mut length = 0;
-    if VALUES.load(Ordering::Relaxed) {
+    let state = state();
+    state.frames.pop();
+    let mut event = Event::new(EVENT_LEAVE, function.index);
+    let returns = function.plan.as_ref().map(|p| p.returned);
+    if VALUES.load(Ordering::Relaxed) && returns != Some(None) {
         let mut now = None;
         let layout = function.returned.get_or_init(|| {
             now = returned_now(function.id, elt_info);
-            now.and_then(|(start, size)| place(start, size, elt_info, true).map(|p| (p, size)))
+            now.map(|(start, size)| (place(start, size, elt_info, true), size))
         });
-        let value = match layout {
-            Some((offset, size)) if !VERIFY.load(Ordering::Relaxed) => {
-                Some((elt_info.wrapping_add_signed(*offset), *size))
-            }
-            Some((offset, size)) => {
-                let value = returned_now(function.id, elt_info);
-                if value != Some((elt_info.wrapping_add_signed(*offset), *size))
-                    && !function.mismatched.swap(true, Ordering::Relaxed)
-                {
-                    note(&format!("returned value moved {}", describe(function.id)));
+        let value = match (now, layout) {
+            (Some(value), _) => Some(value),
+            (None, Some((place, size))) => match locate(*place, elt_info) {
+                Some(start) if VERIFY.load(Ordering::Relaxed) => {
+                    let value = returned_now(function.id, elt_info);
+                    if !value.is_some_and(|(s, l)| l == *size && same_bytes(start, s, l))
+                        && !function.mismatched.swap(true, Ordering::Relaxed)
+                    {
+                        note(&format!(
+                            "the returned value ({place:?}) of function {} isn't where it was",
+                            function.index
+                        ));
+                    }
+                    Some((start, *size))
                 }
-                value
-            }
-            None => now.or_else(|| returned_now(function.id, elt_info)),
+                Some(start) => Some((start, *size)),
+                None => returned_now(function.id, elt_info),
+            },
+            (None, None) => None,
         };
-        if let Some((start, size)) = value {
-            length = (size as usize).min(MAX_RETURN_BYTES);
-            std::ptr::copy_nonoverlapping(start as *const u8, payload.as_mut_ptr(), length);
+        match value {
+            Some((start, size)) => {
+                if returns.is_none() {
+                    event.flag(FLAG_RAW);
+                }
+
+                event.put(&[1]);
+                if !event.value(returns.flatten().unwrap_or(Capture::Raw), start, size) {
+                    event.flag(FLAG_CUT);
+                }
+            }
+            None => event.put(&[0]),
         }
+    } else {
+        event.put(&[0]);
     }
 
-    log.write(EVENT_LEAVE, function.id, &payload[..length]);
+    let depth = state.frames.len() + 1;
+    state.write(event.finish(), depth);
 }
 
 /// FunctionTailcall3WithInfo: the frame is replaced by its callee's, so it ends here.
 pub unsafe extern "system" fn tailcall(client: usize, _elt_info: usize) {
     let function = &*(client as *const Function);
-    let log = log();
-    log.leaves += 1;
-    log.frames.pop();
-    log.write(EVENT_TAILCALL, function.id, &[]);
+    let state = state();
+    state.frames.pop();
+    let mut event = Event::new(EVENT_TAILCALL, function.index);
+    let depth = state.frames.len() + 1;
+    state.write(event.finish(), depth);
 }
 
-/// ExceptionThrown: on the throwing thread, in the frame that threw.
+/// ExceptionThrown: on the throwing thread, in the frame that threw (its innermost recorded frame,
+/// 0 when none is).
 pub fn thrown(object: usize) {
-    let log = log();
-    log.throws += 1;
-    let function = log.frames.last().copied().unwrap_or(0);
-    log.write(EVENT_THROW, function, &(object as u64).to_le_bytes());
+    let state = state();
+    let function = state.frames.last().map_or(0, |f| f.index);
+    let mut event = Event::new(EVENT_THROW, function);
+    let slot = object;
+    // SAFETY: the exception object is live for the callback; its reference is read from `slot`.
+    unsafe {
+        event.value(Capture::Reference, &slot as *const usize as usize, size_of::<usize>() as u32);
+    }
+    let depth = state.frames.len();
+    state.write(event.finish(), depth);
 }
 
 /// ExceptionUnwindFunctionEnter: the exception's second pass reached a frame. The runtime reports
@@ -466,127 +830,29 @@ pub fn thrown(object: usize) {
 /// unwind leaves it (`exception_unwind_function_leave`). The leave hook isn't called for a frame
 /// the exception leaves.
 pub fn unwinding(function: usize) {
-    log().unwinding = Some(function);
+    state().unwinding = Some(function);
 }
 
 /// ExceptionUnwindFunctionLeave: the frame the unwind entered is gone.
 pub fn unwound() {
-    let log = log();
-    if let Some(function) = log.unwinding.take() {
-        if log.frames.last() == Some(&function) {
-            log.frames.pop();
-            log.unwinds += 1;
-            log.write(EVENT_UNWIND, function, &[]);
+    let state = state();
+    if let Some(function) = state.unwinding.take() {
+        if let Some(&frame) = state.frames.last().filter(|f| f.id == function) {
+            state.frames.pop();
+            let mut event = Event::new(EVENT_UNWIND, frame.index);
+            let depth = state.frames.len() + 1;
+            state.write(event.finish(), depth);
         }
     }
 }
 
 /// ExceptionCatcherEnter: the frame the unwind entered last catches the exception, and carries on.
-pub fn caught() {
-    log().unwinding = None;
-}
-
-#[derive(Default)]
-struct Calls {
-    enters: u64,
-    leaves: u64,
-    unwinds: u64,
-    tailcalls: u64,
-    throws: u64,
-    arguments: Option<Vec<u8>>,
-    returned: Option<Vec<u8>>,
-}
-
-/// Writes what the logs hold to `CODALUS_RECORDER_DUMP`, at the runtime's shutdown: each thread's
-/// counts, and each recorded function's calls, with the first call's argument bytes and the first
-/// return's value bytes. A log that wrapped gives its counts only.
-pub fn dump() {
-    let Some(path) = SETTINGS.get().and_then(|s| s.dump.clone()) else {
-        return;
-    };
-
-    let mut text = String::from("recorder 1\n");
-    for note in NOTES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let _ = writeln!(text, "note {note}");
-    }
-
-    let functions = FUNCTIONS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-    let mut calls: HashMap<usize, Calls> = HashMap::new();
-    for &address in LOGS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        // SAFETY: the runtime is shutting down; the logs are never freed.
-        let log = unsafe { &*(address as *const ThreadLog) };
-        let _ = writeln!(
-            text,
-            "thread {} enters {} leaves {} unwinds {} throws {} wraps {}",
-            log.index, log.enters, log.leaves, log.unwinds, log.throws, log.wraps
-        );
-        if log.wraps == 0 {
-            decode(&log.buffer[..log.position], &mut calls);
-        }
-    }
-
-    let mut rows: Vec<_> = calls.into_iter().collect();
-    rows.sort_by_key(|(function, _)| functions.get(function).cloned());
-    for (function, c) in rows {
-        let (module, token) =
-            functions.get(&function).cloned().unwrap_or_else(|| (String::from("?"), 0));
-        let _ = writeln!(
-            text,
-            concat!(
-                "function {} {:#010x} enters {} leaves {} unwinds {} tailcalls {} ",
-                "throws {} arguments {} returned {}"
-            ),
-            module,
-            token,
-            c.enters,
-            c.leaves,
-            c.unwinds,
-            c.tailcalls,
-            c.throws,
-            hex(c.arguments.as_deref()),
-            hex(c.returned.as_deref())
-        );
-    }
-
-    if let Ok(mut file) = std::fs::File::create(&path) {
-        let _ = file.write_all(text.as_bytes());
-    }
-}
-
-fn decode(mut bytes: &[u8], calls: &mut HashMap<usize, Calls>) {
-    while bytes.len() >= HEADER && bytes[0] != 0 {
-        let kind = bytes[0];
-        let length = bytes[1] as usize;
-        let function = u64::from_le_bytes(bytes[2..10].try_into().unwrap()) as usize;
-        let payload = &bytes[HEADER..HEADER + length];
-        bytes = &bytes[HEADER + length..];
-        // A throw outside every recorded frame belongs to no recorded function.
-        if function == 0 {
-            continue;
-        }
-
-        let entry = calls.entry(function).or_default();
-        match kind {
-            EVENT_ENTER => {
-                entry.enters += 1;
-                entry.arguments.get_or_insert_with(|| payload.to_vec());
-            }
-            EVENT_LEAVE => {
-                entry.leaves += 1;
-                entry.returned.get_or_insert_with(|| payload.to_vec());
-            }
-            EVENT_UNWIND => entry.unwinds += 1,
-            EVENT_TAILCALL => entry.tailcalls += 1,
-            EVENT_THROW => entry.throws += 1,
-            _ => {}
-        }
-    }
-}
-
-fn hex(bytes: Option<&[u8]>) -> String {
-    match bytes {
-        None => String::from("-"),
-        Some([]) => String::from("none"),
-        Some(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+pub fn caught(function: usize) {
+    let state = state();
+    state.unwinding = None;
+    if let Some(&frame) = state.frames.last().filter(|f| f.id == function) {
+        let mut event = Event::new(EVENT_CATCH, frame.index);
+        let depth = state.frames.len();
+        state.write(event.finish(), depth);
     }
 }

@@ -1144,6 +1144,11 @@ internal sealed partial class SmokeTest
         if (problem is null && stall > stallLimit.TotalMilliseconds)
         {
             problem = $"the UI thread stalled for {stall:0} ms (over {stallLimit.TotalMilliseconds:0} ms for its {(firstRun ? "first" : "a later")} run; the GC paused {gcPause:0} ms of the run{(gc is null ? string.Empty : ": " + gc)}; it ran {_sweepStall.JobOfMax ?? "unsampled"}{(_sweepStall.CpuOfMax is { } cpu ? "; " + cpu : string.Empty)}{SweepStallStacks(command.Id, entry)})";
+
+            // The memory and swap at a stall: the Intel Mac's UI thread waited 31 s with its kernel stack swapped out,
+            // blocked on the window server and its render thread on the GPU, whose submissions macOS had been ignoring
+            // since a step 40 minutes before, and the job keeps no memory samples (run 49070203629).
+            problem += $" (the machine: {await Task.Run(MachineState).ConfigureAwait(true)})";
         }
 
         var unclosed = await CleanUpSweepAsync(before, saw).ConfigureAwait(true);

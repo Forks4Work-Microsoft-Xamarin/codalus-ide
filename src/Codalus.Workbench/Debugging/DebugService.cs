@@ -636,12 +636,13 @@ public sealed partial class DebugService : IAsyncDisposable
     /// <paramref name="cancellationToken"/> is cancelled (its start failed).
     /// </summary>
     /// <param name="project">The app's project, for Hot Reload (M68d): null, every project counts as running.</param>
-    public Task LaunchWaitingAsync(string name, string waitFolder, CancellationToken cancellationToken, string? project = null) =>
+    /// <param name="outputFolder">Where the app's build went, relative to each project's folder (<see cref="DebugProcess.OutputFolder"/>).</param>
+    public Task LaunchWaitingAsync(string name, string waitFolder, CancellationToken cancellationToken, string? project = null, string? outputFolder = null) =>
         StartAsync(
             async ct => await StartCoreClrAdapterAsync(ct).ConfigureAwait(false),
             adapter => adapter.LaunchAsync(WaitingArguments(name, waitFolder), DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
             attached: false,
-            [new DebugProcess(name, null, DebugProcess.Launched, null) { Project = project }],
+            [new DebugProcess(name, null, DebugProcess.Launched, null) { Project = project, OutputFolder = outputFolder }],
             cancellationToken);
 
     /// <summary>

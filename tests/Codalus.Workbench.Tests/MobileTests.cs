@@ -92,7 +92,7 @@ public sealed class MobileTests : IDisposable
     }
 
     [Fact]
-    public void A_CoreClr_app_is_debugged_in_a_simulator_on_an_iphone_and_on_a_running_android_device_and_nowhere_else_yet()
+    public void A_CoreClr_app_is_debugged_in_a_simulator_on_an_iphone_on_a_running_android_device_and_on_mac_catalyst()
     {
         // ADR 0115: .NET 11's mobile workloads set UseMonoRuntime to false; the Mono debugger would wait for a runtime
         // that never connects.
@@ -104,7 +104,7 @@ public sealed class MobileTests : IDisposable
         var simulator = new MobileDevice("8A1F", "iPhone 16", MobilePlatform.iOS, MobileDeviceKind.Simulator, true);
         Assert.True(MobileTargets.DebugsCoreClr("net11.0-ios", simulator));
         Assert.True(MobileTargets.DebugsCoreClr("net11.0-ios", new MobileDevice("0000", "Phone", MobilePlatform.iOS, MobileDeviceKind.Device, true))); // the in-app debugger, ADR 0117
-        Assert.False(MobileTargets.DebugsCoreClr("net11.0-maccatalyst", null));
+        Assert.True(MobileTargets.DebugsCoreClr("net11.0-maccatalyst", null)); // F5's own build (M68d)
 
         // ADR 0116: on Android the debugger runs on the device, so it has to be up (F5 starts an emulator first).
         Assert.True(MobileTargets.DebugsCoreClr("net11.0-android", new MobileDevice("emulator-5554", "Pixel 8", MobilePlatform.Android, MobileDeviceKind.Emulator, true)));
@@ -115,6 +115,44 @@ public sealed class MobileTests : IDisposable
         Assert.Equal(
             ["-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS=/tmp/d/Hook.dll;--setenv=CODALUS_DEBUG_WAIT=/tmp/d/wait;--setenv=DOTNET_MODIFIABLE_ASSEMBLIES=debug\""],
             MobileTargets.CoreClrDebugArguments("/tmp/d/Hook.dll", "/tmp/d/wait"));
+    }
+
+    [Fact]
+    public void F5_on_mac_catalyst_runs_an_untrimmed_build_of_its_own_with_the_hook_in_the_apps_container()
+    {
+        // M68d (ADR 0115's findings): a trimmed Debug build has no netstandard.dll for the hook, a sandboxed app reads
+        // only its container, and an untrimmed build over a trimmed one fails.
+        var project = Project(Path.Combine(_dir, "App", "App.csproj"), maui: true, "net11.0-maccatalyst");
+        var hook = Path.Combine(_dir, "ide", "Codalus.Debugging.StartupHook.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllText(hook, "hook");
+        var home = Path.Combine(_dir, "home");
+        var service = new MobileService(PlatformKind.MacOS, new AndroidToolchain(PlatformKind.MacOS, _ => null, _dir), (_, _, _, _) => Task.FromResult((1, "unexpected")), (_, _, _) => false);
+
+        var (run, wait, folder) = service.MacCatalystDebugPlan("dotnet", project, "net11.0-maccatalyst", null, hook, "com.contoso.app", home);
+
+        var container = Path.Combine(home, "Library", "Containers", "com.contoso.app", "Data", "tmp");
+        Assert.Equal(container, Path.GetDirectoryName(folder));
+        Assert.Equal(Path.Combine(folder, "wait"), wait);
+        Assert.True(Directory.Exists(wait));
+        var copy = Path.Combine(folder, "Codalus.Debugging.StartupHook.dll");
+        Assert.Equal("hook", File.ReadAllText(copy));
+        Assert.Equal(
+            [
+                "run", "--project", project.Path, "-f", "net11.0-maccatalyst",
+                "-p:MtouchLink=None",
+                "-p:IntermediateOutputPath=obj/Debug/codalus-debug/",
+                "-p:OutputPath=bin/Debug/codalus-debug/",
+                "-p:OpenNewInstance=true",
+                "-p:OpenWaitForExit=true",
+                "-e", "DOTNET_STARTUP_HOOKS=" + copy,
+                "-e", "CODALUS_DEBUG_WAIT=" + wait,
+                "-e", "DOTNET_MODIFIABLE_ASSEMBLIES=debug",
+            ],
+            run.ArgumentList);
+        Assert.Equal(Path.Combine(_dir, "App"), run.WorkingDirectory);
+        Assert.Contains("-c Release", string.Join(' ', MobileTargets.MacCatalystDebugArguments(project.Path, "net11.0-maccatalyst", "Release", copy, wait)), StringComparison.Ordinal);
+        Assert.Equal("bin/Release/codalus-debug", MobileTargets.MacCatalystBuildFolder("Release"));
     }
 
     [Fact]

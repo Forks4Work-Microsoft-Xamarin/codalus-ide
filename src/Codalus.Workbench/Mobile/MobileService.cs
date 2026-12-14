@@ -499,6 +499,22 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
     }
 
     /// <summary>
+    /// The plan that builds and starts a CoreCLR Mac Catalyst app held for the Codalus debugger (M68d,
+    /// <see cref="MobileTargets.MacCatalystDebugArguments"/>), and the folder its startup hook reports in: the hook is
+    /// copied into a new folder of the app's container (<paramref name="bundleId"/>'s, under <paramref name="home"/>),
+    /// <c>Folder</c>, the caller's to remove when the session ends.
+    /// </summary>
+    public (LaunchPlan Run, string WaitFolder, string Folder) MacCatalystDebugPlan(string dotnet, ProjectInfo project, string framework, string? configuration, string hook, string bundleId, string home)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(MobileTargets.MacCatalystContainerTemp(home, bundleId), "codalus-debug-" + Guid.NewGuid().ToString("N")[..12])).FullName;
+        var wait = Directory.CreateDirectory(Path.Combine(folder, "wait")).FullName;
+        var copy = Path.Combine(folder, Path.GetFileName(hook));
+        File.Copy(hook, copy, overwrite: true);
+        var arguments = MobileTargets.MacCatalystDebugArguments(project.Path, framework, configuration, copy, wait);
+        return (new LaunchPlan(dotnet, string.Join(' ', arguments.Select(Quote)), Path.GetDirectoryName(project.Path)!, AndroidEnvironment(null), null) { ArgumentList = arguments }, wait, folder);
+    }
+
+    /// <summary>
     /// The plan that builds, deploys and starts a CoreCLR app on a running Android device or emulator, held by the
     /// debugger's startup hook in <paramref name="waitFolder"/> on the device (ADR 0116).
     /// </summary>

@@ -37,6 +37,7 @@ public static class RemoteMethods
     public const string CreateDirectory = "fs/createDirectory";
     public const string Delete = "fs/delete";
     public const string Rename = "fs/rename";
+    public const string Digest = "fs/digest";
     public const string Watch = "fs/watch";
     public const string Unwatch = "fs/unwatch";
     public const string Changed = "fs/changed";
@@ -105,6 +106,15 @@ public sealed record DeleteParams(string Path, bool Recursive);
 
 public sealed record RenameParams(string Source, string Target, bool Overwrite);
 
+/// <summary>A folder's files for a sync (M68c): every file under <see cref="Path"/>, but not in folders named in <see cref="Exclude"/>.</summary>
+public sealed record DigestParams(string Path, IReadOnlyList<string> Exclude);
+
+/// <summary>A file of a digest: its path relative to the folder (with <c>/</c>), its size, and its content's SHA-256 (lowercase hex).</summary>
+public sealed record FileDigest(string Path, long Size, string Sha256);
+
+/// <summary>The folder's files; none when it doesn't exist.</summary>
+public sealed record DigestResult(IReadOnlyList<FileDigest> Files);
+
 public sealed record WatchParams(int Id, string Path, bool Recursive);
 
 public sealed record UnwatchParams(int Id);
@@ -143,6 +153,8 @@ public sealed record EmptyResult;
 [JsonSerializable(typeof(ReadDirectoryResult))]
 [JsonSerializable(typeof(DeleteParams))]
 [JsonSerializable(typeof(RenameParams))]
+[JsonSerializable(typeof(DigestParams))]
+[JsonSerializable(typeof(DigestResult))]
 [JsonSerializable(typeof(WatchParams))]
 [JsonSerializable(typeof(UnwatchParams))]
 [JsonSerializable(typeof(FileChangesParams))]

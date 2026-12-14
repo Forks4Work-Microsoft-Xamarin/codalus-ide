@@ -91,7 +91,7 @@ public sealed partial class ShellHost
         Locals = new VariablesViewModel(Debugger, autos: false, LineText);
         Autos = new VariablesViewModel(Debugger, autos: true, LineText);
         Watch = new WatchViewModel(Debugger);
-        CallStack = new CallStackViewModel(Debugger, (path, line) => OpenFileAsync(path, preview: false, new Position(Math.Max(0, line - 1), 0)));
+        CallStack = new CallStackViewModel(Debugger, (path, line) => OpenFileAsync(path, preview: false, new Position(Math.Max(0, line - 1), 0)), OpenLibrarySourceAsync);
         DebugConsole = new DebugConsoleViewModel(Debugger, DebugConsoleChannels, EditorFont);
         BreakpointList = new BreakpointsViewModel(Debugger, (path, line) => OpenFileAsync(path, preview: false, new Position(Math.Max(0, line - 1), 0)));
         VariableActions.AddWatch = expression => AddWatchAsync(expression);
@@ -528,7 +528,8 @@ public sealed partial class ShellHost
     /// <summary>F9: toggles a breakpoint on the caret's line of the active editor.</summary>
     public void ToggleBreakpoint()
     {
-        if (ActiveEditor is { Controller: { } controller } editor && !editor.Model.IsReadOnly)
+        // A library's kept source is read-only, and its lines take breakpoints (M68a).
+        if (ActiveEditor is { Controller: { } controller } editor && (!editor.Model.IsReadOnly || IsLibrarySource(editor.Model.Path)))
         {
             Debugger.Breakpoints.Toggle(editor.Model.Path, controller.Editor.TextArea.Caret.Line);
         }
@@ -730,7 +731,13 @@ public sealed partial class ShellHost
         // Through the file system that holds it: a remote window's sources are the server's (M21).
         if (Debugger.SelectedFrame is { Source.Path: { } path } frame && await SourceExistsAsync(path).ConfigureAwait(true))
         {
+            NoteLibrarySource(frame.Source);
             await OpenFileAsync(path, preview: false, new Position(Math.Max(0, frame.Line - 1), Math.Max(0, frame.Column - 1))).ConfigureAwait(true);
+        }
+        else if (Debugger.SelectedFrame is { } library && stop.ThrownAt is null && !Debugger.JustMyCode && Debugger.LibrarySources is not null)
+        {
+            // Stepped into a library without its source, Just My Code off (M68a): its Source Link source, or decompiled.
+            await OpenLibrarySourceAsync(library).ConfigureAwait(true);
         }
         else if (stop.ThrownAt is { } site)
         {

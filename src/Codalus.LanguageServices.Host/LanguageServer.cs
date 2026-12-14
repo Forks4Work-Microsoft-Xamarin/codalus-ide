@@ -251,6 +251,7 @@ internal sealed class LanguageServer : IAsyncDisposable
             SymbolIndexFeature.IndexAsync(_workspace.CurrentSolution, _workspace.MiscellaneousProjectId, p.Uris, ct));
         _connection.OnRequest(Methods.ExternalSymbols, json.ExternalSymbolsParams, json.SymbolInformationArray, (p, ct) =>
             SymbolIndexFeature.ExternalAsync(_workspace.CurrentSolution, _workspace.MiscellaneousProjectId, p.Query, p.Limit, ct));
+        _connection.OnRequest(Methods.DecompileModule, json.DecompileModuleParams, json.DecompileModuleResult, (p, ct) => Task.Run(() => ModuleDecompiler.Decompile(p, ct), ct));
         _connection.OnRequest(Methods.MetadataText, json.MetadataTextParams, json.MetadataText, (p, _) => Task.FromResult(MetadataFeature.Text(p.TextDocument.Uri)!));
         OnDocument(Methods.SourceGeneratedText, json.SourceGeneratedTextParams, json.SourceGeneratedText, p => p.TextDocument,
             (document, _, ct) => GeneratedTextAsync(document, ct), null);

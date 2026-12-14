@@ -182,6 +182,7 @@ With the MAUI workload installed, File → New Project lists **.NET MAUI App**, 
 
 - Debugging Mono apps on iPhones and iPads, and debugging .NET 11 apps on CoreCLR on Mac Catalyst.
 - [Step Back](debugging.md#step-back) in Android, iOS and Mac Catalyst apps: only programs the debugger starts on this machine are recorded.
+- [Library code](debugging.md#library-code) without its source in Android and iOS apps (embedded sources, Source Link and decompiled modules are for programs on this machine).
 - A XAML previewer and XAML Hot Reload for MAUI: no open-source ones exist.
 - Changing an emulator's device profile after it's created (create a new one), and the log of a physical iPhone or iPad.
 - Running the Windows target from Linux and macOS (through a Windows machine), and breakpoints in a packaged Windows app's start-up code.

@@ -107,7 +107,7 @@ internal static class Recorder
             try
             {
                 using var info = ClrModuleInfo.Open(file);
-                if (info.Metadata.IsAssembly && info is { HasSymbols: true, IsOptimized: false })
+                if (info.Metadata.IsAssembly && info is { IsUserModule: true })
                 {
                     result.Add(Path.GetFileNameWithoutExtension(file));
                 }

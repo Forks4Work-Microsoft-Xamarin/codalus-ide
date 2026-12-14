@@ -111,8 +111,10 @@ public sealed class GitChangesRowsTests
         top.MouseMove(at);
         for (var i = 0; i < clicks; i++)
         {
-            top.MouseDown(at, MouseButton.Left);
-            top.MouseUp(at, MouseButton.Left);
+            // The headless window's own input, back to back: the MouseDown and MouseUp extensions run the dispatcher's
+            // jobs between presses, so under load a double-click's second press came past the double-click time and
+            // counted as a first (a full local run of the module, docs/ci-flakes.md).
+            ShellFixture.RawClick(top, at);
         }
 
         ShellFixture.Pump();

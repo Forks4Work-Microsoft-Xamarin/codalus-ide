@@ -49,6 +49,7 @@
   - launch (F5) and attach
   - breakpoints with conditions, hit counts and logpoints
   - stepping and threads, and Step Back through the calls your code made before a stop, with their arguments and returned values, and the Timeline of them
+  - library code without its source, from its PDB's embedded source, Source Link or decompiled, stepped through line by line and with breakpoints
   - Call Stack, Locals, Autos, Watch, data tips, a Debug Console, and exception settings
   - Run to Cursor and Run to Click; function, temporary and dependent breakpoints with labels, import and export; QuickWatch and editing values; Text, JSON, XML and HTML visualizers; PerfTips; the Threads and Modules windows
 - **Git** through the git CLI:

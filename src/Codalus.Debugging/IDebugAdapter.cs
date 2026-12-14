@@ -106,6 +106,12 @@ public interface IDebugAdapter : IAsyncDisposable
     /// </summary>
     Task<bool> LoadSymbolsAsync(string moduleId, CancellationToken cancellationToken) => Task.FromResult(false);
 
+    /// <summary>
+    /// A library frame's source when the program's files don't have it (<see cref="Capabilities.SupportsFrameSources"/>,
+    /// M68a); null from a debugger that doesn't say.
+    /// </summary>
+    Task<FrameSourceResponse?> FrameSourceAsync(int frameId, CancellationToken cancellationToken) => Task.FromResult<FrameSourceResponse?>(null);
+
     /// <summary>A frame's registers (<see cref="Capabilities.SupportsRegisters"/>).</summary>
     Task<RegisterValue[]> RegistersAsync(int frameId, CancellationToken cancellationToken) => Task.FromResult<RegisterValue[]>([]);
 

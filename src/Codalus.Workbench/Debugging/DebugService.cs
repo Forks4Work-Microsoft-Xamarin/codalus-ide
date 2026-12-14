@@ -415,7 +415,7 @@ public sealed class DebugService : IAsyncDisposable
     public NetFxDebugArguments DesktopClrArguments(LaunchPlan plan, bool newConsole) =>
         new(plan.FileName, [.. plan.SplitArguments()], plan.WorkingDirectory, new Dictionary<string, string>(plan.Environment), JustMyCode: JustMyCode, EnableStepFiltering: StepFiltering, NewConsole: newConsole,
             ClientViews: CollectionViews.ViewedTypes,
-            Symbols: Symbols?.Invoke());
+            Symbols: Symbols?.Invoke()) { LibrarySources = LibrarySources, SourceLink = SourceLink?.Invoke() ?? false };
 
     /// <summary>
     /// Whether a stop in one of several startup projects' programs pauses the others (M58, <c>debug.breakAllProcesses</c>),
@@ -669,7 +669,7 @@ public sealed class DebugService : IAsyncDisposable
 
     /// <summary>The Codalus debugger's launch arguments for a program that reports in <paramref name="waitFolder"/>.</summary>
     internal NetFxDebugArguments WaitingArguments(string name, string waitFolder) =>
-        new(name, JustMyCode: JustMyCode, EnableStepFiltering: StepFiltering, Name: ".NET", Type: "coreclr", ClientViews: CollectionViews.ViewedTypes, Symbols: Symbols?.Invoke()) { WaitFolder = waitFolder };
+        new(name, JustMyCode: JustMyCode, EnableStepFiltering: StepFiltering, Name: ".NET", Type: "coreclr", ClientViews: CollectionViews.ViewedTypes, Symbols: Symbols?.Invoke()) { WaitFolder = waitFolder, LibrarySources = LibrarySources, SourceLink = SourceLink?.Invoke() ?? false };
 
     /// <summary>Starts <paramref name="plan"/> under the debugger. Throws when no adapter is installed or the launch fails.</summary>
     public Task LaunchAsync(LaunchPlan plan, CancellationToken cancellationToken) =>
@@ -1336,7 +1336,7 @@ public sealed class DebugService : IAsyncDisposable
             index = await StartOrJoinAsync(
                 process.Name,
                 ct => StartDesktopClrAdapterAsync(ct, Is32BitDesktopClrProcess(processId), IsX64DesktopClrProcessOnArm64(processId)),
-                adapter => adapter.AttachAsync(new NetFxDebugArguments(ProcessId: processId, JustMyCode: JustMyCode, EnableStepFiltering: StepFiltering, Request: "attach", ClientViews: CollectionViews.ViewedTypes, Symbols: Symbols?.Invoke()), DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
+                adapter => adapter.AttachAsync(new NetFxDebugArguments(ProcessId: processId, JustMyCode: JustMyCode, EnableStepFiltering: StepFiltering, Request: "attach", ClientViews: CollectionViews.ViewedTypes, Symbols: Symbols?.Invoke()) { LibrarySources = LibrarySources, SourceLink = SourceLink?.Invoke() ?? false }, DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
                 attached: true,
                 process,
                 cancellationToken).ConfigureAwait(false);
@@ -2690,6 +2690,76 @@ public sealed class DebugService : IAsyncDisposable
     /// </summary>
     public Func<Codalus.Debugging.Symbols.SymbolOptions?>? Symbols { get; set; }
 
+    /// <summary>
+    /// Where the Codalus debugger keeps library sources on this machine (M68a: embedded, downloaded through Source Link,
+    /// decompiled); the shell sets it to the user's cache folder. Null: library frames get no source. Local sessions
+    /// only: TODO(issue): remote, container and device sessions, through <c>codalus-server</c>.
+    /// </summary>
+    public string? LibrarySources { get; set; }
+
+    /// <summary>Whether library sources may be downloaded through their PDBs' Source Link (the setting <c>navigation.sourceLink</c>, read at each start).</summary>
+    public Func<bool>? SourceLink { get; set; }
+
+    /// <summary>
+    /// Decompiles a module whole into a PDB at a path (M68a: the C# language host's <c>codalus/decompileModule</c>); the
+    /// shell sets it. Returns why it couldn't, or null when the PDB is there.
+    /// </summary>
+    public Func<string, string, CancellationToken, Task<string?>>? DecompileModule { get; set; }
+
+    /// <summary>
+    /// A library frame's source (M68a): the file and statement the Codalus debugger has for it, decompiling the module
+    /// first when it has nothing else (through <see cref="DecompileModule"/>). Null with the reason when there's none.
+    /// </summary>
+    public async Task<(FrameSourceResponse? Source, string? Reason)> FrameSourceAsync(StackFrame frame, CancellationToken cancellationToken)
+    {
+        if (_adapter is not { } adapter || State != DebugState.Stopped)
+        {
+            return (null, Localizer.Get("msg.debugService.noDebugSession", "There's no debug session."));
+        }
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _session.Token);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (await adapter.FrameSourceAsync(frame.Id, linked.Token).ConfigureAwait(false) is not { } answer)
+                {
+                    return (null, Localizer.Get("msg.debugService.noLibrarySources", "This debugger doesn't show library code without its source (the Codalus debugger does, on this machine)."));
+                }
+
+                if (answer.Path is not null)
+                {
+                    return (answer, null);
+                }
+
+                if (answer.DecompileModule is not { } module || answer.DecompileTo is not { } pdb || attempt > 0)
+                {
+                    return (null, answer.Reason ?? Localizer.Get("msg.debugService.noSourceForFrame", "There's no source for this frame."));
+                }
+
+                if (DecompileModule is not { } decompile)
+                {
+                    return (null, Localizer.Get("msg.debugService.cantDecompile", "Library code can't be decompiled here."));
+                }
+
+                if (await decompile(module, pdb, linked.Token).ConfigureAwait(false) is { } problem)
+                {
+                    return (null, problem);
+                }
+            }
+
+            return (null, Localizer.Get("msg.debugService.noSourceForFrame", "There's no source for this frame."));
+        }
+        catch (DapException ex)
+        {
+            return (null, ex.Message);
+        }
+        catch (Exception ex) when (ex is DapConnectionLostException or OperationCanceledException)
+        {
+            return (null, null);
+        }
+    }
+
     /// <summary>Whether the session's debugger looks symbols up on demand (the Codalus debugger).</summary>
     public bool CanLoadSymbols => _adapter is { } adapter && State != DebugState.Idle && adapter.Adapters.Any(a => a.Capabilities.SupportsSymbolLoading);
 
@@ -3257,7 +3327,12 @@ public sealed class DebugService : IAsyncDisposable
 
             SelectedThreadId = threadId;
             Frames = frames;
-            SelectedFrame = frames.FirstOrDefault(f => f.Source?.Path is not null) ?? (frames.Length > 0 ? frames[0] : null);
+
+            // A step into a library without its source, Just My Code off (M68a): that frame, which the shell opens from
+            // the library's kept source or decompiled; elsewhere the innermost frame that has a file.
+            SelectedFrame = stopped.Reason == "step" && !JustMyCode && LibrarySources is not null && frames is [var library, ..] && library.Source?.Path is null
+                ? frames[0]
+                : frames.FirstOrDefault(f => f.Source?.Path is not null) ?? (frames.Length > 0 ? frames[0] : null);
             var thrownAt = stopped.Reason == "exception" ? await ThrowSiteAsync(SelectedFrame, exception, _session.Token).ConfigureAwait(false) : null;
             var info = new StopInfo(stopped.Reason, threadId, stopped.Description ?? stopped.Text, exception, elapsed, thrownAt);
             CurrentStop = info;

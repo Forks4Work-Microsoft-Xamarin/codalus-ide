@@ -105,6 +105,17 @@ public sealed record MetadataText(string Text, string AssemblyName, string TypeN
     public string? SourcePath { get; init; }
 }
 
+/// <summary>
+/// <c>codalus/decompileModule</c> (M68a): <see cref="Module"/> decompiled whole into C#, written as a portable PDB at
+/// <see cref="Pdb"/> whose documents embed the decompiled text and whose sequence points map the module's IL to it.
+/// The debugger reads it as the module's symbols. A PDB already at <see cref="Pdb"/> is kept (it's named by the
+/// module's identity).
+/// </summary>
+public sealed record DecompileModuleParams(string Module, string Pdb);
+
+/// <summary>The PDB written (or kept: <see cref="Kept"/>), its number of documents, and how long the decompiler took.</summary>
+public sealed record DecompileModuleResult(string Pdb, bool Kept, int Documents, long Milliseconds);
+
 public static class MetadataOrigins
 {
     public const string Decompiled = "decompiled";

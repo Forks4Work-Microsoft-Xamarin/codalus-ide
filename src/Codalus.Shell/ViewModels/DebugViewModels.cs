@@ -1051,13 +1051,16 @@ public sealed class CallStackViewModel : ObservableObject
 
     private readonly DebugService _debugger;
     private readonly Func<string, int, Task> _open;
+    private readonly Func<StackFrame, Task>? _librarySource;
     private DapThread? _selectedThread;
     private bool _syncing;
 
-    public CallStackViewModel(DebugService debugger, Func<string, int, Task> open)
+    /// <param name="librarySource">Opens a frame without a source file (M68a): its library source, downloaded or decompiled.</param>
+    public CallStackViewModel(DebugService debugger, Func<string, int, Task> open, Func<StackFrame, Task>? librarySource = null)
     {
         _debugger = debugger;
         _open = open;
+        _librarySource = librarySource;
         debugger.Stopped += (_, _) => Ui.Post(Refresh);
         debugger.FrameChanged += (_, _) => Ui.Post(Refresh);
         debugger.StateChanged += (_, _) => Ui.Post(Refresh);
@@ -1131,6 +1134,11 @@ public sealed class CallStackViewModel : ObservableObject
         _debugger.SelectFrame(row.Frame);
         if (row.Frame.Source?.Path is not { } path)
         {
+            if (_librarySource is { } librarySource)
+            {
+                await librarySource(row.Frame).ConfigureAwait(true);
+            }
+
             return;
         }
 

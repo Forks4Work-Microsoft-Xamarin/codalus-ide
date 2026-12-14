@@ -604,6 +604,10 @@ public sealed class LanguageHostClient : IAsyncDisposable
     public async Task<SymbolInformation[]> ExternalSymbolsAsync(string query, int limit, CancellationToken cancellationToken) =>
         await InvokeNullable(Methods.ExternalSymbols, new ExternalSymbolsParams(query, limit), ProtocolJsonContext.Default.ExternalSymbolsParams, ProtocolJsonContext.Default.SymbolInformationArray, cancellationToken).ConfigureAwait(false) ?? [];
 
+    /// <summary><c>codalus/decompileModule</c> (M68a): a module decompiled whole into a PDB with the decompiled text, for the debugger.</summary>
+    public Task<DecompileModuleResult> DecompileModuleAsync(string module, string pdb, CancellationToken cancellationToken) =>
+        Invoke(Methods.DecompileModule, new DecompileModuleParams(module, pdb), ProtocolJsonContext.Default.DecompileModuleParams, ProtocolJsonContext.Default.DecompileModuleResult, cancellationToken);
+
     public Task<MetadataText?> MetadataTextAsync(string uri, CancellationToken cancellationToken) =>
         InvokeNullable(Methods.MetadataText, new MetadataTextParams(new TextDocumentIdentifier(uri)), ProtocolJsonContext.Default.MetadataTextParams, ProtocolJsonContext.Default.MetadataText, cancellationToken);
 

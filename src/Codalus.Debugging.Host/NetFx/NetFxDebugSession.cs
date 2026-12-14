@@ -298,6 +298,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     SupportsSetVariable = true,
                     SupportTerminateDebuggee = true,
                     SupportsDataBreakpoints = DataBreakpointsSupported,
+                    SupportsFrameSources = true,
                     // Step Back only once a launch is recorded: the capabilities event below turns it on.
                     ExceptionBreakpointFilters =
                     [
@@ -363,6 +364,8 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                 return JsonSerializer.SerializeToElement(WriteMemory(Read(arguments, json.WriteMemoryArguments)!), json.WriteMemoryResponse);
             case "disassemble":
                 return JsonSerializer.SerializeToElement(new DisassembleResponse(Disassemble(Read(arguments, json.DisassembleArguments)!)), json.DisassembleResponse);
+            case FrameSourceCommand:
+                return JsonSerializer.SerializeToElement(await FrameSourceAsync(Read(arguments, json.FrameSourceArguments)!.FrameId).ConfigureAwait(false), json.FrameSourceResponse);
             case LoadSymbolsCommand:
                 LoadSymbols(Read(arguments, json.LoadSymbolsArguments)!.ModuleId);
                 return null;
@@ -791,6 +794,8 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         _stopAtEntry = !attach && arguments.StopAtEntry;
         _stepFiltering = arguments.EnableStepFiltering;
         _sourcesOnClient = arguments.SourcesOnClient;
+        _librarySources = arguments.LibrarySources;
+        _sourceLink = arguments.SourceLink;
         _clientViews = new HashSet<string>(arguments.ClientViews ?? [], StringComparer.Ordinal);
         if (arguments.Symbols is { } symbols && (symbols.SearchPaths.Count > 0 || symbols.Servers.Count > 0))
         {
@@ -1092,8 +1097,36 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             }
         }
 
-        // Just My Code: the user's code is what has symbols and isn't optimized.
-        var userCode = info is { HasSymbols: true, IsOptimized: false };
+        // Decompiled in an earlier session (M68a): its PDB, kept by the module's identity, is read now, so breakpoints set
+        // in its decompiled files bind as it loads.
+        if (info is { HasSymbols: false } && module.Path.Length > 0 && DecompiledPdb(info) is { } decompiledPdb && File.Exists(decompiledPdb))
+        {
+            try
+            {
+                var decompiled = ClrModuleInfo.Open(module.Path, decompiledPdb, DecompiledStatus, decompiled: true);
+                if (decompiled.HasSymbols)
+                {
+                    info.Dispose();
+                    info = decompiled;
+                }
+                else
+                {
+                    decompiled.Dispose();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+            {
+                log.WriteLine($"The decompiled symbols of {Path.GetFileName(module.Path)}: {ex.Message}");
+            }
+        }
+
+        if (info is not null)
+        {
+            info.LibrarySources = _librarySources;
+        }
+
+        // Just My Code: the user's code is what has symbols (not a decompilation's) and isn't optimized.
+        var userCode = info is { IsUserModule: true };
         // A recorded program (M67a) has a profiler, so the runtime refuses the debugger's flags (CanSetEnCBits): its modules
         // take edits because it was launched with DOTNET_MODIFIABLE_ASSEMBLIES=debug, which the runtime reads at their load.
         if (userCode && debugger is CoreClr.DbgShimDebugger && _recording is null && !_process!.EnableEditAndContinue(module))
@@ -1214,7 +1247,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     }
 
     /// <summary>A lookup's end: the PDB found replaces the module's symbols (breakpoints in its files bind), and the Modules window hears what happened.</summary>
-    private void ApplySymbols(IClrModule module, Codalus.Debugging.Symbols.SymbolResult result)
+    private void ApplySymbols(IClrModule module, Codalus.Debugging.Symbols.SymbolResult result, bool decompiled = false)
     {
         ClrModuleInfo? loaded = null;
         var status = result.Status;
@@ -1227,11 +1260,12 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             }
 
             var current = _modules[index].Info;
-            if (result.PdbPath is { } pdb && !current.HasSymbols)
+            if (result.PdbPath is { } pdb && (!current.HasSymbols || decompiled))
             {
                 try
                 {
-                    loaded = ClrModuleInfo.Open(module.Path, pdb, result.Status);
+                    loaded = ClrModuleInfo.Open(module.Path, pdb, result.Status, decompiled);
+                    loaded.LibrarySources = _librarySources;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException)
                 {
@@ -1271,7 +1305,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                 status,
                 current.PdbPath,
                 IsOptimized: current.IsOptimized,
-                IsUserCode: current is { HasSymbols: true, IsOptimized: false })), DapJsonContext.Default.ModuleEvent);
+                IsUserCode: current.IsUserModule)), DapJsonContext.Default.ModuleEvent);
         }
     }
 
@@ -2254,7 +2288,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             ReadReturnValue(thread, frame, info);
         }
 
-        var userCode = info is { HasSymbols: true } && !info.IsOptimized && !info.IsNonUserCode(frame.MethodToken);
+        var userCode = info is { IsUserModule: true } && !info.IsNonUserCode(frame.MethodToken);
         if (step.Kind == ClrStepKind.Into && info is not null && info.MethodHasAttribute(frame.MethodToken, "System.Runtime.CompilerServices.AsyncStateMachineAttribute") && frame.Il() is { Length: > 0 } kickoff)
         {
             // Into an async method built as a state machine (M61): this is its kickoff, compiler code that is
@@ -2639,7 +2673,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     }
 
     private bool IsUserCode(IClrFrame? frame) =>
-        frame?.Module is { } module && Types.Info(module) is { HasSymbols: true, IsOptimized: false } info && !info.IsNonUserCode(frame.MethodToken);
+        frame?.Module is { } module && Types.Info(module) is { IsUserModule: true } info && !info.IsNonUserCode(frame.MethodToken);
 
     private static bool IsFiltered(ClrMethodInfo method) =>
         method.IsSpecialName && (method.Name.StartsWith("get_", StringComparison.Ordinal) || method.Name.StartsWith("set_", StringComparison.Ordinal) || method.Name.StartsWith("op_", StringComparison.Ordinal));
@@ -2800,12 +2834,19 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                 // In a container or on another machine the sources are the client's (its build's paths, which it maps):
                 // asked of this machine, every frame had none and the editor never showed the stop (a rootless podman
                 // container in WSL, ContainerShellTests; CI passed only because its shard had no bundle, so netcoredbg ran).
-                var hasSource = file is { Length: > 0 } && (_sourcesOnClient || File.Exists(file));
-                var userCode = info is { HasSymbols: true, IsOptimized: false } && !info.IsNonUserCode(frame.MethodToken);
+                string? origin = null;
+                if (file is { Length: > 0 } && !_sourcesOnClient && !OnDisk(file) && info is not null && KeptSource(info, file) is var (kept, keptOrigin))
+                {
+                    // A library's document the program's files don't have (M68a): its PDB's embedded text, kept on disk.
+                    (file, origin) = (kept, keptOrigin);
+                }
+
+                var hasSource = file is { Length: > 0 } && (_sourcesOnClient || OnDisk(file));
+                var userCode = info is { IsUserModule: true } && !info.IsNonUserCode(frame.MethodToken);
                 result.Add(new StackFrame(
                     id,
                     name,
-                    hasSource ? new Source(Path.GetFileName(file), file) : null,
+                    hasSource ? new Source(Path.GetFileName(file), file) { Origin = origin } : null,
                     hasSource ? point!.Value.StartLine : 0,
                     hasSource ? Math.Max(1, point!.Value.StartColumn) : 0,
                     hasSource ? point!.Value.EndLine : null,

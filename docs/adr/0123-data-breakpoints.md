@@ -1,6 +1,6 @@
 # 0123. Data breakpoints
 
-- **Status:** proposed (2026-12-14; M68's data-breakpoint spike, for D60 (1)). The spike is built; its Windows x64 result comes from CI, and D60 is settled at M68's plan with it
+- **Status:** deferred (2026-12-14). The spike works on Windows x64 (CI run 49204483404); at M68's plan the maintainer deferred data breakpoints (D60 (1)), so the spike's code stays in the debugger (its DAP requests and their tests), and the IDE offers no command for it
 - **Date:** 2026-12-14
 - **Deciders:** maintainer
 - **Builds on:** ADR 0086 and 0094 (the Codalus debugger; ADR 0094 left data breakpoints a documented gap)
@@ -61,7 +61,7 @@ The spike tried both. Followed (a strong handle, the GC notifications turned on,
 - **Which way set the registers** (the adapter's log of run 49193424929, all four slots set): on the stopped thread, both ways (ICorDebug's context S_OK, and the OS thread's); on the two others, the OS thread's alone (ICorDebug's answered `CORDBG_E_CONTEXT_UNVAILABLE`: they weren't in managed code). The later thread's hit shows the OS thread's way is enough, and M68 keeps both: ICorDebug's for a thread it holds a context of, which the runtime writes back when the thread resumes.
 - **Followed through the GC's notifications:** hung at the first `setDataBreakpoints` (run 49193424929), so the spike dropped it (above).
 
-## Decision (proposed for D60 (1))
+## Decision (proposed for D60 (1); deferred instead)
 
 - **Data breakpoints on Windows x64 and x86 only**, the runtime's own limit, for .NET (Core) 3.0 and later. Windows arm64, Linux, macOS, devices and .NET Framework refuse with the reason the spike gives, and the user guide lists it as a limit. Nothing else would get them short of a native debugger of our own, which M68 doesn't plan.
 - **The watched object is pinned** while watched, as the runtime advises: its GC notifications hung the spike's session on Windows x64, and pinned, CI's run passed. A watched object then lives as long as its breakpoint: the Breakpoints window says so, and removing the breakpoint lets it go. (Ending the breakpoint when the object dies, the roadmap's wording, isn't possible while it's pinned; it ends with the debugging session.)

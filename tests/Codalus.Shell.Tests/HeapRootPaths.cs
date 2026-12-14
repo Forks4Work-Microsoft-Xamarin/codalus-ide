@@ -76,8 +76,29 @@ internal static class HeapRootPaths
         }
         catch (Exception ex)
         {
-            return $"no snapshot of the process ({ex.GetType().Name}: {ex.Message})";
+            return $"no snapshot of the process ({ex.GetType().Name}: {ex.Message}; {SnapshotRoom()})";
         }
+    }
+
+    /// <summary>
+    /// The room a core of this process needs and has: on Linux the snapshot is a core file in the temp folder as large as
+    /// the process, and with the disk short createdump fails ("No space left on device", only in the console), which the
+    /// failure said only as "Unable to create a snapshot" (a local run of the whole module, late, with a 4 GB test host).
+    /// </summary>
+    private static string SnapshotRoom()
+    {
+        string free;
+        try
+        {
+            free = $"{new DriveInfo(Path.GetPathRoot(Path.GetTempPath())!).AvailableFreeSpace / (1024.0 * 1024 * 1024):0.0} GB free in {Path.GetTempPath()}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            free = "the temp folder's free space unknown: " + ex.Message;
+        }
+
+        using var self = Process.GetCurrentProcess();
+        return $"{free}, the process {self.WorkingSet64 / (1024.0 * 1024 * 1024):0.0} GB";
     }
 
     /// <summary>

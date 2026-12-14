@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="LibrarySourcesDebuggee/LibrarySourcesDebuggee.csproj" />
+  <Project Path="EmbeddedLib/EmbeddedLib.csproj" />
+  <Project Path="LinkedLib/LinkedLib.csproj" />
+  <Project Path="PlainLib/PlainLib.csproj" />
+</Solution>

@@ -127,6 +127,12 @@ public sealed record Capabilities
     /// </summary>
     public bool SupportsDataBreakpoints { get; init; }
 
+    /// <summary>
+    /// The Codalus debugger's own (M68a): <c>codalus/frameSource</c>, a library frame's source when the program's own
+    /// files don't have it: the PDB's embedded source, its Source Link download, or the module decompiled.
+    /// </summary>
+    public bool SupportsFrameSources { get; init; }
+
     public ExceptionBreakpointsFilter[]? ExceptionBreakpointFilters { get; init; }
 
     /// <summary>The adapter applies hit conditions, log messages, filters and dependencies itself (<see cref="IDebugAdapter.AppliesBreakpointBehaviors"/>).</summary>
@@ -227,6 +233,45 @@ public sealed record NetFxDebugArguments(
     /// stopping the session ends it.
     /// </summary>
     public bool InProcess { get; init; }
+
+    /// <summary>
+    /// Where the Codalus debugger keeps a library's sources (M68a): those its PDB embeds, those Source Link downloads,
+    /// and modules decompiled, each under the module's identity (its MVID). Null: library frames get no source.
+    /// </summary>
+    public string? LibrarySources { get; init; }
+
+    /// <summary>
+    /// A library's sources may be downloaded from where its PDB's Source Link says (M68a: the setting
+    /// <c>navigation.sourceLink</c>, as Go to Definition's).
+    /// </summary>
+    public bool SourceLink { get; init; }
+}
+
+/// <summary>The Codalus debugger's <c>codalus/frameSource</c> (M68a): the source of the frame <see cref="FrameId"/>.</summary>
+public sealed record FrameSourceArguments(int FrameId);
+
+/// <summary>
+/// The answer to <c>codalus/frameSource</c>: the file the frame is in and its statement (<see cref="Path"/>, the lines and
+/// columns), with where the file came from (<see cref="Origin"/>: <c>disk</c>, <c>embedded</c>, <c>sourceLink</c> or
+/// <c>decompiled</c>). Or the module needs decompiling first: the client writes <see cref="DecompileModule"/>'s
+/// decompiled PDB, with its sources embedded, to <see cref="DecompileTo"/>, and asks again. Or <see cref="Reason"/> says
+/// why there's no source.
+/// </summary>
+public sealed record FrameSourceResponse(
+    string? Path = null,
+    int Line = 0,
+    int Column = 0,
+    int? EndLine = null,
+    int? EndColumn = null,
+    string? Origin = null,
+    string? DecompileModule = null,
+    string? DecompileTo = null,
+    string? Reason = null)
+{
+    public const string Disk = "disk";
+    public const string Embedded = "embedded";
+    public const string SourceLink = "sourceLink";
+    public const string Decompiled = "decompiled";
 }
 
 /// <summary>
@@ -344,7 +389,14 @@ public sealed record JsDebugTrace(string LogFile);
 /// <summary>The <c>startDebugging</c> reverse request: start a child session with <see cref="Configuration"/>.</summary>
 public sealed record StartDebuggingArguments(string Request, JsonElement Configuration);
 
-public sealed record Source(string? Name = null, string? Path = null, int? SourceReference = null);
+public sealed record Source(string? Name = null, string? Path = null, int? SourceReference = null)
+{
+    /// <summary>
+    /// DAP's <c>origin</c>: where a library frame's file came from when it isn't the program's own (M68a: the PDB's
+    /// <c>embedded</c> source, a <c>sourceLink</c> download, or <c>decompiled</c> code; <see cref="FrameSourceResponse"/>).
+    /// </summary>
+    public string? Origin { get; init; }
+}
 
 /// <summary>
 /// <see cref="HitCondition"/> is <c>n</c> or <c>== n</c> (the n-th hit), <c>&gt;= n</c> or <c>% n</c> (<see cref="HitConditions"/>);
@@ -758,6 +810,8 @@ public static class DapEvents
 [JsonSerializable(typeof(ThreadsResponse))]
 [JsonSerializable(typeof(StackTraceArguments))]
 [JsonSerializable(typeof(StackTraceResponse))]
+[JsonSerializable(typeof(FrameSourceArguments))]
+[JsonSerializable(typeof(FrameSourceResponse))]
 [JsonSerializable(typeof(ScopesArguments))]
 [JsonSerializable(typeof(ScopesResponse))]
 [JsonSerializable(typeof(VariablesArguments))]

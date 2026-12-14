@@ -56,7 +56,7 @@ internal sealed record ClrCallTarget(string TypeName, string Name, bool ReturnsV
 /// Edits applied while debugging (M55) add generations (<see cref="ApplyDelta"/>): each edited method's symbols by the
 /// generation that last changed it, so a frame in an older version reads its own lines and locals.
 /// </summary>
-internal sealed class ClrModuleInfo : IDisposable
+internal sealed partial class ClrModuleInfo : IDisposable
 {
     private static readonly StringComparer s_paths = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
@@ -118,7 +118,7 @@ internal sealed class ClrModuleInfo : IDisposable
     /// <paramref name="symbolStatus"/> saying where). A Windows PDB (next to the module, where it was built, or at
     /// <paramref name="symbolPath"/>) is read through <see cref="WindowsPdbSymbols"/>.
     /// </summary>
-    public static ClrModuleInfo Open(string path, string? symbolPath = null, string? symbolStatus = null)
+    public static ClrModuleInfo Open(string path, string? symbolPath = null, string? symbolStatus = null, bool decompiled = false)
     {
         var stream = File.OpenRead(path);
         PEReader pe;
@@ -186,7 +186,7 @@ internal sealed class ClrModuleInfo : IDisposable
             pdbPath = null;
         }
 
-        return new ClrModuleInfo(path, pe, provider, pdbPath, status, windowsPdb);
+        return new ClrModuleInfo(path, pe, provider, pdbPath, status, windowsPdb) { Decompiled = decompiled && provider is not null };
     }
 
     /// <summary>
@@ -1148,7 +1148,7 @@ internal sealed class ClrModuleInfo : IDisposable
     /// Whether this module's PDB has <paramref name="path"/>: the same path, or the only document with its file name
     /// whose folder is the path's too (<see cref="MatchDocument(IEnumerable{string}, string)"/>).
     /// </summary>
-    public string? MatchDocument(string path) => MatchDocument(Documents.Keys, path);
+    public string? MatchDocument(string path) => CachedDocument(path) ?? MatchDocument(Documents.Keys, path);
 
     /// <summary>
     /// The document of <paramref name="documents"/> that is <paramref name="path"/>: the same path, else the only one

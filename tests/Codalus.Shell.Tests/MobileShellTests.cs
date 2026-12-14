@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Avalonia.Headless.XUnit;
 using Codalus.Platform;
 using Codalus.Shell.ViewModels;
 using Codalus.Workbench.Mobile;
+using Codalus.Workbench.Settings;
 using Codalus.Workbench.Setup;
 
 namespace Codalus.Shell.Tests;
@@ -14,6 +16,8 @@ namespace Codalus.Shell.Tests;
 /// </summary>
 public sealed class MobileShellTests
 {
+    private static readonly string[] s_pairedMac = ["ssh:ada@mac-mini"];
+
     private static async Task<(ShellFixture Fixture, string Folder)> OpenAsync()
     {
         var f = ShellFixture.Create();
@@ -118,6 +122,60 @@ public sealed class MobileShellTests
         await ShellFixture.PumpUntil(() => f.Shell.DevicesWindow.Toolchain.Length > 0);
         Assert.Contains("Android SDK", f.Shell.DevicesWindow.Toolchain, StringComparison.Ordinal);
         Assert.True(f.Shell.Layout.IsVisible(DevicesViewModel.ToolWindowId));
+    }
+
+    [AvaloniaFact]
+    public async Task A_paired_machines_devices_are_a_group_of_their_own_named_by_their_machine()
+    {
+        await using var f = ShellFixture.Create();
+        await f.Shell.Workbench.Settings.SetAsync(PairedMachines.Setting, JsonSerializer.SerializeToElement(s_pairedMac), SettingScope.User, TestContext.Current.CancellationToken);
+        await ShellFixture.PumpUntil(() => f.Shell.Paired.Machines.Count == 1);
+        var machine = f.Shell.Paired.Machines[0];
+
+        // This machine: one Android emulator. The paired Mac: a simulator of the same id as a local one would have, which
+        // its machine keeps apart. Stand-ins only: nothing connects (the machine's own listing is PairedMachinesTests').
+        Task<(int, string)> Run(string program, IReadOnlyList<string> arguments, string? directory, CancellationToken ct) =>
+            Task.FromResult<(int, string)>((Path.GetFileNameWithoutExtension(program) + " " + string.Join(' ', arguments)) switch
+            {
+                "adb devices -l" => (0, "List of devices attached\nemulator-5554 device model:sdk_gphone64 transport_id:1\n"),
+                "adb -s emulator-5554 emu avd name" => (0, "Pixel_8_API_35\nOK\n"),
+                _ => (1, string.Empty),
+            });
+        var sdk = Path.Combine(f.UserData, "android-sdk");
+        var adb = Path.Combine(sdk, "platform-tools", "adb" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        var toolchain = new AndroidToolchain(PlatformInfo.Current, n => n == "ANDROID_HOME" ? sdk : null, f.UserData, path => path == adb);
+        var simulator = new MobileDevice("A1B2-C3D4", "iPhone 17", MobilePlatform.iOS, MobileDeviceKind.Simulator, IsRunning: true) { OsVersion = "26.0", Machine = machine.Key, MachineName = machine.Name };
+        var service = new MobileService(PlatformInfo.Current, toolchain, Run, (_, _, _) => false, f.Shell.Workbench.Settings)
+        {
+            PairedDevices = _ => Task.FromResult<IReadOnlyList<MobileDevice>>([simulator]),
+        };
+        f.Shell.UseMobileService(service);
+        await f.Shell.RefreshDevicesAsync();
+        f.Shell.ShowDevices();
+        await ShellFixture.PumpUntil(() => f.Shell.DevicesWindow.Devices.Any(d => d.Device.Machine is not null));
+
+        // This machine's devices first, under its header, then the Mac's under its name.
+        var rows = f.Shell.DevicesWindow.Devices;
+        Assert.Equal("This machine", rows[0].GroupHeader);
+        var paired = Assert.Single(rows, r => r.Device.Machine == machine.Key);
+        Assert.Equal(machine.Name, paired.GroupHeader);
+        Assert.Equal(rows.Count - 1, rows.IndexOf(paired));
+        Assert.All(rows.Where(r => r != paired), r => Assert.Null(r.Device.Machine));
+        Assert.Single(rows, r => r.GroupHeader is not null && r.Device.Machine is null);
+        Assert.Equal($"iPhone 17 (iOS 26.0, simulator) on {machine.Name}", simulator.Label);
+        Assert.True(f.Shell.PairedRuns(MobilePlatform.iOS));
+        Assert.False(f.Shell.PairedRuns(MobilePlatform.Android));
+
+        // Chosen, it's remembered with its machine, not as a local simulator's id.
+        f.Shell.Mobile.Select(simulator);
+        Assert.Equal(machine.Key + "|A1B2-C3D4", f.Shell.Mobile.Selections[nameof(MobilePlatform.iOS)]);
+        Assert.Same(simulator, f.Shell.Mobile.DeviceFor(MobilePlatform.iOS));
+
+        // Unpaired (its setting emptied), the group goes.
+        await f.Shell.Workbench.Settings.SetAsync(PairedMachines.Setting, JsonSerializer.SerializeToElement(Array.Empty<string>()), SettingScope.User, TestContext.Current.CancellationToken);
+        await ShellFixture.PumpUntil(() => f.Shell.Paired.Machines.Count == 0);
+        f.Shell.DevicesWindow.Refresh();
+        Assert.All(f.Shell.DevicesWindow.Devices, r => Assert.Null(r.GroupHeader));
     }
 
     [AvaloniaFact]

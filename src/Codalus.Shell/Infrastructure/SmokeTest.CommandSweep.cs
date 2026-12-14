@@ -138,6 +138,8 @@ internal sealed partial class SmokeTest
         ["containers.composeDetachService"] = "recreates a service of the user's compose app, which can build its image and pull more than mcr.microsoft.com/dotnet",
         ["remote.reopenInContainer"] = "builds or pulls a dev container's image from any registry",
         ["remote.open"] = "installs codalus-server on another machine (the remote.session step covers --remote local)",
+        ["mobile.pairMachine"] = "installs codalus-server on another machine to run apps on its devices (PairedMachinesTests covers it with the local server)",
+        ["mobile.unpairMachine"] = "forgets a paired machine of the user setting mobile.pairedMachines",
         ["debug.justInTime"] = "registers the Just-In-Time debugger (tests never register it for real)",
         ["debug.createDump"] = "writes a full dump of the program (6.7 GB on macOS); the debug.companion step covers dumps",
         ["debug.webPage"] = "starts a browser under the JavaScript debugger (the blazor.* steps cover it)",

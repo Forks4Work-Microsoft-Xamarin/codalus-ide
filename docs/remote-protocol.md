@@ -59,6 +59,7 @@ Channel 0 carries JSON-RPC 2.0 (LSP framing). Every other channel is opened by t
 | `fs/createDirectory` | `{ path }` | `{}` |
 | `fs/delete` | `{ path, recursive }` | `{}` |
 | `fs/rename` | `{ source, target, overwrite }` | `{}` |
+| `fs/digest` | `{ path, exclude: [names] }` | `{ files: [{ path, size, sha256 }] }`: every file under the folder (paths relative, with `/`), not entering folders named in `exclude` nor following links; none when it doesn't exist. A paired machine's sync (M68c) |
 | `fs/watch` | `{ id, path, recursive }` | `{}`: a file or a folder; changes come as `fs/changed`, gathered for 100 ms |
 | `fs/unwatch` | `{ id }` | `{}` |
 | `ports/list` | `{}` | `{ ports: [{ port, address, processId?, processName? }] }` in the LISTEN state |

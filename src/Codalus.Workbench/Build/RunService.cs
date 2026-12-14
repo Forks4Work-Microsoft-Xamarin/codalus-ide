@@ -14,7 +14,8 @@ namespace Codalus.Workbench.Build;
 /// <summary>A program started by Run Without Debugging. Its output goes to its own Output channel.</summary>
 public sealed class RunningProgram : IDisposable
 {
-    private readonly Process _process;
+    private readonly Process? _process;
+    private readonly Rpc.IHostProcess? _host;
     private readonly TaskCompletionSource<int> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<string> _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -26,6 +27,20 @@ public sealed class RunningProgram : IDisposable
         Channel = channel;
         ProcessId = process.Id;
     }
+
+    /// <summary>A program another machine runs (M68c, a paired machine's build and deploy), started through its server.</summary>
+    internal RunningProgram(string project, string name, Rpc.IHostProcess host, OutputChannel channel, string machine)
+    {
+        Project = project;
+        Name = name;
+        _host = host;
+        Channel = channel;
+        ProcessId = host.Id ?? 0;
+        Machine = machine;
+    }
+
+    /// <summary>The machine it runs on (<c>SSH: ada@mac</c>); null for this one.</summary>
+    public string? Machine { get; }
 
     public string Project { get; }
 
@@ -66,6 +81,11 @@ public sealed class RunningProgram : IDisposable
         int code;
         try
         {
+            if (_process is null)
+            {
+                return;
+            }
+
             if (waitForOutput)
             {
                 // Lets the asynchronous readers deliver the last lines first.
@@ -126,7 +146,13 @@ public sealed class RunningProgram : IDisposable
     {
         try
         {
-            if (!_process.HasExited)
+            if (_host is { } host)
+            {
+                host.Kill(); // the server ends it and what it started
+                return;
+            }
+
+            if (_process is not null && !_process.HasExited)
             {
                 if (entireProcessTree && KillTree is { } killTree)
                 {
@@ -148,7 +174,14 @@ public sealed class RunningProgram : IDisposable
         }
     }
 
-    public void Dispose() => _process.Dispose();
+    public void Dispose()
+    {
+        _process?.Dispose();
+        if (_host is { } host)
+        {
+            _ = host.DisposeAsync().AsTask();
+        }
+    }
 }
 
 /// <summary>
@@ -977,6 +1010,70 @@ public sealed class RunService : IDisposable
             OnGone();
         }
 
+        return program;
+    }
+
+    /// <summary>
+    /// Starts a plan on another machine (M68c: a paired machine's <c>dotnet build -t:Run</c>) through
+    /// <paramref name="launcher"/>, its server's: its output goes to the "Run: name" channel as a local run's does, and
+    /// Stop ends it there. The plan's paths are that machine's.
+    /// </summary>
+    public async Task<RunningProgram> StartPlanOnAsync(string key, string name, LaunchPlan plan, Rpc.IProcessLauncher launcher, string machine, CancellationToken cancellationToken)
+    {
+        var channel = _output.GetOrCreate("codalus.run." + name, "Run: " + name);
+        channel.Clear();
+        channel.AppendLine($"> {plan.FileName} {plan.Arguments}   (on {machine})".TrimEnd());
+        foreach (var note in plan.Notes)
+        {
+            channel.AppendLine(note);
+        }
+
+        var host = await launcher.StartAsync(new Rpc.ProcessLaunchInfo(plan.FileName, plan.SplitArguments()) { WorkingDirectory = plan.WorkingDirectory, Environment = plan.Environment, ToolTelemetryOptOut = true }, cancellationToken).ConfigureAwait(false);
+        var program = new RunningProgram(key, name, host, channel, machine);
+        host.ErrorLine += line =>
+        {
+            channel.AppendErrorLine(line);
+            program.OnLine(line);
+        };
+        host.BeginErrorRead();
+        var reading = Task.Run(async () =>
+        {
+            using var reader = new StreamReader(host.Output, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            try
+            {
+                while (await reader.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
+                {
+                    channel.AppendLine(line);
+                    program.OnLine(line);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                // The connection ended with the program.
+            }
+        }, CancellationToken.None);
+        _ = host.Exited.ContinueWith(async exited =>
+        {
+            // The last lines first: they arrive on the channel before its end, which can come a moment after the exit.
+            await reading.WaitAsync(TimeSpan.FromSeconds(2)).ContinueWith(static _ => { }, TaskScheduler.Default).ConfigureAwait(false);
+            var code = exited.IsCompletedSuccessfully ? exited.Result ?? -1 : -1;
+            program.OnExited(code);
+            channel.AppendLine($"The program '{Path.GetFileName(plan.FileName)}' on {machine} has exited with code {code.ToString(CultureInfo.InvariantCulture)} (0x{code:x}).");
+            lock (_gate)
+            {
+                _running.Remove(program);
+            }
+
+            RunningChanged?.Invoke(this, EventArgs.Empty);
+            program.Dispose();
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+
+        lock (_gate)
+        {
+            _running.Add(program);
+        }
+
+        RunningChanged?.Invoke(this, EventArgs.Empty);
         return program;
     }
 

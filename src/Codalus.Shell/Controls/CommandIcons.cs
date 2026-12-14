@@ -693,6 +693,8 @@ public static class CommandIcons
         ["mobile.archiveManager"] = new("archive"),
         ["android.adbPrompt"] = new("terminal"),
         ["mobile.deviceLog"] = new("phone-log"),
+        ["mobile.pairMachine"] = new("plug"), // Pair to Mac (M68c)
+        ["mobile.unpairMachine"] = new("plug-disconnected"),
         ["ios.openSimulator"] = new("simulator"),
         ["ios.openXcode"] = new("build"),
         ["run.setStartupProject"] = new("play-outline", Run),

@@ -226,7 +226,7 @@ public class EditingDepthTests
     {
         await using var f = ShellFixture.Create();
         var settingsFile = f.Shell.Workbench.Paths.SettingsFile;
-        string Settings() => File.Exists(settingsFile) ? File.ReadAllText(settingsFile) : string.Empty;
+        string? Settings() => ShellFixture.ReadJson(settingsFile); // null while the shell writes it
         var manager = f.Shell.OpenSnippetsManager();
         await manager.LoadAsync();
         Assert.True(manager.SnippetSuggestions);
@@ -237,7 +237,7 @@ public class EditingDepthTests
         exception.IsEnabled = false;
         Assert.DoesNotContain(f.Shell.Workbench.Snippets.For("csharp"), s => s.Name == "exception");
         Assert.Contains(f.Shell.Workbench.Snippets.For("csharp", includeDisabled: true), s => s.Name == "exception");
-        await ShellFixture.PumpUntil(() => Settings().Contains("\"csharp/exception\"", StringComparison.Ordinal), describe: Settings);
+        await ShellFixture.PumpUntil(() => Settings()?.Contains("\"csharp/exception\"", StringComparison.Ordinal) == true, describe: () => Settings() ?? "(being written)");
         Assert.Equal(["csharp/exception"], f.Shell.Workbench.Settings.GetStrings(ShellHost.DisabledSnippetsSetting));
         ShellFixture.Pump();
         exception = Assert.Single(manager.Snippets, s => s.Name == "exception");
@@ -250,7 +250,7 @@ public class EditingDepthTests
         manager.ToggleSelected();
         Assert.True(exception.IsEnabled);
         Assert.Contains(f.Shell.Workbench.Snippets.For("csharp"), s => s.Name == "exception");
-        await ShellFixture.PumpUntil(() => !Settings().Contains(ShellHost.DisabledSnippetsSetting, StringComparison.Ordinal), describe: Settings);
+        await ShellFixture.PumpUntil(() => Settings()?.Contains(ShellHost.DisabledSnippetsSetting, StringComparison.Ordinal) == false, describe: () => Settings() ?? "(being written)");
 
         // The setting written elsewhere (by hand, Settings Sync) turns them off too, the row with it; yours of the same name as well.
         manager.Selected = manager.Snippets.Single(s => s.Name == "prop");
@@ -264,11 +264,11 @@ public class EditingDepthTests
         // The check box above the list turns the completion list's snippets off (editor.snippetSuggestions: none) and on.
         manager.SnippetSuggestions = false;
         await ShellFixture.PumpUntil(() => !f.Shell.SnippetSuggestions && !manager.SnippetSuggestions);
-        Assert.Contains("\"editor.snippetSuggestions\": \"none\"", Settings(), StringComparison.Ordinal);
+        await ShellFixture.PumpUntil(() => Settings()?.Contains("\"editor.snippetSuggestions\": \"none\"", StringComparison.Ordinal) == true, describe: () => Settings() ?? "(being written)");
         await ShellFixture.PumpUntil(() => !f.Shell.EditorOptions.For("csharp").SnippetSuggestions);
         manager.SnippetSuggestions = true;
         await ShellFixture.PumpUntil(() => f.Shell.SnippetSuggestions && f.Shell.EditorOptions.For("csharp").SnippetSuggestions);
-        Assert.DoesNotContain("editor.snippetSuggestions", Settings(), StringComparison.Ordinal);
+        await ShellFixture.PumpUntil(() => Settings()?.Contains("editor.snippetSuggestions", StringComparison.Ordinal) == false, describe: () => Settings() ?? "(being written)");
     }
 
     [AvaloniaFact]

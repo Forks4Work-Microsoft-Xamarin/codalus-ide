@@ -41,6 +41,11 @@ public sealed class MobileTests : IDisposable
         Assert.Equal("net10.0-windows10.0.19041.0", MobileTargets.RunFramework(Project("/w/W.csproj", maui: true, "net10.0-windows10.0.19041.0"), null, PlatformKind.Windows)); // M44
         Assert.Null(MobileTargets.RunFramework(Project("/w/W.csproj", maui: true, "net10.0-windows10.0.19041.0"), null, PlatformKind.Linux));
 
+        // A paired Mac (M68c): Linux runs the chosen iOS framework there; with none chosen, this machine's Android comes first.
+        Assert.Equal("net10.0-ios", MobileTargets.RunFramework(app, "net10.0-ios", PlatformKind.Linux, p => p == MobilePlatform.iOS));
+        Assert.Equal("net10.0-android", MobileTargets.RunFramework(app, null, PlatformKind.Linux, p => p == MobilePlatform.iOS));
+        Assert.Equal("net10.0-android", MobileTargets.RunFramework(app, "net10.0-maccatalyst", PlatformKind.Linux, p => p == MobilePlatform.iOS)); // Mac Catalyst isn't paired (M68d)
+
         // Workloads: MAUI's for a MAUI project, only those of frameworks this machine builds; "maui" covers them all.
         Assert.Equal(["maui-android"], MobileTargets.MissingWorkloads(app, [], PlatformKind.Windows)); // no Windows framework here
         Assert.Equal(["maui-android", "maui-ios", "maui-maccatalyst"], MobileTargets.MissingWorkloads(app, [], PlatformKind.MacOS));

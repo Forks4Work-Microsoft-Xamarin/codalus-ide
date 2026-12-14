@@ -9,6 +9,54 @@ public sealed partial class RemoteServer
 {
     private readonly ConcurrentDictionary<int, Watcher> _watchers = new();
 
+    /// <summary>
+    /// Every file under the folder with its size and SHA-256, for a sync from the shell (M68c): a paired machine's copy
+    /// of a solution. Folders named in the exclusions (<c>bin</c>, <c>obj</c>) aren't entered, and links aren't
+    /// followed.
+    /// </summary>
+    internal static DigestResult Digest(DigestParams p, CancellationToken cancellationToken)
+    {
+        var root = new DirectoryInfo(p.Path);
+        if (!root.Exists)
+        {
+            return new DigestResult([]);
+        }
+
+        var exclude = new HashSet<string>(p.Exclude, StringComparer.Ordinal);
+        var files = new List<FileDigest>();
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(root);
+        while (pending.TryPop(out var folder))
+        {
+            foreach (var entry in folder.EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.LinkTarget is not null)
+                {
+                    continue;
+                }
+
+                if (entry is DirectoryInfo directory)
+                {
+                    if (!exclude.Contains(directory.Name))
+                    {
+                        pending.Push(directory);
+                    }
+
+                    continue;
+                }
+
+                var file = (FileInfo)entry;
+                using var stream = file.OpenRead();
+                var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+                files.Add(new FileDigest(Path.GetRelativePath(root.FullName, file.FullName).Replace('\\', '/'), file.Length, hash));
+            }
+        }
+
+        files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+        return new DigestResult(files);
+    }
+
     private void RegisterFileSystem()
     {
         connection.OnRequest(RemoteMethods.Stat, Json.PathParams, Json.FileStat, (p, _) => Task.FromResult(Stat(p.Path)));
@@ -70,6 +118,7 @@ public sealed partial class RemoteServer
 
             return Task.FromResult(new EmptyResult());
         }));
+        connection.OnRequest(RemoteMethods.Digest, Json.DigestParams, Json.DigestResult, (p, ct) => Task.Run(() => Digest(p, ct), ct));
         connection.OnRequest(RemoteMethods.Watch, Json.WatchParams, Json.EmptyResult, (p, _) => Task.FromResult(Watch(p)));
         connection.OnRequest(RemoteMethods.Unwatch, Json.UnwatchParams, Json.EmptyResult, (p, _) =>
         {

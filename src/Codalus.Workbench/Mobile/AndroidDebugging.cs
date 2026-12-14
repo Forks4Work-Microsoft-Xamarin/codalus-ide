@@ -93,6 +93,12 @@ public sealed class AndroidDebugging(AdbRunner adb, string cacheFolder)
             TranslatesLineFeeds = windows ?? OperatingSystem.IsWindows(),
         };
 
+    /// <summary>
+    /// Where adb pushes the debugger's folder from, given this machine's (M68c): adb runs on a paired machine, so the
+    /// folder is copied there first and its copy's path is pushed. Null: adb runs here.
+    /// </summary>
+    public Func<string, CancellationToken, Task<string>>? PushFrom { get; init; }
+
     /// <summary>The device's bundle platform (<see cref="Platform"/>), or null when it has none.</summary>
     public async Task<string?> PlatformAsync(string serial, CancellationToken cancellationToken)
     {
@@ -193,6 +199,11 @@ public sealed class AndroidDebugging(AdbRunner adb, string cacheFolder)
         {
             copying?.Invoke();
             var folder = bundle.IsArchive ? Unpack(bundle) : bundle.Path;
+            if (PushFrom is { } stage)
+            {
+                folder = await stage(folder, cancellationToken).ConfigureAwait(false); // adb runs on a paired machine: its copy
+            }
+
             await RemoveOtherBuildsAsync(serial, bundle.Id, cancellationToken).ConfigureAwait(false);
             Check(await adb(["-s", serial, "push", folder, staging], s_push, cancellationToken).ConfigureAwait(false), "copy the debugger to the device");
         }

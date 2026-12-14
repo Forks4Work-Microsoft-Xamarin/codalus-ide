@@ -121,6 +121,9 @@ public sealed class RemoteSession : IAsyncDisposable
     private readonly InstalledServer? _installed;
     private IReadOnlyList<BundlePart> _parts = [];
 
+    /// <summary>A session on a connection the caller started (tests: a server with an environment of their own), its paths unmapped.</summary>
+    internal static RemoteSession Over(RemoteTargetSpec spec, RemoteConnection connection) => new(spec, connection, RemotePathMap.Identity, null, null);
+
     private RemoteSession(RemoteTargetSpec spec, RemoteConnection connection, RemotePathMap map, InstalledServer? installed, string? workspaceRoot)
     {
         Spec = spec;

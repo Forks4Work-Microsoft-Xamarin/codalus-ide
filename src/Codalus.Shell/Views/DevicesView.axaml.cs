@@ -15,6 +15,7 @@ public sealed partial class DevicesView : UserControl, IPaneView
         StartButton.Click += (_, _) => _ = Vm()?.StartAsync();
         UseButton.Click += (_, _) => Vm()?.Use();
         InstallButton.Click += (_, _) => _ = Vm()?.InstallAndroidAsync();
+        PairButton.Click += (_, _) => _ = Vm()?.PairAsync();
         DeviceList.DoubleTapped += (_, _) =>
         {
             if (Vm() is { } vm)

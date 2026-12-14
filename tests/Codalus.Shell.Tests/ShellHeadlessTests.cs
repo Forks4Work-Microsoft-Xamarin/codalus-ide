@@ -162,7 +162,7 @@ public class ShellHeadlessTests
         visible.Value = false;
 
         await ShellFixture.PumpUntil(() => !f.Shell.StatusBar.IsVisible);
-        Assert.Contains("\"workbench.statusBar.visible\": false", File.ReadAllText(f.Shell.Paths.SettingsFile), StringComparison.Ordinal);
+        await ShellFixture.PumpUntil(() => ShellFixture.ReadJson(f.Shell.Paths.SettingsFile)?.Contains("\"workbench.statusBar.visible\": false", StringComparison.Ordinal) == true);
         await ShellFixture.PumpUntil(() => visible.IsModified); // the row refreshes on the settings' change, posted to the UI
 
         var size = Assert.IsType<TextSettingViewModel>(FindSetting(settings, "editor.fontSize"));

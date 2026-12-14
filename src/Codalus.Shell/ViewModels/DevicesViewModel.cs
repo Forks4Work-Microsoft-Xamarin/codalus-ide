@@ -6,11 +6,14 @@ using Codalus.Workbench.Mobile;
 namespace Codalus.Shell.ViewModels;
 
 /// <summary>A device, emulator or simulator in the Devices window.</summary>
-public sealed class DeviceRow(MobileDevice device, bool isTarget)
+public sealed class DeviceRow(MobileDevice device, bool isTarget, string? groupHeader = null)
 {
     public MobileDevice Device { get; } = device;
 
     public bool IsTarget { get; } = isTarget;
+
+    /// <summary>The machine whose devices start at this row (M68c: "This machine", then each paired one); null inside a group.</summary>
+    public string? GroupHeader { get; } = groupHeader;
 
     public string Name => Device.Name + (IsTarget ? "  ✓" : string.Empty);
 
@@ -27,6 +30,8 @@ public sealed class DeviceRow(MobileDevice device, bool isTarget)
         },
         Device.Problem,
     }.Where(s => !string.IsNullOrEmpty(s)));
+
+    public string AccessibleNameWithMachine => Device.MachineName is { } machine ? Localizer.Format("msg.mobileTargets.onMachine", "{0} on {1}", AccessibleName, machine) : AccessibleName;
 
     public bool CanStart => !Device.IsRunning && Device.Kind is MobileDeviceKind.Emulator or MobileDeviceKind.Simulator;
 
@@ -45,6 +50,7 @@ public sealed class DevicesViewModel(ShellHost shell) : ObservableObject
     private DeviceRow? _selected;
     private string _status = string.Empty;
     private string _toolchain = string.Empty;
+    private string _machines = string.Empty;
     private bool _canInstallAndroid;
     private bool _busy;
 
@@ -74,6 +80,15 @@ public sealed class DevicesViewModel(ShellHost shell) : ObservableObject
         private set => SetField(ref _status, value);
     }
 
+    /// <summary>The paired machines that can't be reached or have no devices, and why (M68c).</summary>
+    public string Machines
+    {
+        get => _machines;
+        private set => SetField(ref _machines, value);
+    }
+
+    public Task PairAsync() => shell.PairMachineAsync();
+
     /// <summary>Where the Android SDK and JDK are, or what's missing.</summary>
     public string Toolchain
     {
@@ -90,15 +105,23 @@ public sealed class DevicesViewModel(ShellHost shell) : ObservableObject
     /// <summary>Rebuilds the rows from the service (UI thread).</summary>
     public void Refresh()
     {
-        var selected = Selected?.Device.Id;
+        var selected = Selected?.Device.SelectionKey;
         Devices.Clear();
-        var targets = Enum.GetValues<MobilePlatform>().Select(shell.Mobile.DeviceFor).OfType<MobileDevice>().Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var device in shell.Mobile.Devices.OrderBy(d => d.Platform).ThenByDescending(d => d.IsRunning).ThenBy(d => d.Name, StringComparer.CurrentCulture))
+        var targets = Enum.GetValues<MobilePlatform>().Select(shell.Mobile.DeviceFor).OfType<MobileDevice>().Select(d => d.SelectionKey).ToHashSet(StringComparer.Ordinal);
+        var machines = shell.Paired?.Machines ?? [];
+        string? group = null;
+        foreach (var device in shell.Mobile.Devices.OrderBy(d => d.Machine is not null).ThenBy(d => d.MachineName, StringComparer.CurrentCulture).ThenBy(d => d.Platform).ThenByDescending(d => d.IsRunning).ThenBy(d => d.Name, StringComparer.CurrentCulture))
         {
-            Devices.Add(new DeviceRow(device, targets.Contains(device.Id)));
+            // With paired machines (M68c), each machine's devices under its name, this machine's first.
+            var header = machines.Count == 0 ? null : device.MachineName ?? Localizer.Get("msg.devicesViewModel.thisMachine", "This machine");
+            Devices.Add(new DeviceRow(device, targets.Contains(device.SelectionKey), header != group ? header : null));
+            group = header;
         }
 
-        Selected = Devices.FirstOrDefault(d => d.Device.Id == selected);
+        Selected = Devices.FirstOrDefault(d => d.Device.SelectionKey == selected);
+        Machines = string.Join(Environment.NewLine, machines.Select(m => m.Problem is { } problem
+            ? Localizer.Format("msg.devicesViewModel.machineProblem", "{0}: {1}", m.Name, problem)
+            : m.Devices.Count == 0 && m.Session is not null ? Localizer.Format("msg.devicesViewModel.machineNoDevices", "{0}: no devices", m.Name) : null).OfType<string>());
         var android = shell.Mobile.Android();
         var sdkText = android.Sdk is { } sdk ? Localizer.Format("msg.devicesViewModel.androidSdk", "Android SDK: {0}", sdk) : Localizer.Get("msg.devicesViewModel.noAndroidSdk", "No Android SDK found");
         var jdkText = android.Jdk is { } jdk ? Localizer.Format("msg.devicesViewModel.jdk", "JDK: {0}", jdk) : Localizer.Get("msg.devicesViewModel.noJdk", "no JDK found");

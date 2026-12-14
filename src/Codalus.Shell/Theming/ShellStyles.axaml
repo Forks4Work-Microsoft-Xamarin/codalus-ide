@@ -1391,8 +1391,10 @@
   </Style>
   <!-- Its minimize, maximize and close buttons (Windows, and Linux's merged title bar, #619) take the title bar's text and
        hover colors, as the menu's items do; close turns red under the pointer, as in the classic IDE. Their template
-       (Dock's, which replaces Fluent's) fills the glyphs from a resource of its own, so the glyphs are set here. -->
-  <Style Selector="WindowDrawnDecorations /template/ Button Path">
+       (Dock's, which replaces Fluent's) fills the glyphs from a resource of its own, black or white by the theme's mode,
+       so the glyphs are set here (Harbor Light's navy title bar had black glyphs). The template's value outranks a plain
+       style, so the selector is a trigger; full screen's popover draws its buttons on a bar of its own, in Dock's colors. -->
+  <Style Selector="WindowDrawnDecorations:not(:fullscreen) /template/ Button Path">
     <Setter Property="Fill" Value="{DynamicResource Shell.TitleBar.Foreground}" />
   </Style>
   <!-- Close's X fills the 10 px glyph box as minimize's line and maximize's square do, with 1 px arms. The template draws

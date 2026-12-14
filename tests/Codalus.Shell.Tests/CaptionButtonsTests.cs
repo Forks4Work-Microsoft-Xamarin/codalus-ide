@@ -8,46 +8,40 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
+using Codalus.Shell.Theming;
 
 namespace Codalus.Shell.Tests;
 
 /// <summary>
 /// The minimize, maximize and close buttons Avalonia draws in the title bar (Windows, and Linux's merged title bar, #619).
-/// The headless platform draws no decorations, so the test builds them from the application's theme for them (Dock's)
-/// with the shell's styles, and renders their overlay.
+/// The headless platform draws no decorations, so the tests add them to the main window as the windowing platform
+/// does, with the application's theme for them (Dock's), and render them over the title row.
 /// </summary>
 public sealed class CaptionButtonsTests
 {
     private static readonly string[] s_buttons = ["PART_MinimizeButton", "PART_MaximizeButton", "PART_CloseButton"];
 
-    /// <summary>Holds the decorations in the window's logical tree, so the application's styles reach them, and draws their overlay.</summary>
-    private sealed class DecorationsHost : Control
+    /// <summary>
+    /// Adds the drawn decorations to the window's host as a platform with drawn decorations does (internal in Avalonia
+    /// 12: <c>TopLevelHost.UpdateDrawnDecorations</c>), with every part on, and returns the minimize, maximize and close
+    /// buttons in the overlay over the window.
+    /// </summary>
+    private static List<Button> Decorate(Window window)
     {
-        public DecorationsHost(WindowDrawnDecorations decorations, Control overlay)
-        {
-            LogicalChildren.Add(decorations);
-            VisualChildren.Add(overlay);
-        }
+        var host = Assert.IsAssignableFrom<Control>(window.GetVisualParent());
+        var update = host.GetType().GetMethod("UpdateDrawnDecorations", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.NotNull(update);
+        var parts = Nullable.GetUnderlyingType(update.GetParameters()[0].ParameterType);
+        Assert.NotNull(parts);
+        Assert.True(Application.Current!.TryFindResource(typeof(WindowDrawnDecorations), null, out var theme));
+        update.Invoke(host, [Enum.ToObject(parts, 0xFF), WindowState.Normal, Assert.IsType<ControlTheme>(theme)]);
+        ShellFixture.RenderFrame(window);
 
-        protected override Size MeasureOverride(Size availableSize)
-        {
-            foreach (var child in VisualChildren.OfType<Control>())
-            {
-                child.Measure(availableSize);
-            }
-
-            return availableSize;
-        }
-
-        protected override Size ArrangeOverride(Size finalSize)
-        {
-            foreach (var child in VisualChildren.OfType<Control>())
-            {
-                child.Arrange(new Rect(finalSize));
-            }
-
-            return finalSize;
-        }
+        // Over the window, not in it (Dock's tool windows have a PART_CloseButton too).
+        var overlay = host.GetVisualChildren().Where(c => c != window).SelectMany(c => c.GetVisualDescendants()).OfType<Button>().ToList();
+        var buttons = s_buttons.Select(name => overlay.Single(b => b.Name == name)).ToList();
+        Assert.All(buttons, b => Assert.True(b.IsEffectivelyVisible && b.Bounds.Width > 0, $"{b.Name} isn't shown"));
+        return buttons;
     }
 
     /// <summary>
@@ -56,64 +50,75 @@ public sealed class CaptionButtonsTests
     /// smaller X. It spans the same width as the others now.
     /// </summary>
     [AvaloniaFact]
-    public void The_close_glyph_is_as_wide_as_minimize_and_maximize()
+    public async Task The_close_glyph_is_as_wide_as_minimize_and_maximize()
     {
-        Assert.True(Application.Current!.TryFindResource(typeof(WindowDrawnDecorations), null, out var theme));
-        var decorations = new WindowDrawnDecorations { Theme = Assert.IsType<ControlTheme>(theme) };
-        decorations.ApplyStyling();
-        // Internal in Avalonia 12: the window builds the template and turns on the parts the platform offers.
-        const BindingFlags Internal = BindingFlags.NonPublic | BindingFlags.Instance;
-        var type = typeof(WindowDrawnDecorations);
-        var applyTemplate = type.GetMethod("ApplyTemplate", Internal);
-        Assert.NotNull(applyTemplate);
-        applyTemplate.Invoke(decorations, null);
-        var parts = Assert.IsAssignableFrom<PropertyInfo>(type.GetProperty("EnabledParts", Internal));
-        parts.SetValue(decorations, Enum.ToObject(parts.PropertyType, 0xFF));
-        var overlay = Assert.IsAssignableFrom<Control>(decorations.Content?.Overlay);
+        await using var f = ShellFixture.Create();
+        var window = f.Window;
+        var buttons = Decorate(window);
 
-        var background = Color.Parse("#808080");
-        var window = new Window { Width = 300, Height = 40, Background = new SolidColorBrush(background), Content = new DecorationsHost(decorations, overlay) };
-        window.Show();
-        try
+        using var frame = HeadlessWindowExtensions.CaptureRenderedFrame(window)!;
+        using var buffer = frame.Lock();
+        var scale = frame.PixelSize.Width / window.Bounds.Width;
+        byte Green(int x, int y) => Marshal.ReadByte(buffer.Address, (y * buffer.RowBytes) + (x * 4) + 1);
+        int Ink(Button button)
         {
-            ShellFixture.RenderFrame(window);
-            Button Part(string name) => overlay.GetVisualDescendants().OfType<Button>().Single(b => b.Name == name);
-            var buttons = s_buttons.Select(Part).ToList();
-            Assert.All(buttons, b => Assert.True(b.IsEffectivelyVisible && b.Bounds.Width > 0, $"{b.Name} isn't shown"));
-
-            using var frame = HeadlessWindowExtensions.CaptureRenderedFrame(window)!;
-            using var buffer = frame.Lock();
-            var scale = frame.PixelSize.Width / window.Bounds.Width;
-            int Ink(Button button)
+            // The glyph's columns: pixels that differ from the button's top left corner, the title bar.
+            var origin = button.TranslatePoint(default, window)!.Value;
+            var (left, top) = ((int)Math.Ceiling(origin.X * scale), (int)Math.Ceiling(origin.Y * scale));
+            var (right, bottom) = (Math.Min(left + (int)(button.Bounds.Width * scale), frame.PixelSize.Width), Math.Min(top + (int)(button.Bounds.Height * scale), frame.PixelSize.Height));
+            var background = Green(left, top);
+            var columns = new List<int>();
+            for (var x = left; x < right; x++)
             {
-                // The glyph's columns: pixels that differ from the window's gray.
-                var origin = button.TranslatePoint(default, window)!.Value;
-                var (left, top) = ((int)(origin.X * scale), (int)(origin.Y * scale));
-                var (width, height) = ((int)(button.Bounds.Width * scale), (int)(button.Bounds.Height * scale));
-                var columns = new List<int>();
-                for (var x = Math.Max(left, 0); x < Math.Min(left + width, frame.PixelSize.Width); x++)
+                for (var y = top; y < bottom; y++)
                 {
-                    for (var y = Math.Max(top, 0); y < Math.Min(top + height, frame.PixelSize.Height); y++)
+                    if (Math.Abs(Green(x, y) - background) > 48)
                     {
-                        var green = Marshal.ReadByte(buffer.Address, (y * buffer.RowBytes) + (x * 4) + 1);
-                        if (Math.Abs(green - background.G) > 48)
-                        {
-                            columns.Add(x);
-                            break;
-                        }
+                        columns.Add(x);
+                        break;
                     }
                 }
-
-                return columns.Count == 0 ? 0 : columns.Max() - columns.Min() + 1;
             }
 
-            var (minimize, maximize, close) = (Ink(buttons[0]), Ink(buttons[1]), Ink(buttons[2]));
-            Assert.True(maximize >= 9 * scale, $"maximize's glyph is {maximize} px");
-            Assert.True(Math.Abs(close - maximize) <= scale && Math.Abs(close - minimize) <= scale, $"close's X is {close} px, minimize's line {minimize}, maximize's square {maximize}");
+            return columns.Count == 0 ? 0 : columns.Max() - columns.Min() + 1;
+        }
+
+        var (minimize, maximize, close) = (Ink(buttons[0]), Ink(buttons[1]), Ink(buttons[2]));
+        Assert.True(maximize >= 9 * scale, $"maximize's glyph is {maximize} px");
+        Assert.True(Math.Abs(close - maximize) <= scale && Math.Abs(close - minimize) <= scale, $"close's X is {close} px, minimize's line {minimize}, maximize's square {maximize}");
+    }
+
+    /// <summary>
+    /// The glyphs are in the title bar's text color in every theme: they were Dock's black or white by the theme's mode,
+    /// black on Harbor Light's navy title bar.
+    /// </summary>
+    [AvaloniaFact]
+    public async Task The_glyphs_take_the_title_bar_s_text_color_in_every_theme()
+    {
+        await using var f = ShellFixture.Create();
+        var window = f.Window;
+        var buttons = Decorate(window);
+        var variants = typeof(ThemeService).GetFields(BindingFlags.Public | BindingFlags.Static).Where(field => field.FieldType == typeof(ThemeVariant)).Select(field => (ThemeVariant)field.GetValue(null)!).Prepend(ThemeVariant.Dark).Prepend(ThemeVariant.Light).ToList();
+        Assert.Contains(ThemeService.HarborLight, variants);
+        var before = Application.Current!.RequestedThemeVariant;
+        try
+        {
+            foreach (var variant in variants)
+            {
+                Application.Current!.RequestedThemeVariant = variant;
+                ShellFixture.RenderFrame(window);
+                Assert.True(Application.Current.TryFindResource("Shell.TitleBar.Foreground", variant, out var foreground));
+                var expected = Assert.IsAssignableFrom<ISolidColorBrush>(foreground).Color;
+                foreach (var button in buttons)
+                {
+                    var glyph = button.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().Single();
+                    Assert.True(glyph.Fill is ISolidColorBrush { Color: var color } && color == expected, $"{variant}: {button.Name}'s glyph is {glyph.Fill}, the title bar's text {expected}");
+                }
+            }
         }
         finally
         {
-            window.Close();
+            Application.Current!.RequestedThemeVariant = before;
         }
     }
 }

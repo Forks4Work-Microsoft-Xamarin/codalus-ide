@@ -2226,6 +2226,53 @@ internal sealed partial class SmokeTest
             }
         }
 
+        /// <summary>
+        /// The mode macOS's main run loop waits or runs in (<c>kCFRunLoopDefaultMode</c>, <c>NSEventTrackingRunLoopMode</c>,
+        /// AppKit's own), read from the monitor's thread; "not running" between runs, null off macOS. The Intel Mac's
+        /// full-screen stalls (docs/ci-flakes.md) had the UI thread asleep in AppKit's top-level event wait while the probe's
+        /// job, signaled through the main dispatch queue (Avalonia's <c>Signaler</c>), wasn't run for a second (run
+        /// 49399391727). A run loop services the main queue only in a common mode, so a mode of AppKit's own would explain
+        /// it; this names the mode the next time.
+        /// </summary>
+        private static unsafe string? MainRunLoopMode()
+        {
+            if (!OperatingSystem.IsMacOS())
+            {
+                return null;
+            }
+
+            var mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
+            if (mode == 0)
+            {
+                return "not running";
+            }
+
+            try
+            {
+                var buffer = stackalloc byte[256];
+                return CFStringGetCString(mode, buffer, 256, 0x08000100 /* UTF-8 */) ? Marshal.PtrToStringUTF8((nint)buffer) : "?";
+            }
+            finally
+            {
+                CFRelease(mode);
+            }
+        }
+
+        private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+
+        [LibraryImport(CoreFoundation)]
+        private static partial nint CFRunLoopGetMain();
+
+        [LibraryImport(CoreFoundation)]
+        private static partial nint CFRunLoopCopyCurrentMode(nint runLoop);
+
+        [LibraryImport(CoreFoundation)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        private static unsafe partial bool CFStringGetCString(nint text, byte* buffer, nint size, uint encoding);
+
+        [LibraryImport(CoreFoundation)]
+        private static partial void CFRelease(nint value);
+
         /// <summary>The machine's processor time so far, busy and in all (any unit; Windows, Linux, macOS; null when it can't be read).</summary>
         /// <summary>
         /// What kept the machine's cores busy in a wait of over a second that found them nearly all busy: the five processes
@@ -2501,6 +2548,7 @@ internal sealed partial class SmokeTest
 
                         if (KernelState() is { } state)
                         {
+                            state += MainRunLoopMode() is { } mode ? " in " + mode : string.Empty;
                             kernel ??= new(StringComparer.Ordinal);
                             kernel[state] = kernel.GetValueOrDefault(state) + 1;
                             if (samples == 2 && state[0] is 'S' or 'D' && _uiThreadId is > 0 and var id)

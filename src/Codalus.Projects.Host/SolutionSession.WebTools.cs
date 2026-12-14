@@ -39,9 +39,12 @@ internal sealed partial class SolutionSession
         var manifest = DotnetTools.FindManifest(directory);
         var local = manifest is null ? null : DotnetTools.ReadManifest(manifest).FirstOrDefault(t => t.Id.Equals(CodeGeneratorTool, StringComparison.OrdinalIgnoreCase));
 
-        // "--help" prints the tool's usage without building; a missing tool makes dotnet fail.
+        // "--help" prints the tool's usage without building; a missing tool makes dotnet fail. The usage is what says the
+        // tool ran, not its exit code: the tool also restores and evaluates the project (dotnet msbuild -restore), and
+        // when that fails it prints its usage and exits with 255, which isn't a tool that isn't restored (Windows CI,
+        // run 49198029034).
         var (exitCode, text) = await RunCliAsync(directory, ["aspnet-codegenerator", "--help"], cancellationToken).ConfigureAwait(false);
-        var available = exitCode == 0 && text.Contains("aspnet-codegenerator", StringComparison.OrdinalIgnoreCase);
+        var available = ToolRan(text);
         string? version = null;
         string? source = null;
         if (available)
@@ -69,8 +72,22 @@ internal sealed partial class SolutionSession
                 : "dotnet-aspnet-codegenerator isn't installed. Install it as a local tool (dotnet tool install dotnet-aspnet-codegenerator) or globally."
             : design is null
                 ? $"The project doesn't reference {CodeGeneratorDesignPackage}, which the code generator needs."
-                : null;
+                : exitCode != 0
+                    ? $"dotnet-aspnet-codegenerator couldn't read the project (exit code {exitCode}): {Failure(text)}"
+                    : null;
         return new ScaffoldStatusResult(available, version, source, manifest, local is not null, design, dotnetVersion, providers, efTools, message);
+    }
+
+    /// <summary>Whether dotnet started the code generator: it printed its own usage (dotnet's "Run dotnet tool restore" and "Could not execute" don't).</summary>
+    private static bool ToolRan(string output) => output.Contains("Usage: aspnet-codegenerator", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>What the code generator said went wrong ("Scaffolding failed. Failed to get Project Context for …", on its standard error, after its usage).</summary>
+    private static string Failure(string output)
+    {
+        var said = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(l => l.Contains("fail", StringComparison.OrdinalIgnoreCase) || l.Contains("error", StringComparison.OrdinalIgnoreCase))
+            .Take(4);
+        return string.Join(" ", said) is { Length: > 0 } joined ? joined : "it said nothing more than its usage.";
     }
 
     /// <summary>The project's own package references (id → version), from a fresh evaluation: restored or not.</summary>

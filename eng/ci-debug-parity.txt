@@ -34,3 +34,6 @@ Codalus.Plugins.Tests.DotNetTestRunControlTests.Debugging_a_test_stops_at_its_br
 # Not a debugger's: the call recorder (M67, ADR 0122) runs in the program alone. Here so Linux arm64, which runs no
 # other shard, records too.
 Codalus.Debugging.Tests.RecorderTests
+# Data breakpoints (M68's spike, ADR 0123) start the Codalus debugger themselves: the breakpoints on Windows x64, the
+# refusal everywhere else. Here so Linux arm64 checks its refusal too.
+Codalus.Debugging.Tests.DataBreakpointTests

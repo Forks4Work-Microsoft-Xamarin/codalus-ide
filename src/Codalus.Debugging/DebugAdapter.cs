@@ -910,6 +910,17 @@ public sealed partial class DebugAdapter : IDebugAdapter
         return (await _connection.RequestAsync("setFunctionBreakpoints", new SetFunctionBreakpointsArguments(breakpoints), Json.SetFunctionBreakpointsArguments, Json.SetBreakpointsResponse, cancellationToken).ConfigureAwait(false)).Breakpoints;
     }
 
+    /// <summary>
+    /// DAP's <c>dataBreakpointInfo</c> (M68's spike): whether a child of a variables reference can be watched, asked of
+    /// any adapter (the Codalus debugger answers with its reason where it can't).
+    /// </summary>
+    public Task<DataBreakpointInfoResponse> DataBreakpointInfoAsync(int variablesReference, string name, CancellationToken cancellationToken) =>
+        _connection.RequestAsync("dataBreakpointInfo", new DataBreakpointInfoArguments(name, variablesReference), Json.DataBreakpointInfoArguments, Json.DataBreakpointInfoResponse, cancellationToken);
+
+    /// <summary>DAP's <c>setDataBreakpoints</c> (M68's spike): the whole set of data breakpoints, one answer for each.</summary>
+    public async Task<Breakpoint[]> SetDataBreakpointsAsync(DataBreakpoint[] breakpoints, CancellationToken cancellationToken) =>
+        (await _connection.RequestAsync("setDataBreakpoints", new SetDataBreakpointsArguments(breakpoints), Json.SetDataBreakpointsArguments, Json.SetBreakpointsResponse, cancellationToken).ConfigureAwait(false)).Breakpoints;
+
     public async Task<StepInTarget[]> StepInTargetsAsync(int frameId, CancellationToken cancellationToken) =>
         Capabilities.SupportsStepInTargetsRequest
             ? (await _connection.RequestAsync("stepInTargets", new StepInTargetsArguments(frameId), Json.StepInTargetsArguments, Json.StepInTargetsResponse, cancellationToken).ConfigureAwait(false)).Targets

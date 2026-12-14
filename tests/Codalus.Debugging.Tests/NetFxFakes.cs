@@ -328,7 +328,46 @@ internal sealed class FakeProcess : IClrProcess
 
     public void Detach() => Detached = true;
 
+    /// <summary>
+    /// M68's spike: null where the fake's program has data breakpoints (as a .NET program on Windows x64 does); by
+    /// default the reason the desktop CLR gives.
+    /// </summary>
+    public string? DataBreakpointsUnavailable { get; set; } = DataBreakpoints.Unavailable(true, System.Runtime.InteropServices.Architecture.X64, System.Runtime.InteropServices.Architecture.X64, desktopClr: true, device: false);
+
+    public List<FakeDataBreakpoint> Watches { get; } = [];
+
+    /// <summary>Watches a value: each at an address of its own, 4 bytes, read back as the value's integer now.</summary>
+    public IClrDataBreakpoint WatchData(IClrValue container, IClrValue location)
+    {
+        if (DataBreakpointsUnavailable is { } unavailable)
+        {
+            throw new ClrException(unavailable);
+        }
+
+        var value = ClrLiveValue.Unwrap(location) is FakeView view ? view.Value : (FakeValue)ClrLiveValue.Unwrap(location);
+        var watch = new FakeDataBreakpoint(value, 0x8000ul + (8ul * (ulong)Watches.Count));
+        Watches.Add(watch);
+        return watch;
+    }
+
+    public byte[] ReadMemory(ulong address, int count) =>
+        Watches.FirstOrDefault(w => w.Address == address && !w.Removed) is { } watch ? BitConverter.GetBytes(Convert.ToInt32(watch.Location.Primitive, System.Globalization.CultureInfo.InvariantCulture)) : [];
+
     public void Dispose()
     {
     }
+}
+
+/// <summary>A watched value (M68's spike): the fake's value itself, whose primitive the test changes.</summary>
+internal sealed class FakeDataBreakpoint(FakeValue location, ulong address) : IClrDataBreakpoint
+{
+    public FakeValue Location { get; } = location;
+
+    public ulong Address { get; } = address;
+
+    public int Size => 4;
+
+    public bool Removed { get; private set; }
+
+    public void Remove() => Removed = true;
 }

@@ -127,6 +127,28 @@ public sealed class WebToolsIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_code_generator_that_cant_read_the_project_is_still_there_and_says_why()
+    {
+        // The code generator's "--help" restores and evaluates the project too; when that fails it prints its usage and
+        // exits with 255, and the tool is there all the same (Windows CI, run 49198029034, said it wasn't restored).
+        var scaffolding = new ScaffoldingService(_solutions, new ProjectManagementService(_solutions), _output);
+        var restored = await _solutions.RequestAsync(PackageMethods.ToolCommand, new ToolCommandParams(ToolActions.Restore), PackageJsonContext.Default.ToolCommandParams, PackageJsonContext.Default.ToolCommandResult, Timeout());
+        Assert.True(restored.Succeeded, restored.Output);
+        File.WriteAllText(Path.Combine(Fixture, "Shop", "Directory.Build.targets"), """
+            <Project>
+              <Target Name="Unreadable" BeforeTargets="EvaluateProjectInfoForCodeGeneration"><Error Text="The project can't be read." /></Target>
+            </Project>
+            """);
+
+        var status = await scaffolding.StatusAsync(Shop, Timeout());
+        Assert.True(status.ToolAvailable, status.Message);
+        Assert.Equal("local", status.ToolSource);
+        Assert.StartsWith("dotnet-aspnet-codegenerator couldn't read the project (exit code ", status.Message, StringComparison.Ordinal);
+        Assert.Contains("Failed to get Project Context", status.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Usage:", status.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Service_references_are_added_listed_changed_refreshed_and_removed()
     {
         var references = new ServiceReferenceService(_solutions);

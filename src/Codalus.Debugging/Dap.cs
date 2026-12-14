@@ -120,6 +120,13 @@ public sealed record Capabilities
     /// </summary>
     public bool SupportsRecordedHistory { get; init; }
 
+    /// <summary>
+    /// DAP's <c>dataBreakpointInfo</c> and <c>setDataBreakpoints</c>: the Codalus debugger where the runtime reports a
+    /// watched address's writes (M68's spike, ADR 0123: Windows x64 and x86). Elsewhere it answers
+    /// <c>dataBreakpointInfo</c> with no data ID and the reason.
+    /// </summary>
+    public bool SupportsDataBreakpoints { get; init; }
+
     public ExceptionBreakpointsFilter[]? ExceptionBreakpointFilters { get; init; }
 
     /// <summary>The adapter applies hit conditions, log messages, filters and dependencies itself (<see cref="IDebugAdapter.AppliesBreakpointBehaviors"/>).</summary>
@@ -364,6 +371,24 @@ public sealed record SetBreakpointsResponse(Breakpoint[] Breakpoints);
 public sealed record FunctionBreakpoint(string Name, string? Condition = null, string? HitCondition = null);
 
 public sealed record SetFunctionBreakpointsArguments(FunctionBreakpoint[] Breakpoints);
+
+/// <summary>
+/// DAP's <c>dataBreakpointInfo</c> (M68): whether <see cref="Name"/>, a child of <see cref="VariablesReference"/> (a
+/// field of an object, an element of an array), can be watched.
+/// </summary>
+public sealed record DataBreakpointInfoArguments(string Name, int? VariablesReference = null, int? FrameId = null, int? Bytes = null, bool? AsAddress = null);
+
+/// <summary>
+/// The answer: <see cref="DataId"/> to pass to <c>setDataBreakpoints</c>, or null when it can't be watched, and
+/// <see cref="Description"/> says what would be watched or why it can't be.
+/// </summary>
+public sealed record DataBreakpointInfoResponse(string? DataId, string Description, string[]? AccessTypes = null, bool? CanPersist = null);
+
+/// <summary>A data breakpoint: <see cref="DataId"/> from <c>dataBreakpointInfo</c>; <see cref="AccessType"/> <c>write</c>.</summary>
+public sealed record DataBreakpoint(string DataId, string? AccessType = null, string? Condition = null, string? HitCondition = null);
+
+/// <summary>DAP's <c>setDataBreakpoints</c>: the whole set, replacing the one before (the answer is <see cref="SetBreakpointsResponse"/>, one per breakpoint).</summary>
+public sealed record SetDataBreakpointsArguments(DataBreakpoint[] Breakpoints);
 
 /// <summary>
 /// A filter with a condition. netcoredbg's condition is a comma-separated list of exception type names (matched
@@ -695,6 +720,9 @@ public static class DapEvents
 [JsonSerializable(typeof(SetBreakpointsArguments))]
 [JsonSerializable(typeof(SetBreakpointsResponse))]
 [JsonSerializable(typeof(SetFunctionBreakpointsArguments))]
+[JsonSerializable(typeof(DataBreakpointInfoArguments))]
+[JsonSerializable(typeof(DataBreakpointInfoResponse))]
+[JsonSerializable(typeof(SetDataBreakpointsArguments))]
 [JsonSerializable(typeof(SetExceptionBreakpointsArguments))]
 [JsonSerializable(typeof(EmptyArguments))]
 [JsonSerializable(typeof(ThreadArguments))]

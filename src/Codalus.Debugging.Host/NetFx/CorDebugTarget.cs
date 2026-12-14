@@ -185,7 +185,7 @@ internal sealed class CorDebugger : IClrDebugger
 /// One debugged process through ICorDebug: the desktop CLR's (M43b), or CoreCLR's through dbgshim (M54, ADR 0086).
 /// Its callbacks become <see cref="ClrEvent"/>s.
 /// </summary>
-internal sealed class CorDebugTarget : IClrProcess
+internal sealed partial class CorDebugTarget : IClrProcess
 {
     private readonly CorDebug _corDebug;
     private readonly CorDebugManagedCallback _callback = new();
@@ -522,6 +522,7 @@ internal sealed class CorDebugTarget : IClrProcess
 
                 return;
             case CreateThreadCorDebugManagedCallbackEventArgs thread:
+                WatchOn(thread.Thread, "a thread started"); // M68: a thread started after a data breakpoint was set watches it too
                 QueueThenContinue(new ClrThreadStarted(Thread(thread.Thread)), e, evaluating);
                 return;
             case ExitThreadCorDebugManagedCallbackEventArgs exit:
@@ -541,6 +542,9 @@ internal sealed class CorDebugTarget : IClrProcess
                 return;
             case EvalExceptionCorDebugManagedCallbackEventArgs:
                 _eval?.TrySetResult(false);
+                return;
+            case DataBreakpointCorDebugManagedCallbackEventArgs data:
+                DataBreakpointHit(data, evaluating);
                 return;
             case DebuggerErrorCorDebugManagedCallbackEventArgs error:
                 // The runtime's debugging services failed in the program: nothing more will stop it. It was continued in
@@ -2164,6 +2168,9 @@ internal sealed class CorValue : IClrValue
     }
 
     public ClrValueKind Kind { get; }
+
+    /// <summary>The value as ICorDebug has it now, opened: an object's heap value, a field's or an element's storage (M68's data breakpoints).</summary>
+    internal CorDebugValue Opened => Value;
 
     public ulong Address
     {

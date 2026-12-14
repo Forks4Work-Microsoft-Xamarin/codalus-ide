@@ -297,6 +297,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     SupportsExceptionFilterOptions = true,
                     SupportsSetVariable = true,
                     SupportTerminateDebuggee = true,
+                    SupportsDataBreakpoints = DataBreakpointsSupported,
                     // Step Back only once a launch is recorded: the capabilities event below turns it on.
                     ExceptionBreakpointFilters =
                     [
@@ -316,6 +317,10 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                 return JsonSerializer.SerializeToElement(SetBreakpoints(Read(arguments, json.SetBreakpointsArguments)!), json.SetBreakpointsResponse);
             case "setFunctionBreakpoints":
                 return JsonSerializer.SerializeToElement(SetFunctionBreakpoints(Read(arguments, json.SetFunctionBreakpointsArguments)?.Breakpoints ?? []), json.SetBreakpointsResponse);
+            case "dataBreakpointInfo":
+                return JsonSerializer.SerializeToElement(DataBreakpointInfo(Read(arguments, json.DataBreakpointInfoArguments)!), json.DataBreakpointInfoResponse);
+            case "setDataBreakpoints":
+                return JsonSerializer.SerializeToElement(SetDataBreakpoints(Read(arguments, json.SetDataBreakpointsArguments)?.Breakpoints ?? []), json.SetBreakpointsResponse);
             case "setExceptionBreakpoints":
                 var exceptions = Read(arguments, json.SetExceptionBreakpointsArguments);
                 SetExceptionBreakpoints(exceptions?.Filters ?? [], exceptions?.FilterOptions ?? []);
@@ -877,7 +882,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     try
                     {
                         // Paused already (the user's pause raced the event): it's handled, but doesn't stop again.
-                        stopped = (!_userStopped || e is not (ClrBreakpointHit or ClrStepCompleted or ClrUserBreak or ClrExceptionThrown)) && Handle(e);
+                        stopped = (!_userStopped || e is not (ClrBreakpointHit or ClrStepCompleted or ClrUserBreak or ClrExceptionThrown or ClrDataBreakpointHit)) && Handle(e);
                     }
                     catch (InvalidOperationException ex)
                     {
@@ -935,6 +940,8 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                 return false;
             case ClrBreakpointHit hit:
                 return BreakpointHit(hit);
+            case ClrDataBreakpointHit data:
+                return DataBreakpointHit(data);
             case ClrStepCompleted step:
                 return StepCompleted(step.Thread);
             case ClrRemapOpportunity remap:
@@ -3261,6 +3268,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             case ClrValueKind.Array when value.Length > 0:
                 var handle = Handle(() => Elements(value, evaluateName));
                 _pages[handle] = (start, count) => Elements(value, evaluateName, start, count);
+                _containers[handle] = value; // M68: an element can be watched
                 return handle;
             case ClrValueKind.Object:
                 var full = Types.FullName(value.Type);
@@ -3269,7 +3277,9 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     return 0;
                 }
 
-                return Handle(() => Members(value, evaluateName), () => ProxyOf(value) is null ? MemberValues(value) : []);
+                var members = Handle(() => Members(value, evaluateName), () => ProxyOf(value) is null ? MemberValues(value) : []);
+                _containers[members] = value; // M68: a field can be watched
+                return members;
             default:
                 return 0;
         }
@@ -4304,6 +4314,8 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         _children.Clear();
         _childValues.Clear();
         _pages.Clear();
+        _containers.Clear();
+        _dataCandidates.Clear();
         _gotoTargets.Clear();
         _stepInTargets.Clear();
         _innermost.Clear();

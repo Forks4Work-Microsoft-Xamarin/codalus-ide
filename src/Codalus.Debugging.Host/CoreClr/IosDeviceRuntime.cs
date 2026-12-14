@@ -34,7 +34,7 @@ internal static unsafe partial class IosDeviceRuntime
             throw new ClrException($"The debugger couldn't load the debugging API of {name}'s runtime: {ex.Message}", ex);
         }
 
-        var target = new CorDebugTarget(corDebug, "CoreCLR", justMyCode);
+        var target = new CorDebugTarget(corDebug, "CoreCLR", justMyCode) { Device = true };
         try
         {
             target.Attach(processId, name);

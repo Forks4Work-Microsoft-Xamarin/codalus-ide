@@ -47,7 +47,7 @@ internal static unsafe class AndroidRuntime
             throw new ClrException($"The debugger couldn't load the debugging API of {name}'s runtime: {ex.Message}", ex);
         }
 
-        var target = new CorDebugTarget(corDebug, "CoreCLR", justMyCode);
+        var target = new CorDebugTarget(corDebug, "CoreCLR", justMyCode) { Device = true };
         try
         {
             target.Attach(processId, name);

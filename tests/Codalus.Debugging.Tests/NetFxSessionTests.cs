@@ -781,6 +781,118 @@ public sealed class NetFxSessionTests(NetFxDebuggeeFixture fixture) : IClassFixt
         await dap.NextAsync(DapEvents.Terminated);
     }
 
+    /// <summary>
+    /// M68's spike (ADR 0123): the session's side of data breakpoints, on every OS against the fake. A field and an array
+    /// element are offered by their rows (a primitive only), set, and a hit stops with what changed, from what to what;
+    /// a hit that didn't change the value goes on; a set without them removes them. A program whose runtime has none
+    /// (the fake's default, the desktop CLR) gets no data ID, and the reason.
+    /// </summary>
+    [Fact]
+    public async Task Data_breakpoints_stop_where_a_watched_value_changed_and_say_from_what_to_what()
+    {
+        fixture.RequireExe();
+        using var info = ClrModuleInfo.Open(fixture.Exe!);
+        var corelibPath = typeof(object).Assembly.Location;
+        var module = new FakeModule(fixture.Exe!);
+        var process = new FakeProcess { DataBreakpointsUnavailable = null };
+        await using var dap = new Harness(process);
+        await dap.RequestAsync("initialize", new InitializeArguments("codalus", "Codalus IDE", "clr"), s_json.InitializeArguments, s_json.Capabilities);
+        await dap.RequestAsync("launch", new NetFxDebugArguments(fixture.Exe, [], fixture.Folder), s_json.NetFxDebugArguments);
+        await dap.NextAsync(DapEvents.Initialized);
+        await dap.RequestAsync("configurationDone", new EmptyArguments(), s_json.EmptyArguments);
+        process.Send(new ClrModuleLoaded(module));
+        process.Send(new ClrModuleLoaded(new FakeModule(corelibPath)));
+        await process.WaitForContinuesAsync(2, Ct);
+
+        // Stopped in Cart.Total: this (a Cart with its codes) and an item (its price).
+        var cartType = info.FindType("NetFxDebuggee.Cart");
+        var itemType = info.FindType("NetFxDebuggee.Item");
+        var moodType = info.FindType("NetFxDebuggee.Mood");
+        var codes = FakeValue.Array(ClrType.Named("System.Int32"), FakeValue.Of(7), FakeValue.Of(8), FakeValue.Of(9));
+        var cart = FakeValue.Object(module, cartType)
+            .With(FieldToken(info, cartType, "<Owner>k__BackingField"), FakeValue.String("Ada"))
+            .With(FieldToken(info, cartType, "_items"), FakeValue.Null())
+            .With(FieldToken(info, cartType, "_codes"), codes)
+            .With(FieldToken(info, cartType, "<Mood>k__BackingField"), FakeValue.Object(module, moodType, valueType: true).With(FieldToken(info, moodType, "value__"), FakeValue.Of(3)));
+        var price = FakeValue.Of(3);
+        var item = FakeValue.Object(module, itemType)
+            .With(FieldToken(info, itemType, "<Name>k__BackingField"), FakeValue.String("Tea"))
+            .With(FieldToken(info, itemType, "<Price>k__BackingField"), price);
+        var (total, offset, _) = info.Locations(info.MatchDocument(fixture.Program)!, DebuggeeFixture.Line(fixture.Program, "netfx-sum")).Single();
+        var thread = new FakeThread(7, process);
+        var frame = new FakeFrame(thread, module, total, offset);
+        frame.Arguments.Add(cart);
+        foreach (var (slot, name) in info.Locals(total, offset))
+        {
+            frame.Locals[slot] = name switch { "sum" => FakeValue.Of(0), "item" => item, _ => FakeValue.Null() };
+        }
+
+        thread.FrameList.Add(frame);
+        process.ThreadList.Add(thread);
+        var count = Getter(info, cartType, "Count");
+        process.OnCall = (_, method, _) => method == count ? FakeValue.Of(2) : throw new ClrException("unexpected call");
+        process.Send(new ClrUserBreak(thread));
+        await dap.NextAsync(DapEvents.Stopped);
+
+        var top = (await dap.RequestAsync("stackTrace", new StackTraceArguments(7), s_json.StackTraceArguments, s_json.StackTraceResponse)).StackFrames[0];
+        var scope = Assert.Single((await dap.RequestAsync("scopes", new ScopesArguments(top.Id), s_json.ScopesArguments, s_json.ScopesResponse)).Scopes);
+        var locals = await dap.VariablesAsync(scope.VariablesReference);
+        var itemRow = locals.Single(v => v.Name == "item");
+        var members = await dap.VariablesAsync(locals.Single(v => v.Name == "this").VariablesReference);
+        var codesRow = members.Single(v => v.Name == "_codes");
+        await dap.VariablesAsync(codesRow.VariablesReference);
+
+        Task<DataBreakpointInfoResponse> InfoAsync(int reference, string name) =>
+            dap.RequestAsync("dataBreakpointInfo", new DataBreakpointInfoArguments(name, reference), s_json.DataBreakpointInfoArguments, s_json.DataBreakpointInfoResponse);
+        var priceInfo = await InfoAsync(itemRow.VariablesReference, "Price");
+        Assert.Equal(("When Price changes", true), (priceInfo.Description, priceInfo.DataId is not null));
+        var elementInfo = await InfoAsync(codesRow.VariablesReference, "[1]");
+        Assert.NotNull(elementInfo.DataId);
+        Assert.Null((await InfoAsync(itemRow.VariablesReference, "Name")).DataId); // a string: not a number
+        Assert.Null((await InfoAsync(codesRow.VariablesReference, "[3]")).DataId); // past the end
+        Assert.Null((await InfoAsync(scope.VariablesReference, "sum")).DataId); // a local, not in an object
+
+        var set = await dap.RequestAsync("setDataBreakpoints", new SetDataBreakpointsArguments([new DataBreakpoint(priceInfo.DataId!), new DataBreakpoint(elementInfo.DataId!)]), s_json.SetDataBreakpointsArguments, s_json.SetBreakpointsResponse);
+        Assert.All(set.Breakpoints, b => Assert.True(b.Verified, b.Message));
+        Assert.Equal(2, process.Watches.Count);
+        Assert.Same(price, process.Watches[0].Location);
+
+        // A write that changed the price: the stop says so.
+        var continues = process.Continues;
+        await dap.RequestAsync("continue", new ThreadArguments(7), s_json.ThreadArguments, s_json.ContinueResponse);
+        price.SetPrimitive(5);
+        process.Send(new ClrDataBreakpointHit(thread, [process.Watches[0]]));
+        var stopped = await dap.NextAsync(DapEvents.Stopped);
+        Assert.Equal("data breakpoint", stopped.GetProperty("reason").GetString());
+        Assert.Equal("Price changed from 3 to 5", stopped.GetProperty("description").GetString());
+        Assert.Equal(set.Breakpoints[0].Id, stopped.GetProperty("hitBreakpointIds")[0].GetInt32());
+
+        // The element written with the value it had: not a change, the program goes on.
+        await dap.RequestAsync("continue", new ThreadArguments(7), s_json.ThreadArguments, s_json.ContinueResponse);
+        process.Send(new ClrDataBreakpointHit(thread, [process.Watches[1]]));
+        await process.WaitForContinuesAsync(continues + 3, Ct);
+
+        // Then it changes.
+        ((FakeValue)codes.Items[1]).SetPrimitive(80);
+        process.Send(new ClrDataBreakpointHit(thread, [process.Watches[1]]));
+        stopped = await dap.NextAsync(DapEvents.Stopped);
+        Assert.Equal("[1] changed from 8 to 80", stopped.GetProperty("description").GetString());
+
+        // A set without them removes them; a data ID offered before the program ran again is gone.
+        set = await dap.RequestAsync("setDataBreakpoints", new SetDataBreakpointsArguments([new DataBreakpoint(priceInfo.DataId!)]), s_json.SetDataBreakpointsArguments, s_json.SetBreakpointsResponse);
+        Assert.True(Assert.Single(set.Breakpoints).Verified);
+        Assert.Equal((false, true), (process.Watches[0].Removed, process.Watches[1].Removed));
+        set = await dap.RequestAsync("setDataBreakpoints", new SetDataBreakpointsArguments([new DataBreakpoint(elementInfo.DataId!)]), s_json.SetDataBreakpointsArguments, s_json.SetBreakpointsResponse);
+        Assert.False(Assert.Single(set.Breakpoints).Verified);
+        Assert.StartsWith("Set the data breakpoint again while the program is stopped", set.Breakpoints[0].Message, StringComparison.Ordinal);
+        Assert.True(process.Watches[0].Removed);
+
+        // A program whose runtime has none: no data ID, and why.
+        process.DataBreakpointsUnavailable = "The reason.";
+        var refused = await InfoAsync(itemRow.VariablesReference, "Price");
+        Assert.Equal((null, "The reason."), (refused.DataId, refused.Description));
+    }
+
     /// <summary>A stream whose writes wait while it is held: a client that doesn't read for a while.</summary>
     private sealed class GatedStream : Stream
     {

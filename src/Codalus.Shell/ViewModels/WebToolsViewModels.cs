@@ -239,7 +239,7 @@ public sealed class ScaffoldViewModel : ObservableObject
         : NeedsTool ? _status.Message is { } message
             ? Localizer.Format("msg.webTools.messageInstallAddsWhatIsMissing", "{0} Install adds what is missing (a local tool and packages).", message)
             : Localizer.Get("msg.webTools.efScaffoldersNeedEfTools", "The Entity Framework scaffolders need Microsoft.EntityFrameworkCore.Tools. Install adds what is missing (a local tool and packages).")
-        : $"dotnet-aspnet-codegenerator {_status.ToolVersion} ({_status.ToolSource}), {SolutionDesignPackage}";
+        : _status.Message ?? $"dotnet-aspnet-codegenerator {_status.ToolVersion} ({_status.ToolSource}), {SolutionDesignPackage}";
 
     private string SolutionDesignPackage => $"Microsoft.VisualStudio.Web.CodeGeneration.Design {_status?.DesignPackageVersion}";
 

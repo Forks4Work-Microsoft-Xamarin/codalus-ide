@@ -79,6 +79,13 @@ public sealed partial class ShellHost
             return;
         }
 
+        if (HotReloadProgram is null && Debugger.DebugsAnotherMachinesBuild)
+        {
+            // TODO(issue): edits while debugging on a paired machine (M68d): the baseline is that machine's build.
+            ShowMessage(Localizer.Get("msg.hotReload.notOnPairedMachine", "Edits don't apply while debugging on a paired machine yet: its app was built there. Start with Hot Reload (without debugging) applies them there."));
+            return;
+        }
+
         if (HotReloadProgram is not { } program)
         {
             ShowMessage(Localizer.Get("msg.hotReload.startWithHotReloadFirst", "Start with Hot Reload first (Debug → Start with Hot Reload)."));

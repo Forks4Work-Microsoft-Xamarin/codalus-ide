@@ -2455,6 +2455,12 @@ public sealed partial class DebugService : IAsyncDisposable
         ? [.. adapter.Adapters.Select(a => a is PathMappingDebugAdapter { LocalBuild: true } remote ? remote.Inner : a).OfType<DebugAdapter>().Where(a => a.IsCodalus)]
         : [];
 
+    /// <summary>
+    /// Whether the session debugs a build made on another machine (M68c: a paired machine's, its sources mapped to this
+    /// machine's): edits made here don't apply to it while debugging (M68d), as its baseline isn't here.
+    /// </summary>
+    public bool DebugsAnotherMachinesBuild => _adapter is { } adapter && adapter.Adapters.Any(a => a is PathMappingDebugAdapter { LocalBuild: false });
+
     private async Task ResumeAsync(Func<IDebugAdapter, Task> resume)
     {
         if (_adapter is not { } adapter || State != DebugState.Stopped)

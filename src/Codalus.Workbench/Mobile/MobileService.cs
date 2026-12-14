@@ -25,8 +25,8 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
     private readonly Dictionary<MobilePlatform, string> _selected = [];
 
     /// <summary>
-    /// Lists "This Mac" (Mac Catalyst) on a Mac and the Windows target on Windows: off for a paired machine's list
-    /// (M68c), whose apps for those targets don't run there yet.
+    /// Lists "This Mac" (Mac Catalyst) on a Mac and the Windows target on Windows. A paired machine's list (M68c) has a
+    /// Mac's Mac Catalyst target (M68d) and no PC's Windows target, whose apps don't run there yet.
     /// </summary>
     public bool IncludesThisMachine { get; init; } = true;
 

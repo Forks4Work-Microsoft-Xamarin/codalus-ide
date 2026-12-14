@@ -1,6 +1,6 @@
 # .NET MAUI: devices, emulators and XAML
 
-Codalus IDE builds and runs .NET MAUI apps on Android devices and emulators on Windows, Linux and macOS, on iOS simulators, iPhones and iPads and this Mac (Mac Catalyst) on macOS, and on this PC ("Windows Machine", MAUI's Windows target) on Windows.
+Codalus IDE builds and runs .NET MAUI apps on Android devices and emulators on Windows, Linux and macOS, on iOS simulators, iPhones and iPads and this Mac (Mac Catalyst) on macOS, and on this PC ("Windows Machine", MAUI's Windows target) on Windows. From Windows and Linux, a [paired Mac](#paired-machines) runs and debugs iOS apps on its simulators, iPhones and iPads, and a paired machine's Android devices are listed with your own.
 
 ## What you need
 
@@ -9,7 +9,7 @@ Codalus IDE builds and runs .NET MAUI apps on Android devices and emulators on W
 | Any MAUI project | The MAUI workload for each platform: `maui-android`, `maui-ios`, `maui-maccatalyst`, `maui-windows` (`dotnet workload install maui-android`, or `maui` for all of them) |
 | Windows | Windows 10 version 1809 or later. Packaged (MSIX) apps also need Developer Mode |
 | Android | The Android SDK and a JDK (17 or later). To run on an emulator, also the SDK's emulator and a virtual device |
-| iOS and Mac Catalyst | A Mac with the Xcode version the workload asks for |
+| iOS and Mac Catalyst | A Mac with the Xcode version the workload asks for: this one, or for iOS a [paired Mac](#paired-machines) |
 
 You don't have to install these yourself:
 - **Workloads:** when a project needs a workload that isn't installed, Codalus IDE offers **Install Workloads**. That runs `dotnet workload restore` for the project in the terminal. On macOS and Linux, when the .NET SDK is in a folder only an administrator can change (`/usr/local/share/dotnet`, a distribution's package), the command runs with `sudo`, which asks for your password there; on Windows the SDK's installer asks for permission itself. Installing a single workload from Help → Check Environment does the same.
@@ -27,7 +27,7 @@ Help → Check Environment lists each workload the solution needs, the Android S
 
 When the startup project is a MAUI app, the toolbar shows the **device** it runs on next to it, platform first: **Android: Pixel 9 Pro API 36**, **iOS: iPhone 17**. Its tooltip names the framework **Start** builds (`net10.0-android`). Click it to choose where the app runs. The list is grouped by platform, each group headed by the platform and its framework (**Android (net10.0-android)**, **iOS (net10.0-ios)**), the current platform first:
 - **Android:** connected phones and tablets (with USB debugging on), running emulators, and the virtual devices you've created. A virtual device that isn't running starts when you run the app on it.
-- **iOS** (on a Mac): simulators and connected iPhones and iPads.
+- **iOS** (on a Mac, or a [paired Mac](#paired-machines)): simulators and connected iPhones and iPads.
 - **This Mac:** Mac Catalyst.
 - **Windows Machine** (on Windows): the Windows target, as a desktop app. On Windows it's where runs go until you choose another device. On Linux and macOS a project that targets Windows lists it as Windows only: running it from there comes later.
 
@@ -58,9 +58,26 @@ A device that can't be used yet says why:
 
 - **In an iOS simulator, `F5` debugs the app with the Codalus debugger,** the one that debugs every other .NET program, with everything in [Debugging](debugging.md): conditional breakpoints, hit counts and logpoints, calls and operators in Watch, changing values, Set Next Statement. The app waits at its start until the debugger has attached, so breakpoints in its first page stop too. The Debug Console says "Waiting for the app to start…" while it builds and deploys. It needs Xcode's command line tools, and a Debug build (a Release build doesn't wait for the debugger).
 - **On an Android device or emulator, `F5` debugs the app with the Codalus debugger too,** which runs on the device, as your app's user. Codalus IDE downloads it from your version's release the first time, after a question (about 15 MB; [Components](settings.md#components)), copies it there (about 45 MB, once per version of Codalus IDE) and into the app after each install, so the first `F5` on a device takes a little longer. The app waits at its start, as in a simulator, so breakpoints in its first page stop. It needs a running 64-bit device or emulator (arm64 or x86_64; `F5` starts a stopped emulator first), the project's `ApplicationId`, and a Debug build, which Android lets the debugger reach (`run-as`). A Release build doesn't wait: `F5` says so. `F5` tells Android the app is being debugged (`am set-debug-app`), so Android doesn't close it as not responding while it waits for the debugger or is stopped at a breakpoint. A copy of the app that's still running from an earlier run doesn't count as this run's start: the install ends it.
-- **On an iPhone or iPad, `F5` debugs the app with the Codalus debugger too,** which goes into the app: iOS doesn't let an app start another program. `F5` builds the app with the debugger in it (downloaded from your version's release the first time, after a question; about 12 MB more, in build folders of its own: `obj/Debug/codalus-device/` and `bin/Debug/codalus-device/`, so the app your own builds and `Ctrl+F5` make stays as it was, and nothing is added to your project), installs it and launches it. The app waits at its start, for up to 12 seconds, until the debugger has set your breakpoints, so breakpoints in its first page stop. Codalus IDE reaches it over the cable, through the connection Xcode keeps to the device. It needs a paired device with Developer Mode on, a Debug build signed for it (your team in Xcode), and Codalus IDE for macOS. The first `F5` after a `Ctrl+F5` builds the app again, and the other way round.
+- **On an iPhone or iPad, `F5` debugs the app with the Codalus debugger too,** which goes into the app: iOS doesn't let an app start another program. `F5` builds the app with the debugger in it (downloaded from your version's release the first time, after a question; about 12 MB more, in build folders of its own: `obj/Debug/codalus-device/` and `bin/Debug/codalus-device/`, so the app your own builds and `Ctrl+F5` make stays as it was, and nothing is added to your project), installs it and launches it. The app waits at its start, for up to 12 seconds, until the debugger has set your breakpoints, so breakpoints in its first page stop. Codalus IDE reaches it over the cable, through the connection Xcode keeps to the device. It needs a paired device with Developer Mode on, a Debug build signed for it (your team in Xcode), and Codalus IDE for macOS or a [paired Mac](#paired-machines). The first `F5` after a `Ctrl+F5` builds the app again, and the other way round.
 - **On Mac Catalyst** a CoreCLR app can't be debugged yet: `F5` says so at once. Set `<UseMonoRuntime>true</UseMonoRuntime>` in the project to debug it on Mono, as Microsoft's release notes suggest, or run it with `Ctrl+F5`.
 - Hot Reload and Edit and Continue aren't available in these sessions yet, and neither are x64 simulator apps on Apple silicon, iPhones and iPads paired over Wi-Fi only, 32-bit Android devices, or apps in an Android work profile.
+
+## Paired machines
+
+A paired machine is a Mac, or a Linux machine with Android devices, that Codalus IDE reaches over SSH to run and debug apps on its devices: from Windows or Linux, a Mac's iOS simulators, iPhones and iPads; from any OS, the Android devices and emulators of another machine. The solution stays on this machine: each run copies it there first, builds it there and runs it on the device, and the debugger's breakpoints and the Call Stack show your own files.
+
+**Pair Machine…** (in the Devices window, Debug → Other Debug Targets, or the palette) asks for the machine as for `ssh`: `user@host`, `user@host:port`, or a `Host` of `~/.ssh/config`. Codalus IDE connects first, the way [remote development](remote.md) does: your OpenSSH client with its keys and agent (it never asks for a password), and Codalus IDE's server copied there the first time. A machine it can't reach isn't paired, and the message says why. Paired machines are kept in **Paired Machines** (Tools → Options → Mobile; `mobile.pairedMachines`, a user setting), and **Unpair Machine…** (the palette) removes one. Several machines can be paired.
+
+The machine needs what running there needs: the .NET SDK and the MAUI workloads, and Xcode for iOS or the Android SDK for Android (found there as on this machine: `ANDROID_HOME`, then the usual folders).
+
+**Its devices.** The Devices window lists this machine's devices under **This machine**, then each paired machine's under its name, with a line at the bottom for a machine that can't be reached or has no devices. The toolbar's device list adds the machine to the name (**iPhone 17 on mac-mini**), after this machine's devices. Choosing one makes runs go there; **Start** in the Devices window boots its simulator or starts its emulator.
+
+**A run** (`Ctrl+F5` or `F5`) on a paired machine's device:
+1. **Copies the solution's folder** there: the files Git tracks and the untracked ones it doesn't ignore (every file, outside a Git repository), never `bin`, `obj`, `.git`, `.vs` or `node_modules`. Files are compared by size and SHA-256, so only changed ones are sent, and files deleted here are deleted there. The copy is kept in the machine's cache folder: `~/Library/Caches/Codalus/paired/<folder>-<hash>` on a Mac, `~/.cache/codalus/paired/…` on Linux, one per folder on this machine.
+2. **Builds and runs it there** with that machine's `dotnet`, as on this machine (`dotnet build -t:Run`), in the Run channel of the Output window, which names the machine. **Stop** ends it.
+3. With `F5`, **debugs it with the Codalus debugger**, which runs on the paired machine (copied there once per version of Codalus IDE): a .NET 11 app on CoreCLR in an iOS simulator, on an iPhone or iPad (its port reached through the paired Mac's connection to the device), or on an Android device or emulator, everything [.NET 11 apps](#net-11-apps) have. Breakpoints are set in your files here, and the debugger's paths come back to them.
+
+A Mono app (.NET 10 and older) runs on a paired machine's device with `Ctrl+F5`; `F5` says it can't be debugged there yet.
 
 ## Running on Windows
 
@@ -180,7 +197,8 @@ With the MAUI workload installed, File → New Project lists **.NET MAUI App**, 
 
 ## Not available yet
 
-- Debugging Mono apps on iPhones and iPads, and debugging .NET 11 apps on CoreCLR on Mac Catalyst.
+- Debugging Mono apps on iPhones and iPads and on a paired machine's devices, and debugging .NET 11 apps on CoreCLR on Mac Catalyst.
+- On a [paired machine](#paired-machines): Mac Catalyst, Hot Reload and Edit and Continue, iPhones and iPads paired with the Mac over Wi-Fi only, the Device Log, the Archive Manager and the Android and iOS tools; a remote Windows machine; and an emulator started there keeps running only while Codalus IDE is connected.
 - [Step Back](debugging.md#step-back) in Android, iOS and Mac Catalyst apps: only programs the debugger starts on this machine are recorded.
 - [Library code](debugging.md#library-code) without its source in Android and iOS apps (embedded sources, Source Link and decompiled modules are for programs on this machine).
 - A XAML previewer and XAML Hot Reload for MAUI: no open-source ones exist.

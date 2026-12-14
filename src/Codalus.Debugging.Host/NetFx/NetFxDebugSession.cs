@@ -2898,10 +2898,17 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// <summary>
     /// A frame's names: <c>this</c>, the arguments and the locals in scope (by the PDB). In an async method or an
     /// iterator (a state machine's <c>MoveNext</c>), its hoisted variables and parameters, and the original <c>this</c>.
+    /// Variables a lambda or a local function captures live in a closure the compiler made (a display class: a local
+    /// <c>CS$&lt;&gt;8__locals0</c>, a state machine's <c>&lt;&gt;8__1</c>, a lambda's own <c>this</c>), so they are
+    /// read from its fields, as the classic IDE shows them: <c>builder</c> in top-level statements whose lambdas use it.
     /// </summary>
     private ClrFrameContext Context(IClrFrame frame)
     {
         var variables = new List<(string Name, Func<IClrValue?> Read)>();
+
+        // Parameters (and a state machine's copies of them) that a closure's field replaces: a captured parameter is
+        // copied into the closure as the method starts, and its lambdas change that copy, not the argument.
+        var copies = new HashSet<string>(StringComparer.Ordinal);
         Func<IClrValue?>? self = null;
         (IClrModule, int)? declaring = null;
         string? ns = null;
@@ -2920,14 +2927,30 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
             for (var i = 0; i < method.ParameterNames.Count; i++)
             {
                 var index = i + (method.IsStatic ? 0 : 1);
-                variables.Add((method.ParameterNames[i], Live(() => frame.Argument(index))));
+                if (IsClosureType(method.ParameterTypes[i]))
+                {
+                    // A local function's struct closure, passed by reference: the enclosing method's captured variables.
+                    AddClosure(variables, copies, Live(() => frame.Argument(index)), replaces: false, ref self);
+                }
+                else
+                {
+                    variables.Add((method.ParameterNames[i], Live(() => frame.Argument(index))));
+                    copies.Add(method.ParameterNames[i]);
+                }
             }
 
             // An awaiting caller of the async call stack (M61b) runs nowhere: it has its state machine's fields, not
             // MoveNext's locals.
             foreach (var (slot, name) in frame is AsyncCallerFrame ? [] : info.Locals(frame.MethodToken, frame.IlOffset, frame.CodeVersion))
             {
-                variables.Add((name, Live(() => frame.Local(slot))));
+                if (IsClosureField(name))
+                {
+                    AddClosure(variables, copies, Live(() => frame.Local(slot)), replaces: true, ref self);
+                }
+                else if (variables.All(v => v.Name != name))
+                {
+                    variables.Add((name, Live(() => frame.Local(slot))));
+                }
             }
 
             // A state machine (async, iterator): its fields are the method's variables.
@@ -2943,13 +2966,35 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     {
                         self = read;
                     }
+                    else if (IsClosureField(field.Name))
+                    {
+                        AddClosure(variables, copies, read, replaces: true, ref self);
+                    }
                     else if (HoistedName(field.Name) is { } hoisted && variables.All(v => v.Name != hoisted))
                     {
                         variables.Add((hoisted, read));
+                        if (!field.Name.StartsWith('<'))
+                        {
+                            copies.Add(hoisted);
+                        }
                     }
                 }
 
                 // Its namespace and type are the original method's (the outer type).
+                if (typeName.LastIndexOf('+') is var plus and > 0 && info.FindType(typeName[..plus]) is var outer and not 0)
+                {
+                    declaring = (module, outer);
+                    typeName = typeName[..plus];
+                }
+            }
+
+            // A lambda (or an async lambda's state machine) runs on its closure: the closure's fields are the variables
+            // it captured, its <>4__this the enclosing method's this, and its namespace and type the enclosing method's.
+            // A lambda that captures nothing runs on the <>c singleton, which isn't the user's this.
+            if (self is { } closure && IsClosureType(typeName))
+            {
+                self = null;
+                AddClosure(variables, copies, closure, replaces: false, ref self);
                 if (typeName.LastIndexOf('+') is var plus and > 0 && info.FindType(typeName[..plus]) is var outer and not 0)
                 {
                     declaring = (module, outer);
@@ -2978,6 +3023,69 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// read again after a func-eval, which neuters the values ICorDebug handed out before it.
     /// </summary>
     private Func<IClrValue?> Live(Func<IClrValue?> read) => () => ClrLiveValue.Read(Process, read);
+
+    /// <summary>
+    /// Adds the variables a closure holds (a display class, by its object's own type): its fields, the closures it
+    /// links to (an enclosing scope's), and its captured <c>this</c> as <paramref name="self"/> when there's none. A
+    /// name the frame already has wins (an inner scope's, a lambda's own parameter), unless <paramref name="replaces"/>
+    /// and it is a parameter's copy in <paramref name="copies"/>.
+    /// </summary>
+    private void AddClosure(List<(string Name, Func<IClrValue?> Read)> variables, HashSet<string> copies, Func<IClrValue?> read, bool replaces, ref Func<IClrValue?>? self, int depth = 0)
+    {
+        IClrValue? value;
+        try
+        {
+            value = read();
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        if (depth > 16 || value is not { Kind: ClrValueKind.Object, Type: { Module: { } module, Token: var type and not 0 } } || Types.Info(module) is not { } info)
+        {
+            return;
+        }
+
+        foreach (var field in info.Fields(type).Where(f => !f.IsStatic))
+        {
+            var fieldToken = field.Token;
+            Func<IClrValue?> fieldRead = () => read() is { Kind: ClrValueKind.Object } closure ? closure.Field(module, type, fieldToken) : null;
+            if (field.Name == "<>4__this")
+            {
+                self ??= fieldRead;
+            }
+            else if (IsClosureField(field.Name))
+            {
+                AddClosure(variables, copies, fieldRead, replaces, ref self, depth + 1);
+            }
+            else if (HoistedName(field.Name) is { } name)
+            {
+                var existing = variables.FindIndex(v => v.Name == name);
+                if (existing < 0)
+                {
+                    variables.Add((name, fieldRead));
+                }
+                else if (replaces && copies.Remove(name))
+                {
+                    variables[existing] = (name, fieldRead);
+                }
+            }
+        }
+    }
+
+    /// <summary>A local or a field that holds a closure: <c>CS$&lt;&gt;8__locals0</c>, or a state machine's <c>&lt;&gt;8__1</c>.</summary>
+    internal static bool IsClosureField(string name) =>
+        name.StartsWith("CS$<>8__locals", StringComparison.Ordinal) || name.StartsWith("<>8__", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether a type (by its full name, or a parameter's type, <c>Program.&lt;&gt;c__DisplayClass0_0</c>) is a closure the
+    /// compiler made: a display class, or <c>&lt;&gt;c</c>, the class of lambdas that capture nothing.
+    /// </summary>
+    internal static bool IsClosureType(string type) => ClosureType().IsMatch(ClrModuleInfo.DisplayName(type));
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?:^|\.)<>c(?:__DisplayClass[0-9_]+)?(?:<.*>)?[&*]?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex ClosureType();
 
     /// <summary>A state machine field's variable name: <c>&lt;total&gt;5__2</c> is <c>total</c>, a parameter keeps its name; compiler state is hidden (null).</summary>
     internal static string? HoistedName(string field)

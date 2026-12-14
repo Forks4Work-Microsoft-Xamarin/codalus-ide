@@ -65,6 +65,11 @@ if (args is ["--locked"])
     return Locked.Run(); // [locked-call]
 }
 
+if (args is ["--closures"])
+{
+    return Closures.Run(2); // [closures-call]
+}
+
 if (args is ["--crash"])
 {
     // Just-In-Time debugging (M14c): an unhandled exception ends the program, and the runtime writes a dump.

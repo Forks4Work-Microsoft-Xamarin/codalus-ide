@@ -461,6 +461,11 @@ WSL (20 cores, Release, their projects at once, 55 rounds) and the web rows' on 
   too, a timeout of the profiler's own wait says what the debugger's says (`DumpAdvice`, shared with the companion
   host), and the test's assertion prints the status and the notifications
   (`ProfilerToolsShellTests.A_full_dump_that_times_out_or_fails_says_why`).
+  Again in M68c's Mac validation (a8c914df, 2026-12-14): "The dump wasn't written within 180 s (createdump running
+  for 181 s, 0 s of processor time) … check for a password prompt", with a `SecurityAgent` process still up after
+  createdump. `DevToolsSecurity -status` said developer mode was on: that alone doesn't keep the prompt away, which
+  needs the account in the `_developer` group as well (`sudo dseditgroup -o edit -a <user> -t user _developer`).
+  The product says what to do; the machine's setting is the maintainer's.
 - **`Leaky` left running after the memory test failed on the Mac** (the same validation): the test failed before its
   Stop Collection, and the program it had launched to profile outlived the test's shell, re-parented to launchd. A
   program launched to be profiled stopped only with Stop Collection (`FinishProfilingAsync`); disposing the shell

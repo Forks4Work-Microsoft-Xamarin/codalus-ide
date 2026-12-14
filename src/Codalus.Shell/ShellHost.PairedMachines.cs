@@ -79,7 +79,7 @@ public sealed partial class ShellHost
         var machines = Paired.Machines;
         if (machines.Count == 0)
         {
-            Workbench.Notifications.Info(Localizer.Get("msg.pairedMachines.none", "No machine is paired. Mobile → Pair Machine… pairs a Mac or another machine with devices."));
+            Workbench.Notifications.Info(Localizer.Get("msg.pairedMachines.none", "No machine is paired. The Devices window's Pair Machine… pairs a Mac or another machine with devices."));
             return;
         }
 

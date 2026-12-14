@@ -2227,6 +2227,54 @@ internal sealed partial class SmokeTest
         }
 
         /// <summary>The machine's processor time so far, busy and in all (any unit; Windows, Linux, macOS; null when it can't be read).</summary>
+        /// <summary>
+        /// What kept the machine's cores busy in a wait of over a second that found them nearly all busy: the five processes
+        /// with the most processor time, by <c>ps</c> (macOS's share is a decaying average of the last minute or so,
+        /// Linux's over each process's life); null on Windows or when <c>ps</c> doesn't answer. The Intel Mac's
+        /// full-screen stall of run 49327430194 had the cores 98% busy and said nothing of whose they were.
+        /// </summary>
+        private static string? BusiestProcesses()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            try
+            {
+                using var ps = Process.Start(new ProcessStartInfo("ps", OperatingSystem.IsMacOS() ? ["-Ao", "pcpu=,pid=,comm=", "-r"] : ["-eo", "pcpu=,pid=,comm=", "--sort=-pcpu"])
+                {
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                });
+                if (ps is null)
+                {
+                    return null;
+                }
+
+                var lines = new List<string>();
+                while (lines.Count < 5 && ps.StandardOutput.ReadLine() is { } line)
+                {
+                    var parts = line.Trim().Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 3)
+                    {
+                        lines.Add($"{Path.GetFileName(parts[2])} ({parts[1]}) {parts[0]}%");
+                    }
+                }
+
+                if (!ps.WaitForExit(2000))
+                {
+                    ProcessTree.Kill(ps);
+                }
+
+                return lines.Count == 0 ? null : string.Join(", ", lines);
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+            {
+                return null;
+            }
+        }
+
         private static (long Busy, long Total)? MachineTimes()
         {
             if (OperatingSystem.IsMacOS())
@@ -2428,6 +2476,7 @@ internal sealed partial class SmokeTest
                 Dictionary<string, int>? kernel = null;
                 string? stack = null, threads = null;
                 var samples = 0;
+                var macSampled = false;
                 try
                 {
                     while (!probe.Wait(100))
@@ -2440,17 +2489,21 @@ internal sealed partial class SmokeTest
                         jobs ??= new(StringComparer.Ordinal);
                         var job = Ui.RunningJob is { } posted ? "the job posted at " + posted : "no posted job";
                         jobs[job] = jobs.GetValueOrDefault(job) + 1;
+                        if (!macSampled && OperatingSystem.IsMacOS() && Stopwatch.GetElapsedTime(start) >= TimeSpan.FromMilliseconds(500))
+                        {
+                            // macOS has no stack to scan: the system's sampler records every thread for the next second,
+                            // from 500 ms in (a first run's limit), so its pauses don't make a shorter stall fail. By the
+                            // clock, not the sample count, and running or not: on a machine whose cores were all busy this
+                            // loop got 3 samples in a 2.8 s wait, and the fifth never came (Intel Mac smoke, run 49327430194).
+                            macSampled = true;
+                            stack = SampleFolder is { } folder ? ThreadStack.SampleProcess(folder) : null;
+                        }
+
                         if (KernelState() is { } state)
                         {
                             kernel ??= new(StringComparer.Ordinal);
                             kernel[state] = kernel.GetValueOrDefault(state) + 1;
-                            if (samples == 4 && state[0] is 'S' or 'D' && OperatingSystem.IsMacOS())
-                            {
-                                // macOS has no stack to scan: the system's sampler records every thread for the next second,
-                                // from 500 ms in (a first run's limit), so its pauses don't make a shorter stall fail.
-                                stack = SampleFolder is { } folder ? ThreadStack.SampleProcess(folder) : null;
-                            }
-                            else if (samples == 2 && state[0] is 'S' or 'D' && _uiThreadId is > 0 and var id)
+                            if (samples == 2 && state[0] is 'S' or 'D' && _uiThreadId is > 0 and var id)
                             {
                                 // 300 ms into the wait, asleep: where, and what every other thread does then (ThreadStack).
                                 stack = ThreadStack.Scan(id);
@@ -2470,6 +2523,10 @@ internal sealed partial class SmokeTest
                 var ticks = Interlocked.Read(ref answered) - start;
                 var gcPause = GC.GetTotalPauseDuration() - gcBefore;
                 var (cpuAfter, machineAfter, faultsAfter) = samples > 0 ? (UiThreadCpuMilliseconds(), MachineTimes(), PageFaults()) : (null, null, null);
+                var busiest = ticks > Stopwatch.Frequency && machineBefore is { } mb && machineAfter is { } ma && ma.Total > mb.Total
+                              && 100.0 * (ma.Busy - mb.Busy) / (ma.Total - mb.Total) >= 90
+                    ? BusiestProcesses()
+                    : null;
                 lock (_gate)
                 {
                     _probes++;
@@ -2490,6 +2547,7 @@ internal sealed partial class SmokeTest
                             ? $"the UI thread ran {b - a:0} ms of it"
                               + (machineBefore is { } m && machineAfter is { } n && n.Total > m.Total ? $", the machine's cores were {100.0 * (n.Busy - m.Busy) / (n.Total - m.Total):0}% busy" : string.Empty)
                               + (faultsBefore is { } f && faultsAfter is { } g ? (OperatingSystem.IsWindows() ? $", {g - f} page fault(s) in the process" : $", {g - f} major page fault(s) on the UI thread") : string.Empty)
+                              + (busiest is null ? string.Empty : "; the busiest processes: " + busiest)
                             : null;
                     }
                 }

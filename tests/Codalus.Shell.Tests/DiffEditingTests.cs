@@ -39,6 +39,41 @@ public sealed class DiffEditingTests
     }
 
     [AvaloniaFact]
+    public async Task Switching_the_layout_moves_the_file_between_panes_and_leaves_its_text_as_it_was()
+    {
+        // Two lines removed, so the side-by-side new side has filler lines where they were.
+        var original = string.Concat(Enumerable.Range(1, 12).Select(i => $"line {i}\n"));
+        var changed = original.Replace("line 5\nline 6\n", string.Empty, StringComparison.Ordinal).Replace("line 9\n", "line 9 changed\n", StringComparison.Ordinal);
+        var (f, _, file) = await DiffDocumentTests.RepositoryAsync(original);
+        await using var fixture = f;
+        await File.WriteAllTextAsync(file, changed, TestContext.Current.CancellationToken);
+        await f.Shell.Git.RefreshAsync(TestContext.Current.CancellationToken);
+        var view = await DiffDocumentTests.OpenDiffViewAsync(f, file, staged: false);
+        await ShellFixture.PumpUntil(() => view.IsLive(DiffPaneSide.New));
+        var model = view.ControllerOf(DiffPaneSide.New)!.Model;
+
+        // Inline: the inline pane takes the file, and the new side goes back to its own composed text. It kept the
+        // file's buffer instead, and the rebuild wrote the composed text, filler lines and all, into the file (Linux CI,
+        // run 49290328471: DiffMinimapTests saw the re-diff of that text).
+        view.ViewModel.SideBySide = false;
+        await ShellFixture.PumpUntil(() => view.IsLive(DiffPaneSide.Inline) && !view.IsLive(DiffPaneSide.New));
+        await ShellFixture.PumpUntil(() => view.EditorOf(DiffPaneSide.New).Text.Contains("line 9 changed", StringComparison.Ordinal));
+        Assert.Same(model.Text, view.EditorOf(DiffPaneSide.Inline).Document);
+        Assert.NotSame(model.Text, view.EditorOf(DiffPaneSide.New).Document);
+        Assert.Equal(changed, model.Text.Text);
+        Assert.False(model.IsModified);
+
+        // And back: the new side takes the file again, the inline pane its own text.
+        view.ViewModel.SideBySide = true;
+        await ShellFixture.PumpUntil(() => view.IsLive(DiffPaneSide.New) && !view.IsLive(DiffPaneSide.Inline));
+        await ShellFixture.PumpUntil(() => view.EditorOf(DiffPaneSide.Inline).Text.Contains("line 5", StringComparison.Ordinal));
+        Assert.Same(model.Text, view.EditorOf(DiffPaneSide.New).Document);
+        Assert.NotSame(model.Text, view.EditorOf(DiffPaneSide.Inline).Document);
+        Assert.Equal(changed, model.Text.Text);
+        Assert.False(model.IsModified);
+    }
+
+    [AvaloniaFact]
     public async Task Typing_in_the_working_tree_side_edits_the_file_marks_the_tab_and_Save_writes_it()
     {
         var (f, _, file) = await DiffDocumentTests.RepositoryAsync();

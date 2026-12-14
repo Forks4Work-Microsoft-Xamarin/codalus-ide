@@ -133,11 +133,12 @@ internal sealed class DiffPaneView : DockPanel
 
     /// <summary>
     /// The editor takes the side over: the pane shows the file's own buffer, so typing in it is typing in the file
-    /// (ADR 0008). The pane's own text document is kept for when it hands the side back.
+    /// (ADR 0008). <paramref name="composed"/>, the pane's own text document from before the editor's controller put
+    /// the file's buffer in its place, is kept for when it hands the side back.
     /// </summary>
-    public void GoLive(CodeDocument model, DiffPaneEditor editor)
+    public void GoLive(CodeDocument model, DiffPaneEditor editor, AvaloniaEdit.Document.TextDocument composed)
     {
-        _composed ??= Editor.Document;
+        _composed ??= composed;
         LiveModel = model;
         Controller = editor.Controller;
         _release = editor.Release;
@@ -776,10 +777,15 @@ public sealed class DiffView : UserControl, IPaneView
             return;
         }
 
+        // The controller puts the file's buffer in the pane's editor as it's made, so the pane's own document is taken
+        // first. Kept after the swap, it was the file's: handing the side back left the file in the pane, and the next
+        // rebuild wrote the composed text, filler lines and all, into the file (the working tree's side going inline;
+        // Linux CI, run 49290328471, DiffMinimapTests).
+        var composed = pane.Editor.Document;
         if (services.LiveEditor(new DiffPaneEditorRequest(model, pane.Editor, pane.Hover)) is { } editor)
         {
             transformers.Remove(colors); // the editor's controller colors the file's own text
-            pane.GoLive(model, editor);
+            pane.GoLive(model, editor, composed);
         }
     }
 

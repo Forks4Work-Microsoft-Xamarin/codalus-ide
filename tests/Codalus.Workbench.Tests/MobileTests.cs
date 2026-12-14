@@ -118,6 +118,40 @@ public sealed class MobileTests : IDisposable
     }
 
     [Fact]
+    public async Task Start_with_Hot_Reload_on_a_device_is_dotnet_watch_with_the_device_from_the_NET_11_SDK_on()
+    {
+        // M68d: dotnet watch --device builds, deploys and starts the app, and applies each saved edit.
+        var asked = new List<(string Program, string Arguments, string? Directory)>();
+        var service = new MobileService(PlatformKind.MacOS, new AndroidToolchain(PlatformKind.MacOS, _ => null, _dir), (program, arguments, directory, _) =>
+        {
+            asked.Add((program, string.Join(' ', arguments), directory));
+            return Task.FromResult((0, "11.0.101\n"));
+        }, (_, _, _) => false);
+        var runs = new Build.RunService(null!, new Output.OutputService(), _ => { });
+        var project = Project(Path.Combine(_dir, "App", "App.csproj"), maui: true, "net11.0-android", "net11.0-ios", "net11.0-maccatalyst");
+
+        var emulator = new MobileDevice("emulator-5554", "Pixel 8", MobilePlatform.Android, MobileDeviceKind.Emulator, true);
+        var plan = service.WatchPlan(runs, "dotnet", project, "net11.0-android", emulator, "Debug");
+        Assert.Equal($"watch run --project \"{project.Path}\" --no-launch-profile --non-interactive --framework net11.0-android --device \"emulator-5554\"", plan.Arguments);
+        Assert.Null(plan.ArgumentList);
+        Assert.Equal(Path.Combine(_dir, "App"), plan.WorkingDirectory);
+        Assert.Equal("true", plan.Environment["DOTNET_WATCH_RESTART_ON_RUDE_EDIT"]);
+
+        var phone = new MobileDevice("00008110-001", "Phone", MobilePlatform.iOS, MobileDeviceKind.Device, true);
+        Assert.EndsWith("--framework net11.0-ios --device \"00008110-001\"", service.WatchPlan(runs, "dotnet", project, "net11.0-ios", phone, null).Arguments, StringComparison.Ordinal);
+        // Mac Catalyst runs on this Mac: no device.
+        Assert.EndsWith("--framework net11.0-maccatalyst", service.WatchPlan(runs, "dotnet", project, "net11.0-maccatalyst", null, null).Arguments, StringComparison.Ordinal);
+
+        // The SDK of the project's folder (its global.json picks it): the .NET 10 SDK's dotnet watch has no --device.
+        Assert.Equal("11.0.101", await service.SdkVersionAsync("dotnet", Path.Combine(_dir, "App"), CancellationToken.None));
+        Assert.Equal(("dotnet", "--version", Path.Combine(_dir, "App")), asked.Single());
+        Assert.Null(MobileService.WatchOnDeviceUnsupportedReason("11.0.101", "App"));
+        Assert.Null(MobileService.WatchOnDeviceUnsupportedReason("11.0.100-rc.2.25502.107", "App"));
+        Assert.Null(MobileService.WatchOnDeviceUnsupportedReason(null, "App")); // unknown: dotnet watch says what it can't do
+        Assert.Contains("10.0.401", MobileService.WatchOnDeviceUnsupportedReason("10.0.401", "App"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void F5_on_an_iphone_builds_the_in_app_debugger_into_folders_of_its_own_and_launches_it_as_a_profiler()
     {
         // ADR 0117: a paired iPhone or iPad debugs a CoreCLR app; an unpaired one doesn't.

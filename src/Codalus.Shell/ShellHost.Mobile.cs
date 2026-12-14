@@ -398,11 +398,49 @@ public sealed partial class ShellHost
             return;
         }
 
+        if (hotReload)
+        {
+            await StartOnDeviceWithHotReloadAsync(project, framework, device).ConfigureAwait(true);
+            return;
+        }
+
         var plan = Mobile.RunPlan(EnvironmentCheck.FindDotnet() ?? "dotnet", project, framework, device, Solutions.Solution?.Active?.Configuration);
         try
         {
             var program = Runs.StartPlan(project.Path, project.Name, plan);
             program.Channel?.AppendLine(Localizer.Format("msg.mobile.running", "Building and deploying {0} ({1}) to {2}…", project.Name, framework, device?.Label ?? MobileTargets.Title(platform)));
+            if (program.Channel is { } channel)
+            {
+                Workbench.Output.Show(channel);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Workbench.Notifications.Error(Localizer.Format("msg.build.couldNotStart", "Could not start {0}: {1}", project.Name, ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Start with Hot Reload on a device (M68d): <c>dotnet watch --device</c>, the .NET 11 SDK's, builds, deploys and
+    /// starts the app on it, Mono or CoreCLR, and applies each saved edit; its output feeds the run's Hot Reload session
+    /// as on the desktop. An older SDK says so at once, instead of a run that ignores the edits.
+    /// </summary>
+    private async Task StartOnDeviceWithHotReloadAsync(ProjectInfo project, string framework, MobileDevice? device)
+    {
+        var dotnet = EnvironmentCheck.FindDotnet() ?? "dotnet";
+        var sdk = await Mobile.SdkVersionAsync(dotnet, Path.GetDirectoryName(project.Path)!, CancellationToken.None).ConfigureAwait(true);
+        if (MobileService.WatchOnDeviceUnsupportedReason(sdk, project.Name) is { } reason)
+        {
+            Workbench.Notifications.Warning(reason);
+            return;
+        }
+
+        var platform = MobileTargets.PlatformOf(framework);
+        try
+        {
+            var program = Runs.StartPlan(project.Path, project.Name, Mobile.WatchPlan(Runs, dotnet, project, framework, device, Solutions.Solution?.Active?.Configuration), hotReload: true);
+            OnHotReloadStarted(program);
+            program.Channel?.AppendLine(Localizer.Format("msg.mobile.runningWithHotReload", "Building and deploying {0} ({1}) to {2} with Hot Reload…", project.Name, framework, device?.Label ?? MobileTargets.Title(platform)));
             if (program.Channel is { } channel)
             {
                 Workbench.Output.Show(channel);

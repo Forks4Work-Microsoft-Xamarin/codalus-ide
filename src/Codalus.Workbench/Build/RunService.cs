@@ -768,7 +768,11 @@ public sealed class RunService : IDisposable
     /// The app's Hot Reload agent logs its start with <see cref="HotReloadOutput.AgentLogPrefix"/> (with its process id from
     /// SDK 11 on), so the debugger can attach to the app <c>dotnet watch</c> starts (#75).
     /// </param>
-    public LaunchPlan HotReloadPlan(string projectPath, LaunchPlan plan, string? commandLineArgs, string? framework = null, bool announceProcess = false)
+    /// <param name="device">
+    /// The device a mobile app runs on (M68d: an emulator's or phone's <c>adb</c> serial, a simulator's or device's UDID),
+    /// which the .NET 11 SDK's <c>dotnet watch --device</c> builds, deploys and starts it on.
+    /// </param>
+    public LaunchPlan HotReloadPlan(string projectPath, LaunchPlan plan, string? commandLineArgs, string? framework = null, bool announceProcess = false, string? device = null)
     {
         var dotnet = DotnetRoot is { } root && File.Exists(Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"))
             ? Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")
@@ -777,6 +781,11 @@ public sealed class RunService : IDisposable
         if (!string.IsNullOrWhiteSpace(framework))
         {
             arguments += " --framework " + framework;
+        }
+
+        if (!string.IsNullOrWhiteSpace(device))
+        {
+            arguments += $" --device \"{device}\"";
         }
 
         if (!string.IsNullOrWhiteSpace(commandLineArgs))

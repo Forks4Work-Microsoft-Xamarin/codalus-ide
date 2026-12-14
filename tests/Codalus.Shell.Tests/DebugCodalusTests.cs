@@ -17,6 +17,18 @@ namespace Codalus.Shell.Tests;
 /// </summary>
 public sealed class DebugCodalusTests
 {
+    /// <summary>
+    /// Step Back's recorder, next to the debugger's host when <c>eng/build-recorder.sh</c> has built it: without it the
+    /// session isn't recorded, so the Step Back tests skip locally (they timed out instead, a worktree without it,
+    /// 2026-12-14) and fail in CI, as the debugger's own recorder tests do.
+    /// </summary>
+    private static void SkipWithoutTheRecorder()
+    {
+        var name = OperatingSystem.IsWindows() ? "codalus_recorder.dll" : OperatingSystem.IsMacOS() ? "libcodalus_recorder.dylib" : "libcodalus_recorder.so";
+        var built = File.Exists(Path.Combine(ShellFixture.RepoRoot, "src", "Codalus.Debugging.Host", "bin", ShellFixture.Configuration, Codalus.Tests.RepoBuild.TargetFramework, name));
+        Assert.SkipWhen(!built && Environment.GetEnvironmentVariable("CI") != "true", "The call recorder isn't built (eng/build-recorder.sh, which needs Rust).");
+    }
+
     private static int Line(string file, string marker) =>
         Array.FindIndex(File.ReadAllLines(file), l => l.Contains($"// [{marker}]", StringComparison.Ordinal)) + 1;
 
@@ -156,6 +168,7 @@ public sealed class DebugCodalusTests
     [AvaloniaFact]
     public async Task Step_back_shows_the_calls_before_a_stop_and_return_to_live_shows_the_stop_again()
     {
+        SkipWithoutTheRecorder();
         await using var f = ShellFixture.Create();
         var features = await OpenAsync(f);
         f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));
@@ -201,6 +214,7 @@ public sealed class DebugCodalusTests
     [AvaloniaFact]
     public async Task The_timeline_lists_the_calls_around_the_stop_and_selecting_one_shows_it()
     {
+        SkipWithoutTheRecorder();
         await using var f = ShellFixture.Create();
         var features = await OpenAsync(f);
         f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));
@@ -255,6 +269,7 @@ public sealed class DebugCodalusTests
     [AvaloniaFact]
     public async Task Agents_read_the_recorded_calls_and_step_back_through_them()
     {
+        SkipWithoutTheRecorder();
         await using var f = ShellFixture.Create();
         var features = await OpenAsync(f);
         f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));

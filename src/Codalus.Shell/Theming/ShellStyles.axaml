@@ -1390,10 +1390,16 @@
     <Setter Property="IsVisible" Value="False" />
   </Style>
   <!-- Its minimize, maximize and close buttons (Windows, and Linux's merged title bar, #619) take the title bar's text and
-       hover colors, as the menu's items do; close turns red under the pointer, as in the classic IDE. Fluent fills their
-       glyphs from a resource of its own, so the glyphs are set here. -->
+       hover colors, as the menu's items do; close turns red under the pointer, as in the classic IDE. Their template
+       (Dock's, which replaces Fluent's) fills the glyphs from a resource of its own, so the glyphs are set here. -->
   <Style Selector="WindowDrawnDecorations /template/ Button Path">
     <Setter Property="Fill" Value="{DynamicResource Shell.TitleBar.Foreground}" />
+  </Style>
+  <!-- Close's X fills the 10 px glyph box as minimize's line and maximize's square do, with 1 px arms. The template draws
+       it from DockIconCloseGeometry, which is the document tab's smaller X (see above), so it came out about 6 px. The
+       selectors are triggers, which outrank the template's value; the full-screen popover has a close button of its own. -->
+  <Style Selector="WindowDrawnDecorations:not(:fullscreen) /template/ Button#PART_CloseButton Path, WindowDrawnDecorations:fullscreen /template/ Button#PART_PopoverCloseButton Path">
+    <Setter Property="Data" Value="M0,0.7 L0.7,0 L5,4.3 L9.3,0 L10,0.7 L5.7,5 L10,9.3 L9.3,10 L5,5.7 L0.7,10 L0,9.3 L4.3,5 Z" />
   </Style>
   <Style Selector="WindowDrawnDecorations /template/ Button:pointerover /template/ ContentPresenter#PART_ContentPresenter, WindowDrawnDecorations /template/ Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource Shell.TitleBar.Hover}" />

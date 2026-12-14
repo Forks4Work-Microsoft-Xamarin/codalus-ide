@@ -94,6 +94,7 @@ public sealed class PairedMachinesTests : IDisposable
         Assert.Null(machine.Problem);
 
         var devices = await paired.DevicesAsync(Ct);
+        Assert.True(machine.Problem is null, machine.Problem);
         var phone = Assert.Single(devices);
         Assert.Equal(("0a1b2c3d", MobilePlatform.Android, "local", machine.Name), (phone.Id, phone.Platform, phone.Machine, phone.MachineName));
         Assert.Equal("local|0a1b2c3d", phone.SelectionKey);
@@ -111,6 +112,25 @@ public sealed class PairedMachinesTests : IDisposable
         here.Select(listed[0]);
         Assert.Equal("local|0a1b2c3d", here.Selections[nameof(MobilePlatform.Android)]);
         Assert.Equal(listed[0], here.DeviceFor(MobilePlatform.Android));
+    }
+
+    [Fact]
+    public async Task A_tool_file_that_wasnt_written_there_reads_as_none_and_deleting_it_is_nothing()
+    {
+        // On a Mac, devicectl's JSON file is deleted after each list, written or not: a delete the server answers
+        // "not found" lost the machine's whole list, its Android devices too (macOS CI, run 49303567468).
+        await using var paired = new PairedMachines(null, ConnectAsync);
+        var machine = await paired.PairAsync("local", null, Ct);
+        var session = await machine.ConnectAsync(null, Ct);
+        var files = (await machine.MobileServiceAsync(session, Ct)).ToolFiles;
+        var missing = files.PathOf("codalus-devicectl-never-written.json");
+        Assert.Null(await files.ReadAsync(missing, Ct));
+        await files.DeleteAsync(missing, Ct);
+
+        File.WriteAllText(missing, "{}");
+        Assert.Equal("{}", await files.ReadAsync(missing, Ct));
+        await files.DeleteAsync(missing, Ct);
+        Assert.False(File.Exists(missing));
     }
 
     [Fact]
@@ -190,7 +210,9 @@ public sealed class PairedMachinesTests : IDisposable
 
         await using var paired = new PairedMachines(null, ConnectAsync);
         var machine = await paired.PairAsync("local", null, Ct);
-        var phone = Assert.Single(await paired.DevicesAsync(Ct));
+        var listed = await paired.DevicesAsync(Ct);
+        Assert.True(machine.Problem is null, machine.Problem);
+        var phone = Assert.Single(listed);
         var info = new Codalus.Projects.Protocol.ProjectInfo(project, "Contoso.App", Codalus.Projects.Protocol.ProjectStates.Loaded, null, ["net10.0-android"], "Exe", [], [], [], true) { UsesMaui = true };
         var run = await machine.PrepareRunAsync(info, solution, Setup.EnvironmentCheck.RunProcessAsync, null, Ct);
         Assert.Equal(3, run.Copied.Sent);

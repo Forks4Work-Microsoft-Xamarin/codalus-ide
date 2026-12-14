@@ -281,9 +281,19 @@ public sealed class PairedMachine : IAsyncDisposable
             },
             async (path, ct) =>
             {
-                if (session.Connection.IsConnected)
+                if (!session.Connection.IsConnected)
+                {
+                    return;
+                }
+
+                try
                 {
                     await session.Connection.Control.InvokeAsync(RemoteMethods.Delete, new DeleteParams(path, false), Json.DeleteParams, Json.EmptyResult, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is JsonRpcRemoteException or JsonRpcConnectionLostException)
+                {
+                    // The tool didn't write it (devicectl failed, or isn't there): the server says it's not found. Thrown
+                    // on, it lost the machine's whole list, its Android devices too (macOS CI, run 49303567468).
                 }
             });
         var launcher = Launcher(session);

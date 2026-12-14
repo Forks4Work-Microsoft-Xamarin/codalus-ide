@@ -113,7 +113,7 @@ public sealed class MobileTests : IDisposable
 
         // One property, in quotes: MSBuild's command line would otherwise read the second argument as a property.
         Assert.Equal(
-            ["-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS=/tmp/d/Hook.dll;--setenv=CODALUS_DEBUG_WAIT=/tmp/d/wait\""],
+            ["-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS=/tmp/d/Hook.dll;--setenv=CODALUS_DEBUG_WAIT=/tmp/d/wait;--setenv=DOTNET_MODIFIABLE_ASSEMBLIES=debug\""],
             MobileTargets.CoreClrDebugArguments("/tmp/d/Hook.dll", "/tmp/d/wait"));
     }
 
@@ -140,9 +140,12 @@ public sealed class MobileTests : IDisposable
                 "-p:CustomAfterMicrosoftCommonTargets=" + targets,
                 "-p:CodalusInAppDebuggerFramework=" + framework,
                 "-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_ENABLE_PROFILING=1;--setenv=DOTNET_PROFILER=" + Codalus.Debugging.InAppDebugger.ProfilerClassId
-                    + ";--setenv=DOTNET_PROFILER_PATH=@executable_path/Frameworks/CodalusDebugger.framework/CodalusDebugger;--setenv=CODALUS_DEBUG_PORT=50123\"",
+                    + ";--setenv=DOTNET_PROFILER_PATH=@executable_path/Frameworks/CodalusDebugger.framework/CodalusDebugger;--setenv=CODALUS_DEBUG_PORT=50123;--setenv=DOTNET_MODIFIABLE_ASSEMBLIES=debug\"",
             ],
             IosDeviceDebugging.RunArguments(framework, targets, 50123, configuration: null));
+        // Hot Reload's baseline is that build (M68d): the app's and the projects' it references, each in its own folder.
+        Assert.Equal("bin/Debug/codalus-device", IosDeviceDebugging.BuildFolder(null));
+        Assert.Equal("-p:OutputPath=bin/Release/codalus-device/", IosDeviceDebugging.RunArguments(framework, targets, 1, "Release")[1]);
         Assert.StartsWith("-p:IntermediateOutputPath=obj/Release/", IosDeviceDebugging.RunArguments(framework, targets, 1, "Release")[0], StringComparison.Ordinal);
 
         var service = new MobileService(PlatformKind.MacOS, new AndroidToolchain(PlatformKind.MacOS, _ => null, _dir), (_, _, _, _) => Task.FromResult((1, "unexpected")), (_, _, _) => false);
@@ -239,7 +242,7 @@ public sealed class MobileTests : IDisposable
         var plan = service.AndroidCoreClrDebugPlan("dotnet", project, "net11.0-android", emulator, "Debug", "/ide/Codalus.Debugging.StartupHook.dll", wait);
         Assert.Equal(
             ["run", "--project", project.Path, "-f", "net11.0-android", "-c", "Debug", "--device", "emulator-5554", "-p:AndroidSdkDirectory=/sdk",
-             "-e", "DOTNET_STARTUP_HOOKS=/ide/Codalus.Debugging.StartupHook.dll", "-e", "CODALUS_DEBUG_WAIT=" + wait, "-e", "CODALUS_DEBUG_WAIT_CREATE=1", "-e", "CODALUS_DEBUG_WAIT_SECONDS=900"],
+             "-e", "DOTNET_STARTUP_HOOKS=/ide/Codalus.Debugging.StartupHook.dll", "-e", "CODALUS_DEBUG_WAIT=" + wait, "-e", "CODALUS_DEBUG_WAIT_CREATE=1", "-e", "CODALUS_DEBUG_WAIT_SECONDS=900", "-e", "DOTNET_MODIFIABLE_ASSEMBLIES=debug"],
             plan.ArgumentList);
 
         // The debugger starts as the app's user, with the app's temporary folder (its runtime's pipes are there).

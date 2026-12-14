@@ -32,16 +32,25 @@ public static class InAppDebugger
     /// </summary>
     public const string TraceVariable = "CODALUS_DEBUG_TRACE";
 
+    /// <summary>The runtime's switch for modules that take edits (Hot Reload, Edit and Continue), read at each module's load.</summary>
+    public const string ModifiableAssembliesVariable = "DOTNET_MODIFIABLE_ASSEMBLIES";
+
     /// <summary>The default hold: below iOS's launch watchdog (20 s), with room for the app's own start.</summary>
     public const int DefaultHoldSeconds = 12;
 
-    /// <summary>The app's environment for the in-app debugger: the profiler's three settings, and the port.</summary>
+    /// <summary>
+    /// The app's environment for the in-app debugger: the profiler's three settings, the port, and modifiable assemblies
+    /// (M68d): the debugger is a profiler, so the runtime refuses its Edit and Continue flags (CanSetEnCBits), and the
+    /// app's modules take edits (Apply Code Changes) only because the runtime read <c>DOTNET_MODIFIABLE_ASSEMBLIES</c>
+    /// when they loaded.
+    /// </summary>
     public static IReadOnlyList<KeyValuePair<string, string>> Environment(int port, int? holdSeconds = null, bool trace = false) =>
     [
         new("DOTNET_ENABLE_PROFILING", "1"),
         new("DOTNET_PROFILER", ProfilerClassId),
         new("DOTNET_PROFILER_PATH", ProfilerPath),
         new(PortVariable, port.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new(ModifiableAssembliesVariable, "debug"),
         .. holdSeconds is { } hold ? [new KeyValuePair<string, string>(HoldVariable, hold.ToString(System.Globalization.CultureInfo.InvariantCulture))] : Array.Empty<KeyValuePair<string, string>>(),
         .. trace ? [new KeyValuePair<string, string>(TraceVariable, "1")] : Array.Empty<KeyValuePair<string, string>>(),
     ];

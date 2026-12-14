@@ -74,6 +74,8 @@ public sealed class AndroidDebugging(AdbRunner adb, string cacheFolder)
         "-e", HeldLaunch.WaitVariable + "=" + waitFolder,
         "-e", HeldLaunch.CreateVariable + "=1",
         "-e", HeldLaunch.TimeoutVariable + "=900",
+        // An attached app's modules take edits (Apply Code Changes, M68d) only if its runtime read this as they loaded.
+        "-e", InAppDebugger.ModifiableAssembliesVariable + "=debug",
     ];
 
     /// <summary>

@@ -635,12 +635,13 @@ public sealed partial class DebugService : IAsyncDisposable
     /// session ends the program. Throws when the debugger isn't installed, the program never reports, or
     /// <paramref name="cancellationToken"/> is cancelled (its start failed).
     /// </summary>
-    public Task LaunchWaitingAsync(string name, string waitFolder, CancellationToken cancellationToken) =>
+    /// <param name="project">The app's project, for Hot Reload (M68d): null, every project counts as running.</param>
+    public Task LaunchWaitingAsync(string name, string waitFolder, CancellationToken cancellationToken, string? project = null) =>
         StartAsync(
             async ct => await StartCoreClrAdapterAsync(ct).ConfigureAwait(false),
             adapter => adapter.LaunchAsync(WaitingArguments(name, waitFolder), DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
             attached: false,
-            [new DebugProcess(name, null, DebugProcess.Launched, null)],
+            [new DebugProcess(name, null, DebugProcess.Launched, null) { Project = project }],
             cancellationToken);
 
     /// <summary>
@@ -652,14 +653,15 @@ public sealed partial class DebugService : IAsyncDisposable
     /// The program's sources on its machine and here (M68c: a paired machine builds a copy of the solution): breakpoints
     /// go there with its paths, and frames come back with this machine's. Null: the paths are this machine's.
     /// </param>
-    public Task LaunchWaitingAsync(string name, string waitFolder, DebugAdapterStartInfo adapter, CancellationToken cancellationToken, SourceMap? map = null) =>
+    /// <param name="project">The app's project, for Hot Reload (M68d): null, every project counts as running.</param>
+    public Task LaunchWaitingAsync(string name, string waitFolder, DebugAdapterStartInfo adapter, CancellationToken cancellationToken, SourceMap? map = null, string? project = null) =>
         StartAsync(
             async ct => map is null
                 ? (IDebugAdapter)await DebugAdapter.StartAsync(adapter, ct, terminal: null, ExpressionCompiler).ConfigureAwait(false)
                 : await StartRemoteAdapterAsync(adapter, map, ct).ConfigureAwait(false),
             started => Unwrapped(started).LaunchAsync(WaitingArguments(name, waitFolder) with { Symbols = null, SourcesOnClient = true }, DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
             attached: false,
-            [new DebugProcess(name, null, DebugProcess.Launched, null)],
+            [new DebugProcess(name, null, DebugProcess.Launched, null) { Project = project }],
             cancellationToken);
 
     /// <summary>
@@ -668,14 +670,16 @@ public sealed partial class DebugService : IAsyncDisposable
     /// sources are this machine's. Stopping the session ends the app. Throws when the launch fails.
     /// </summary>
     /// <param name="map">The app's sources where it was built and here (M68c: on a paired Mac); null when it was built here.</param>
-    public Task LaunchInAppAsync(string name, InAppConnection connection, string device, CancellationToken cancellationToken, SourceMap? map = null) =>
+    /// <param name="project">The app's project, for Hot Reload (M68d): null, every project counts as running.</param>
+    /// <param name="outputFolder">Where the app's build went, relative to each project's folder (<see cref="DebugProcess.OutputFolder"/>).</param>
+    public Task LaunchInAppAsync(string name, InAppConnection connection, string device, CancellationToken cancellationToken, SourceMap? map = null, string? project = null, string? outputFolder = null) =>
         StartAsync(
             async ct => map is null
                 ? (IDebugAdapter)await DebugAdapter.StartAsync(connection.Adapter(device), ct, terminal: null, ExpressionCompiler).ConfigureAwait(false)
                 : await StartRemoteAdapterAsync(connection.Adapter(device), map, ct).ConfigureAwait(false),
             adapter => Unwrapped(adapter).LaunchAsync(InAppArguments(name), DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
             attached: false,
-            [new DebugProcess(name, null, DebugProcess.Launched, null)],
+            [new DebugProcess(name, null, DebugProcess.Launched, null) { Project = project, OutputFolder = outputFolder }],
             cancellationToken);
 
     /// <summary>The adapter that takes <c>launch</c> (its arguments are the target's), under a path mapping one.</summary>

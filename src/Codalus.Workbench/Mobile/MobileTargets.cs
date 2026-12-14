@@ -1,3 +1,4 @@
+using Codalus.Debugging;
 using Codalus.Platform;
 using Codalus.Projects.Protocol;
 using Codalus.Workbench.Localization;
@@ -348,10 +349,11 @@ public static class MobileTargets
     /// debugger's startup hook (<paramref name="hook"/>) and <paramref name="waitFolder"/> as its
     /// <c>CODALUS_DEBUG_WAIT</c>, where the hook reports the process and waits for the Codalus debugger. The iOS SDK's
     /// <c>Run</c> target takes mlaunch's arguments as a <c>;</c>-separated property, which MSBuild's command line reads
-    /// whole only in quotes.
+    /// whole only in quotes. The app's modules take edits (Apply Code Changes, M68d): the debugger attaches after they
+    /// loaded, so only <c>DOTNET_MODIFIABLE_ASSEMBLIES</c>, read as they load, makes them.
     /// </summary>
     public static IReadOnlyList<string> CoreClrDebugArguments(string hook, string waitFolder) =>
-        [$"-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS={hook};--setenv=CODALUS_DEBUG_WAIT={waitFolder}\""];
+        [$"-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS={hook};--setenv=CODALUS_DEBUG_WAIT={waitFolder};--setenv={InAppDebugger.ModifiableAssembliesVariable}=debug\""];
 
     /// <summary>
     /// The arguments of <c>dotnet</c> that install the Android SDK (and a JDK when none is found) through the Android

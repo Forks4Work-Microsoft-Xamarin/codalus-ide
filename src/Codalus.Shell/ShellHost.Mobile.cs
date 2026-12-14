@@ -551,7 +551,7 @@ public sealed partial class ShellHost
         DebugLog.AppendLine($"> {name}: the Codalus debugger");
         try
         {
-            await Debugger.LaunchWaitingAsync(name, plan.WaitFolder, failed.Token).ConfigureAwait(true);
+            await Debugger.LaunchWaitingAsync(name, plan.WaitFolder, failed.Token, project.Path).ConfigureAwait(true);
             Volatile.Write(ref reported, true);
         }
         catch (OperationCanceledException) when (failed.IsCancellationRequested)
@@ -621,7 +621,7 @@ public sealed partial class ShellHost
         {
             var connection = await Codalus.Debugging.InAppConnection.ConnectAsync(ct => Mobile.TunnelAddressAsync(device.Id, ct), port, TimeSpan.FromSeconds(1), s_iosConnectWait, failed.Token).ConfigureAwait(true);
             Volatile.Write(ref connected, true);
-            await Debugger.LaunchInAppAsync(name, connection, device.Name, failed.Token).ConfigureAwait(true);
+            await Debugger.LaunchInAppAsync(name, connection, device.Name, failed.Token, project: project.Path, outputFolder: IosDeviceDebugging.BuildFolder(Solutions.Solution?.Active?.Configuration)).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (failed.IsCancellationRequested)
         {
@@ -760,7 +760,7 @@ public sealed partial class ShellHost
                 await android.EnsureDebuggerAsync(device.Id, package, bundle, () => program.Channel?.AppendLine(Localizer.Get("msg.mobile.copyingDebugger", "Copying the Codalus debugger to the device (once per version of Codalus IDE)…")), failed.Token).ConfigureAwait(true);
                 ClearDebugLogForNewSession();
                 DebugLog.AppendLine($"> {name}: the Codalus debugger on the device");
-                await Debugger.LaunchWaitingAsync(name, wait, AndroidDebugging.Adapter(adbPath, device.Id, package, bundle.Id, log: Environment.GetEnvironmentVariable(Codalus.Debugging.CoreClrAdapter.LogVariable) is { Length: > 0 }), failed.Token).ConfigureAwait(true);
+                await Debugger.LaunchWaitingAsync(name, wait, AndroidDebugging.Adapter(adbPath, device.Id, package, bundle.Id, log: Environment.GetEnvironmentVariable(Codalus.Debugging.CoreClrAdapter.LogVariable) is { Length: > 0 }), failed.Token, project: project.Path).ConfigureAwait(true);
                 Volatile.Write(ref reported, true);
                 return;
             }

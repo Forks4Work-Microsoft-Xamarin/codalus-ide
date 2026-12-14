@@ -119,6 +119,7 @@ public sealed class InAppDebuggerTests
         Assert.Equal("@executable_path/Frameworks/CodalusDebugger.framework/CodalusDebugger", environment["DOTNET_PROFILER_PATH"]);
         Assert.Equal("50123", environment[InAppDebugger.PortVariable]);
         Assert.False(environment.ContainsKey(InAppDebugger.HoldVariable));
+        Assert.Equal("debug", environment["DOTNET_MODIFIABLE_ASSEMBLIES"]); // the profiler can't set Edit and Continue's flags (M68d)
         Assert.Equal("5", InAppDebugger.Environment(1, holdSeconds: 5).Single(v => v.Key == InAppDebugger.HoldVariable).Value);
 
         // The DAP traffic in the app's console, when the IDE's own adapter log is asked for.

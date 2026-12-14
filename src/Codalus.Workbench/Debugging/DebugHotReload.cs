@@ -157,7 +157,8 @@ public sealed class DebugHotReload : IAsyncDisposable
                 // Instance, ADR 0109) was built after this session's baseline, so its projects' changes since aren't edits
                 // of a program this session runs (macOS CI, run 45872232919).
                 var projects = _debugger.Processes.Select(p => p.Project).OfType<string>().Distinct(SolutionService.PathComparer).ToArray();
-                _starting = Task.Run(() => StartAsync(projects, cancel));
+                var outputFolder = _debugger.Processes.Select(p => p.OutputFolder).FirstOrDefault(f => f is not null);
+                _starting = Task.Run(() => StartAsync(projects, outputFolder, cancel));
                 _browserInUse = _browser is not null;
             }
         }
@@ -167,9 +168,10 @@ public sealed class DebugHotReload : IAsyncDisposable
     /// Starts the language host's session as soon as the debug session runs: its baseline is the files as built, so
     /// an edit saved before it started couldn't be applied. The language host waits for the solution to load first.
     /// <paramref name="projects"/> are those the session runs (the projects they reference too); with none known (an
-    /// attach, an AppHost's programs), every project of the solution counts as running.
+    /// attach, an AppHost's programs), every project of the solution counts as running. <paramref name="outputFolder"/>:
+    /// where the program's build went instead (M68d: an iPhone's), relative to each project's folder.
     /// </summary>
-    private async Task<string?> StartAsync(string[] projects, CancellationToken cancellationToken)
+    private async Task<string?> StartAsync(string[] projects, string? outputFolder, CancellationToken cancellationToken)
     {
         try
         {
@@ -191,7 +193,7 @@ public sealed class DebugHotReload : IAsyncDisposable
             }
 
             var session = "debug-" + Guid.NewGuid().ToString("N");
-            if (!await client.HotReloadStartAsync(session, projects, capabilities, cancellationToken).ConfigureAwait(false))
+            if (!await client.HotReloadStartAsync(session, projects, capabilities, cancellationToken, outputFolder).ConfigureAwait(false))
             {
                 return null;
             }

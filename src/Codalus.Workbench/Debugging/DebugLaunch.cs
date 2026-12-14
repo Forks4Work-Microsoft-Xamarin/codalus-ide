@@ -79,6 +79,12 @@ public sealed record DebugProcess(string Name, int? Id, string Kind, string? Tar
     /// <summary>The project it's built from, when known (<see cref="DebugLaunch.Project"/>).</summary>
     public string? Project { get; init; }
 
+    /// <summary>
+    /// Where its build went instead of the projects' outputs, relative to each project's folder (M68d: F5's own build
+    /// for an iPhone, <c>bin/Debug/codalus-device</c>): Hot Reload's baseline. Null: the projects' outputs.
+    /// </summary>
+    public string? OutputFolder { get; init; }
+
     /// <summary>Detach All can leave it running: it was attached to, or it has a console of its own.</summary>
     public bool CanDetach => Kind is Attached or Terminal or ConsoleWindow;
 }

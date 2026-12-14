@@ -15,7 +15,11 @@ public partial class Main : Node2D
         _spawnTimer = GetNode<Timer>("SpawnTimer");
         _spawnTimer.Timeout += OnSpawnTimerTimeout;
         var player = GetNode<Sprite2D>("Player");
-        _score.Text = "Score: 0";
+        var start = "Score: 0";
+        _score.Text = start;
+
+        // The lambda uses two locals, so the compiler moves them into a closure: the debugger still reads them by name.
+        _spawnTimer.Timeout += () => GD.Print($"{player.Name} ticked from {start}");
         GD.Print($"Godot sample ready: {Name} with {GetChildCount()} children, player at {player.Position}"); // [main-ready]
     }
 

@@ -86,6 +86,10 @@ public sealed class GodotDebuggingTests : IAsyncLifetime
         var ticks = (await debug.EvaluateAsync("_ticks", "watch", Ct)).Result;
         Assert.Equal("0", ticks);
 
+        // Locals the script's lambda captured, which the compiler moved into a closure, read by their names.
+        Assert.Equal("\"Score: 0\"", (await debug.EvaluateAsync("start", "watch", Ct)).Result);
+        Assert.Equal("{Godot.Sprite2D}", (await debug.EvaluateAsync("player", "watch", Ct)).Result);
+
         await debug.ContinueAsync();
         try
         {

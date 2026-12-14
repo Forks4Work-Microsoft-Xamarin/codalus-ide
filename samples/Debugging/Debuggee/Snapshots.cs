@@ -39,8 +39,8 @@ public sealed class SnapshotOrder(string code, int quantity)
 }
 
 /// <summary>
-/// A getter that takes longer than a snapshot's budget: the capture is cut short there. It computes, calling a method,
-/// where a func-eval's abort can land on Windows.
+/// A getter that takes longer than a snapshot's budget (3 s): the capture is cut short there. It computes, calling a
+/// method; the runtime takes a func-eval's abort only when it returns.
 /// </summary>
 public sealed class SlowGetter(int total)
 {
@@ -50,7 +50,7 @@ public sealed class SlowGetter(int total)
     {
         get
         {
-            var until = Environment.TickCount64 + 500;
+            var until = Environment.TickCount64 + 3000;
             var spins = 0L;
             while (Environment.TickCount64 < until)
             {

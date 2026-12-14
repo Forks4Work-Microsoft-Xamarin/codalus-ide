@@ -190,7 +190,7 @@ public sealed class RemoteCodalusTests(DebuggeeFixture debuggee) : IClassFixture
         var plan = new Workbench.Build.LaunchPlan(DebuggeeFixture.DotnetHost, $"exec \"{debuggee.Dll}\" --depth", debuggee.Folder, new Dictionary<string, string>(), null);
 
         // The debugger on the target captures (M68b): the program never stops, and the captures name the local file.
-        _debug.Breakpoints.Set(new BreakpointSpec(depth, DebuggeeFixture.Line(depth, "depth-loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: 1000)));
+        _debug.Breakpoints.Set(new BreakpointSpec(depth, DebuggeeFixture.Line(depth, "depth-loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: 5000)));
         await _debug.LaunchAsync([new DebugLaunch("Debuggee", plan) { Remote = new RemoteLaunch(RemoteShell.Adapter(target, debugger), arguments, new SourceMap(), target.Display) }], Ct);
         await _ended.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
 

@@ -149,7 +149,7 @@ public sealed class DebugServiceTests(DebuggeeFixture debuggee) : IClassFixture<
             _debug.AdapterSetting = () => DebugService.NetcoredbgAdapter;
         }
 
-        _debug.Breakpoints.Set(new BreakpointSpec(debuggee.Program, Line("loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: 1000, Expressions: "i * 2")));
+        _debug.Breakpoints.Set(new BreakpointSpec(debuggee.Program, Line("loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: 5000, Expressions: "i * 2")));
         await _debug.LaunchAsync(Plan(), TestContext.Current.CancellationToken);
 
         DebuggeeFixture.AssertExitCode(15, await EndedAsync(), Output);

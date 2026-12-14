@@ -57,7 +57,9 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
     public async Task A_snapshot_point_captures_the_stack_and_values_and_the_program_goes_on()
     {
         var (adapter, events) = await StartAsync(
-            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 3, BudgetMilliseconds: 500, Expressions: ["line * 2", "order.Code"])),
+            // A budget with room for a loaded runner: what's read is the test, not how fast (a session's first capture
+            // took 526 ms at a load of 28 on Linux CI's 4 cores, run 49258295815).
+            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 3, BudgetMilliseconds: 5000, Expressions: ["line * 2", "order.Code"])),
             new SourceBreakpoint(Line("snapshots-end")));
         await using var _ = adapter;
 
@@ -75,8 +77,8 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
             Assert.Equal(Line("snapshots-add"), c.Line);
             Assert.Equal(Path.GetFullPath(Source), c.Path, ignoreCase: OperatingSystem.IsWindows());
             Assert.Equal(end.ThreadId, c.ThreadId);
-            Assert.False(c.Partial, "a 500 ms budget is plenty for this stack");
-            Assert.InRange(c.HeldMilliseconds, 0, 500);
+            Assert.False(c.Partial, "a 5 s budget is plenty for this stack");
+            Assert.InRange(c.HeldMilliseconds, 0, 5000);
         });
 
         // The stack: Add, called by Run, called by Main; each frame's line.
@@ -113,10 +115,12 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
     public async Task A_getter_slower_than_the_budget_cuts_the_capture_short_when_it_returns()
     {
         // A capture at [snapshots-add] first: a session's first capture also pays for the runtime's and the symbols'
-        // first reads (about 20 to 50 ms), which isn't what this test measures.
+        // first reads (about 20 to 50 ms), which isn't what this test measures. The slow point's budget leaves the fields
+        // room on a loaded runner (50 ms didn't: no getter was started at a load of 28 on Linux CI's 4 cores, run
+        // 49258295815), and the getter (3 s) outlasts it whatever the load.
         var (adapter, events) = await StartAsync(
-            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 500)),
-            new SourceBreakpoint(Line("snapshots-slow"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 50)),
+            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 5000)),
+            new SourceBreakpoint(Line("snapshots-slow"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 1000)),
             new SourceBreakpoint(Line("snapshots-end")));
         await using var _ = adapter;
 
@@ -124,15 +128,15 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
         var capture = Assert.Single(Snapshots(events), s => s.Line == Line("snapshots-slow"));
         Assert.True(capture.Partial);
 
-        // The fields were read before any getter ran; the slow getter (500 ms) was given the budget's rest and stopped.
+        // The fields were read before any getter ran; the slow getter (3 s) was given the budget's rest and stopped.
         var slow = Value(capture.Frames[0].Locals, "slow");
         Assert.Equal("50", Value(slow.Children, "Total").Value); // 3 x (0 + 1 + 2 + 3 + 4) + 5 x 4
         Assert.Contains("time ran out", Value(slow.Children, "Late").Value, StringComparison.Ordinal);
 
-        // The runtime takes the func-eval's abort only when the getter returns (500 ms), on Windows as on Linux (CI run
-        // 49254000820 held 799 ms on a loaded Windows runner): the program is held that long, and the capture still
-        // ends there, not after the abort's own waits (3 s, then a rude abort's 3 s).
-        Assert.InRange(capture.HeldMilliseconds, 1, 3000);
+        // The runtime takes the func-eval's abort only when the getter returns, on Windows as on Linux (CI run
+        // 49254000820 held a 500 ms getter's capture 799 ms on a loaded Windows runner): the program is held past the
+        // budget until then, and then goes on.
+        Assert.InRange(capture.HeldMilliseconds, 1000, 10_000);
 
         await adapter.DisconnectAsync(terminateDebuggee: true, Ct);
     }

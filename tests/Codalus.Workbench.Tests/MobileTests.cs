@@ -517,6 +517,17 @@ public sealed class MobileTests : IDisposable
         // Where the in-app debugger is reached (ADR 0117): the tunnel's address, while the tunnel is up.
         Assert.Equal("fdb0:1:2::1", phones[0].TunnelAddress);
         Assert.Null(phones[1].TunnelAddress);
+
+        // A device this Mac reaches over Wi-Fi only is listed, and marked (M68d); a cabled one isn't.
+        var wireless = MobileDevices.ParseAppleDevices("""
+            {"result":{"devices":[
+              {"identifier":"W","deviceProperties":{"name":"Desk iPad","osVersionNumber":"26.1"},"hardwareProperties":{"udid":"00008112-003","platform":"iOS","reality":"physical"},"connectionProperties":{"pairingState":"paired","transportType":"localNetwork","tunnelIPAddress":"fdb0:5:6::1","tunnelState":"connected"}},
+              {"identifier":"C","deviceProperties":{"name":"Test iPhone","osVersionNumber":"26.1"},"hardwareProperties":{"udid":"00008140-004","platform":"iOS","reality":"physical"},"connectionProperties":{"pairingState":"paired","transportType":"wired","tunnelState":"disconnected"}}]}}
+            """);
+        Assert.Equal([true, false], wireless.Select(d => d.IsWireless));
+        Assert.Equal("Desk iPad (iOS 26.1, device, Wi-Fi)", wireless[0].Label);
+        Assert.Equal("Test iPhone (iOS 26.1, device)", wireless[1].Label);
+        Assert.True(MobileTargets.DebugsCoreClr("net11.0-ios", wireless[0]));
     }
 
     [Fact]

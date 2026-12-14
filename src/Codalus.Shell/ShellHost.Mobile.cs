@@ -738,6 +738,12 @@ public sealed partial class ShellHost
         {
             Workbench.Notifications.Warning(Localizer.Format("msg.mobile.runFailed", "{0} didn't start, so debugging didn't either. Its Run output has the details.", project.Name));
         }
+        catch (Exception ex) when (device.IsWireless && ex is TimeoutException or System.Net.Sockets.SocketException)
+        {
+            // Over Wi-Fi only (M68d): the same kind of tunnel, which a locked or sleeping device, or another network, drops.
+            Workbench.Notifications.Error(Localizer.Format("msg.mobile.wifiTunnel", "{0} is connected over Wi-Fi, and its tunnel to this Mac didn't answer: keep it unlocked, awake and on this Mac's network, or connect it with a cable. ({1})", device.Name, ex.Message));
+            program.Stop();
+        }
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception or IOException or System.Net.Sockets.SocketException or Codalus.Debugging.DapException or Codalus.Debugging.DapConnectionLostException)
         {
             Workbench.Notifications.Error(Localizer.Format("msg.mobile.couldNotDebug", "Could not debug {0}: {1}", project.Name, ex.Message));

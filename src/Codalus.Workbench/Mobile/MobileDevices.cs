@@ -171,6 +171,7 @@ public static class MobileDevices
                     OsVersion = Get(properties, "osVersionNumber"),
                     Problem = paired ? null : Localizer.Get("msg.mobileDevices.pairTheDevice", "Pair the device with this Mac: trust it when it asks, then open it in Xcode once."),
                     TunnelAddress = Get(connection, "tunnelState") is null or "connected" ? Get(connection, "tunnelIPAddress") : null,
+                    IsWireless = Get(connection, "transportType") == "localNetwork",
                 });
             }
         }

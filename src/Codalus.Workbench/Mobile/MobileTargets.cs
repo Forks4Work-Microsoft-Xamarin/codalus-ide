@@ -47,13 +47,19 @@ public sealed record MobileDevice(string Id, string Name, MobilePlatform Platfor
     /// <summary>Why it can't be used yet (an unauthorized or offline Android device), or null.</summary>
     public string? Problem { get; init; }
 
-    /// <summary>An Android emulator's virtual device name.</summary>
     /// <summary>
     /// A connected iPhone's or iPad's address on this Mac's tunnel to it (devicectl's <c>tunnelIPAddress</c>, ADR 0117):
     /// where the in-app debugger's port is reached. Null when the tunnel isn't up, and for other devices.
     /// </summary>
     public string? TunnelAddress { get; init; }
 
+    /// <summary>
+    /// An iPhone or iPad this Mac reaches over the network only (M68d: devicectl's <c>transportType</c> is
+    /// <c>localNetwork</c>): it runs and is debugged as a cabled one, over the same kind of tunnel.
+    /// </summary>
+    public bool IsWireless { get; init; }
+
+    /// <summary>An Android emulator's virtual device name.</summary>
     public string? Avd { get; init; }
 
     /// <summary>
@@ -81,6 +87,7 @@ public sealed record MobileDevice(string Id, string Name, MobilePlatform Platfor
                 MobileDeviceKind.Simulator => IsRunning ? Localizer.Get("msg.mobileTargets.simulator", "simulator") : Localizer.Get("msg.mobileTargets.simulatorShutDown", "simulator, shut down"),
                 MobileDeviceKind.ThisMac => "Mac Catalyst",
                 MobileDeviceKind.ThisPc => "Windows",
+                _ when IsWireless => Localizer.Get("msg.mobileTargets.deviceWifi", "device, Wi-Fi"),
                 _ => Localizer.Get("msg.mobileTargets.device", "device"),
             };
             var os = OsVersion is null ? null : $"{MobileTargets.Title(Platform)} {OsVersion}";

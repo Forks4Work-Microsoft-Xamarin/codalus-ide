@@ -110,7 +110,7 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
     }
 
     [Fact]
-    public async Task A_getter_slower_than_the_budget_cuts_the_capture_short_and_the_program_is_held_little_longer()
+    public async Task A_getter_slower_than_the_budget_cuts_the_capture_short_when_it_returns()
     {
         // A capture at [snapshots-add] first: a session's first capture also pays for the runtime's and the symbols'
         // first reads (about 20 to 50 ms), which isn't what this test measures.
@@ -129,10 +129,10 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
         Assert.Equal("50", Value(slow.Children, "Total").Value); // 3 x (0 + 1 + 2 + 3 + 4) + 5 x 4
         Assert.Contains("time ran out", Value(slow.Children, "Late").Value, StringComparison.Ordinal);
 
-        // On Windows held about as long as the budget, not as long as the getter: the func-eval was aborted at its
-        // timeout. On Linux and macOS the runtime takes the abort only when the getter returns (500 ms): the program is
-        // held that long, and the capture still ends there.
-        Assert.InRange(capture.HeldMilliseconds, 1, OperatingSystem.IsWindows() ? 400 : 3000);
+        // The runtime takes the func-eval's abort only when the getter returns (500 ms), on Windows as on Linux (CI run
+        // 49254000820 held 799 ms on a loaded Windows runner): the program is held that long, and the capture still
+        // ends there, not after the abort's own waits (3 s, then a rude abort's 3 s).
+        Assert.InRange(capture.HeldMilliseconds, 1, 3000);
 
         await adapter.DisconnectAsync(terminateDebuggee: true, Ct);
     }

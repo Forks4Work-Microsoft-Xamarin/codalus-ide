@@ -19,7 +19,7 @@ A breakpoint stops the program, and a stop changes what's being looked at: a req
 
 **The budget cuts a capture short, marked partial**, except for the stack and the top frame's own arguments and locals, which are always read. A session's first capture pays for the runtime's and the symbols' first reads (a stack walk, the method's lines, the first read of each type: 20 to 50 ms on a fast machine, against 1 to 5 ms for the next captures); without that floor, a session's first capture at the default 20 ms held one local. The point's metadata (its method's name, locals, line and user-code check, its type's fields and properties) is read when it binds, while the program is held for the module's load anyway, and so is a stack walk once a session.
 
-**A getter that runs past the budget is aborted on Windows; on Linux and macOS it runs until it returns.** CoreCLR on Unix can't redirect a running thread to take a func-eval's abort; it takes it at a return, which for the getter's own frame is the getter's end. The capture ends there either way, marked partial. A func-eval timeout during a capture is expected, so it skips the hang diagnostic an unexpected one gets (the threads read while stopped, a dump).
+**A getter that runs past the budget runs until it returns.** The func-eval is aborted at its timeout, but CoreCLR takes the abort only at the getter's return, on Windows (CI run 49254000820) as on Linux. The capture ends there either way, marked partial. A func-eval timeout during a capture is expected, so it skips the hang diagnostic an unexpected one gets (the threads read while stopped, a dump).
 
 **Kept until the next session, exportable.** The debug service keeps up to 1000 captures; a session's start clears them. Export writes them as a JSON array of the event, indented; Import reads one back and replaces the list until the next capture. Nothing is written into the solution's folder.
 
@@ -28,6 +28,6 @@ A breakpoint stops the program, and a stop changes what's being looked at: a req
 ## Consequences
 
 - A snapshot point is a breakpoint with settings, so it's saved with the solution, exported with the breakpoints, follows edits, and takes conditions, hit counts, filters, labels and dependencies.
-- The program is held longer under netcoredbg (a stop and DAP round trips per capture), and on Linux and macOS by a slow getter; both are said in the window and in the user guide's limits.
+- The program is held longer under netcoredbg (a stop and DAP round trips per capture), and by a slow getter; both are said in the window and in the user guide's limits.
 - Captures hold the program's values in the IDE's memory and, exported, in a file: the export dialog says to check what they hold before sharing.
 - Not the classic IDE's Snapshot Debugger: no service, nothing leaves the machine, and a capture is values, not a process snapshot (no fork: CLAUDE.md forbids managed code in a forked child).

@@ -114,9 +114,9 @@ internal sealed partial class NetFxDebugSession
         }
 
         // Property getters, while the budget lasts: each object's own read first (the top frame's), each getter with
-        // the time left as its timeout. Windows aborts a getter at its timeout; on Linux and macOS the runtime takes the
-        // abort only when the getter returns (it can't redirect a running thread there), so a slow getter holds the
-        // program until then, and the capture ends there all the same.
+        // the time left as its timeout. A getter still running at its timeout takes the abort only when it returns, on
+        // Windows (CI run 49254000820: 0.7 s for a 500 ms getter) as on Linux, so a slow getter holds the program until
+        // then, and the capture ends there all the same.
         foreach (var pending in capture.Getters)
         {
             if (capture.Remaining < s_getterMinimum)

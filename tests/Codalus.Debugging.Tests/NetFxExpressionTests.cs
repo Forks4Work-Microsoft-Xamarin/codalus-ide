@@ -193,6 +193,28 @@ public sealed class NetFxExpressionTests
         Assert.Equal(closure, NetFxDebugSession.IsClosureField(name));
 
     [Theory]
+    [InlineData("<>c__DisplayClass0_0", true)]
+    [InlineData("<>c__DisplayClass12_1`1", true)]
+    [InlineData("<>c", true)]
+    [InlineData("<>c`1", true)]
+    [InlineData("<>c__DisplayClass3", true)]
+    [InlineData("<<Main>$>d__0", false)]
+    [InlineData("<>c__DisplayClassX", false)]
+    [InlineData("Closures", false)]
+    public void Mono_closures_are_the_compiler_display_classes_by_their_simple_names(string type, bool closure) =>
+        Assert.Equal(closure, Codalus.Debugging.Host.Mono.MonoDebugSession.IsClosureType(type));
+
+    [Theory]
+    [InlineData("<SumAsync>d__3", true)]
+    [InlineData("<<Main>$>d__0", true)]
+    [InlineData("<Items>d__12`1", true)]
+    [InlineData("<>c__DisplayClass0_0", false)]
+    [InlineData("<Owner>k__BackingField", false)]
+    [InlineData("Cart", false)]
+    public void Mono_state_machines_are_known_by_their_simple_names(string type, bool machine) =>
+        Assert.Equal(machine, Codalus.Debugging.Host.Mono.MonoDebugSession.IsStateMachineType(type));
+
+    [Theory]
     [InlineData("<Owner>k__BackingField", "Owner")]
     [InlineData("_items", "_items")]
     [InlineData("<>c__DisplayClass0_0", null)]

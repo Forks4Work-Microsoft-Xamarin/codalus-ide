@@ -43,11 +43,12 @@ A device that can't be used yet says why:
 ## Debugging on a device
 
 **Start** (`F5`) builds and deploys the app the same way, and debugs it on Android devices and emulators, iOS simulators and Mac Catalyst. Up to .NET 10 the app runs on the Mono runtime there, so Codalus IDE debugs it with its own Mono debugger:
-- **Breakpoints** bind when their code loads. A line without code moves to the next line that has some.
+- **Breakpoints** bind when their code loads. A line without code moves to the next line that has some; a line in a lambda or a local function stops there, when it runs.
 - **Stepping:** Step Over, Into and Out. With Just My Code on (the default), stepping into framework code steps out again.
 - **The Call Stack and Threads windows.**
 - **Locals,** with objects' fields and properties, collections and arrays.
 - **Watch and the Debug Console** take names and member paths (`item.Title`, `this.Count`, `items[0]`).
+- **Captured variables** keep their names: a local or a parameter that a lambda or a local function uses is read from the object the compiler moves it into, in the method, inside its lambdas and local functions (where `this` is the method's object) and in async methods, in Locals as in Watch.
 - **Exceptions:** set in the Exception Settings, with the exception's message when it stops.
 
 **Stop** ends the app. A Mono app can't be debugged on an iPhone or iPad yet (debug it in a simulator, or run it on the device with `Ctrl+F5`); a .NET 11 app can (below). The Mono debugger doesn't do conditional breakpoints, changing values, or evaluating calls and operators.

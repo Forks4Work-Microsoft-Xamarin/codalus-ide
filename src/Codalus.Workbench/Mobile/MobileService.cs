@@ -23,6 +23,18 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
     public const string JdkSetting = "android.jdkDirectory";
 
     private readonly Dictionary<MobilePlatform, string> _selected = [];
+
+    /// <summary>
+    /// Lists "This Mac" (Mac Catalyst) on a Mac and the Windows target on Windows: off for a paired machine's list
+    /// (M68c), whose apps for those targets don't run there yet.
+    /// </summary>
+    public bool IncludesThisMachine { get; init; } = true;
+
+    /// <summary>Where the tools write files the service reads back (devicectl's list): this machine's temp folder, or a paired machine's.</summary>
+    public ToolFiles ToolFiles { get; init; } = ToolFiles.Local;
+
+    /// <summary>The paired machines' devices, added to this machine's at each refresh (M68c); null for none.</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<MobileDevice>>>? PairedDevices { get; set; }
     private readonly object _gate = new();
     private IReadOnlyList<MobileDevice> _devices = [];
 
@@ -89,12 +101,21 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
             var (appleDevices, appleTime) = await apple.ConfigureAwait(false);
             devices.AddRange(appleDevices);
             LastListingTimes += $", Apple {appleTime.TotalSeconds:0.0} s ({AppleListingTimes})";
-            devices.Add(new MobileDevice(MobileTargets.ThisMacId, Localizer.Get("msg.mobileService.thisMac", "This Mac"), MobilePlatform.MacCatalyst, MobileDeviceKind.ThisMac, IsRunning: true));
+            if (IncludesThisMachine)
+            {
+                devices.Add(new MobileDevice(MobileTargets.ThisMacId, Localizer.Get("msg.mobileService.thisMac", "This Mac"), MobilePlatform.MacCatalyst, MobileDeviceKind.ThisMac, IsRunning: true));
+            }
         }
 
-        if (platform == PlatformKind.Windows)
+        if (platform == PlatformKind.Windows && IncludesThisMachine)
         {
             devices.Add(MobileTargets.WindowsMachine); // MAUI's Windows target (M44)
+        }
+
+        if (PairedDevices is { } paired)
+        {
+            // After this machine's: a run goes to a device here first when none is chosen.
+            devices.AddRange(await paired(cancellationToken).ConfigureAwait(false));
         }
 
         lock (_gate)
@@ -160,7 +181,7 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         // simctl and devicectl at once: Apple's list took 40.6 s on an Intel Mac runner (Intel Mac smoke, run
         // 48721707383); how long each took goes to the log with the rest (LastListingTimes).
         var result = new List<MobileDevice>();
-        var file = Path.Combine(Path.GetTempPath(), $"codalus-devicectl-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
+        var file = ToolFiles.PathOf($"codalus-devicectl-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
         var simulatorList = TimedRun("xcrun", ["simctl", "list", "devices", "available", "--json"], cancellationToken);
         var physical = TimedRun("xcrun", ["devicectl", "list", "devices", "--quiet", "--json-output", file], cancellationToken);
         var ((code, output), simctlTime) = await simulatorList.ConfigureAwait(false);
@@ -173,11 +194,11 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         {
             var ((deviceCode, _), devicectlTime) = await physical.ConfigureAwait(false);
             AppleListingTimes = $"simctl {simctlTime.TotalSeconds:0.0} s, devicectl {devicectlTime.TotalSeconds:0.0} s";
-            if (deviceCode == 0 && File.Exists(file))
+            if (deviceCode == 0 && await ToolFiles.ReadAsync(file, cancellationToken).ConfigureAwait(false) is { } json)
             {
                 var simulators = result.ToList();
                 result.Clear();
-                result.AddRange(MobileDevices.MergeApple(simulators, MobileDevices.ParseAppleDevices(await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false))));
+                result.AddRange(MobileDevices.MergeApple(simulators, MobileDevices.ParseAppleDevices(json)));
             }
         }
         catch (IOException)
@@ -185,13 +206,7 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         }
         finally
         {
-            try
-            {
-                File.Delete(file);
-            }
-            catch (IOException)
-            {
-            }
+            await ToolFiles.DeleteAsync(file, CancellationToken.None).ConfigureAwait(false);
         }
 
         return result;
@@ -227,7 +242,7 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         var candidates = Devices.Where(d => d.Platform == mobilePlatform).ToList();
         lock (_gate)
         {
-            if (_selected.TryGetValue(mobilePlatform, out var id) && candidates.FirstOrDefault(d => d.Id == id || (d.Avd is not null && "avd:" + d.Avd == id)) is { } chosen)
+            if (_selected.TryGetValue(mobilePlatform, out var key) && candidates.FirstOrDefault(d => d.SelectionKey == key || (d.Machine is null && d.Id == key)) is { } chosen)
             {
                 return chosen;
             }
@@ -242,7 +257,7 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         lock (_gate)
         {
             // An emulator is remembered by its AVD, so the choice holds when it starts and gets a serial.
-            _selected[device.Platform] = device.Avd is { } avd ? "avd:" + avd : device.Id;
+            _selected[device.Platform] = device.SelectionKey;
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
@@ -553,4 +568,30 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
     }
 
     private static string Quote(string argument) => argument.Contains(' ', StringComparison.Ordinal) ? "\"" + argument + "\"" : argument;
+}
+
+/// <summary>
+/// A folder the tools write files to, for the service to read back (devicectl's JSON): this machine's temp folder
+/// (<see cref="Local"/>), or a paired machine's (M68c), read through its server.
+/// </summary>
+public sealed record ToolFiles(string Folder, Func<string, CancellationToken, Task<string?>> ReadAsync, Func<string, CancellationToken, Task> DeleteAsync)
+{
+    public static ToolFiles Local { get; } = new(
+        Path.GetTempPath(),
+        static async (path, ct) => File.Exists(path) ? await File.ReadAllTextAsync(path, ct).ConfigureAwait(false) : null,
+        static (path, _) =>
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (IOException)
+            {
+            }
+
+            return Task.CompletedTask;
+        });
+
+    /// <summary>A file named <paramref name="name"/> in the folder, in the folder's own form.</summary>
+    public string PathOf(string name) => Remote.FolderSync.Join(Folder, name);
 }

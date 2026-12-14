@@ -54,6 +54,18 @@ public sealed record MobileDevice(string Id, string Name, MobilePlatform Platfor
 
     public string? Avd { get; init; }
 
+    /// <summary>
+    /// The paired machine it's on (M68c: a Mac's simulators and devices, another machine's Android devices), as its
+    /// target (<c>ssh:ada@mac</c>); null for this machine's.
+    /// </summary>
+    public string? Machine { get; init; }
+
+    /// <summary>The paired machine's name for labels (<c>ada@mac</c>); null for this machine's devices.</summary>
+    public string? MachineName { get; init; }
+
+    /// <summary>What the device's choice is remembered by: its AVD for an emulator (it keeps it when it starts), else its id; with its machine.</summary>
+    public string SelectionKey => (Machine is null ? string.Empty : Machine + "|") + (Avd is { } avd ? "avd:" + avd : Id);
+
     public bool IsUsable => Problem is null;
 
     /// <summary>The name with what it is, for pickers: "Pixel 8 (Android 15, emulator)".</summary>
@@ -70,9 +82,10 @@ public sealed record MobileDevice(string Id, string Name, MobilePlatform Platfor
                 _ => Localizer.Get("msg.mobileTargets.device", "device"),
             };
             var os = OsVersion is null ? null : $"{MobileTargets.Title(Platform)} {OsVersion}";
-            return Kind is MobileDeviceKind.ThisMac or MobileDeviceKind.ThisPc ? Name
+            var label = Kind is MobileDeviceKind.ThisMac or MobileDeviceKind.ThisPc ? Name
                 : os is null ? Localizer.Format("msg.mobileTargets.deviceLabel", "{0} ({1})", Name, kind)
                 : Localizer.Format("msg.mobileTargets.deviceLabelOs", "{0} ({1}, {2})", Name, os, kind);
+            return MachineName is { } machine ? Localizer.Format("msg.mobileTargets.onMachine", "{0} on {1}", label, machine) : label;
         }
     }
 }

@@ -181,6 +181,29 @@ public sealed class RemoteCodalusTests(DebuggeeFixture debuggee) : IClassFixture
     }
 
     [Fact]
+    public async Task A_snapshot_point_over_SSH_is_captured_on_the_target_and_shown_at_the_local_file()
+    {
+        var target = Target();
+        var debugger = await EnsureAsync(target);
+        var depth = Path.Combine(debuggee.Folder, "Depth.cs");
+        var arguments = new LaunchArguments(DebuggeeFixture.DotnetHost, ["exec", debuggee.Dll, "--depth"], debuggee.Folder, new Dictionary<string, string>());
+        var plan = new Workbench.Build.LaunchPlan(DebuggeeFixture.DotnetHost, $"exec \"{debuggee.Dll}\" --depth", debuggee.Folder, new Dictionary<string, string>(), null);
+
+        // The debugger on the target captures (M68b): the program never stops, and the captures name the local file.
+        _debug.Breakpoints.Set(new BreakpointSpec(depth, DebuggeeFixture.Line(depth, "depth-loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: SnapshotOptions.MaxBudgetMilliseconds)));
+        await _debug.LaunchAsync([new DebugLaunch("Debuggee", plan) { Remote = new RemoteLaunch(RemoteShell.Adapter(target, debugger), arguments, new SourceMap(), target.Display) }], Ct);
+        await _ended.Task.WaitAsync(TimeSpan.FromSeconds(60), Ct);
+
+        Assert.Equal(0, _stops.Reader.Count);
+        var captures = _debug.Snapshots.All;
+        Assert.Equal(2, captures.Count);
+        Assert.All(captures, c => Assert.False(c.ByIde));
+        Assert.All(captures, c => Assert.Equal(depth, c.Capture.Path));
+        Assert.Equal(depth, captures[0].Capture.Frames[0].Path);
+        Assert.NotEmpty(captures[0].Capture.Frames[0].Locals!);
+    }
+
+    [Fact]
     public async Task Display_attributes_are_read_on_the_target_by_the_bundles_companion()
     {
         // The modules are the target's, so the companion in the bundle there reads them: [DebuggerDisplay] and

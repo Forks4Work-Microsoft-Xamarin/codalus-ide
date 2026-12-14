@@ -132,6 +132,68 @@ public sealed class DebugServiceTests(DebuggeeFixture debuggee) : IClassFixture<
         Assert.False(_stops.Reader.TryRead(out _));
     }
 
+    /// <summary>
+    /// The Codalus debugger captures in the adapter; netcoredbg doesn't, so the IDE reads the stop's frames and values
+    /// over DAP and continues (M68b). The parity shards' CODALUS_DEBUG_ADAPTER wins over the setting, so each case runs
+    /// where the variable is unset or names its adapter (Linux arm64 CI, run 49251264065).
+    /// </summary>
+    private void UseAdapter(bool netcoredbg)
+    {
+        var adapter = netcoredbg ? DebugService.NetcoredbgAdapter : "codalus";
+        Assert.SkipWhen(
+            Environment.GetEnvironmentVariable(DebugService.AdapterVariable) is { Length: > 0 } chosen && !string.Equals(chosen.Trim(), adapter, StringComparison.OrdinalIgnoreCase),
+            $"CODALUS_DEBUG_ADAPTER chooses another adapter than {adapter}.");
+        if (netcoredbg)
+        {
+            _debug.AdapterSetting = () => DebugService.NetcoredbgAdapter;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Snapshot_points_capture_and_the_program_runs_on(bool netcoredbg)
+    {
+        UseAdapter(netcoredbg);
+
+        // The largest budget: netcoredbg on a loaded Windows runner took a second to read the top frame (CI run
+        // 49263669775), and what's read is the test here, not how fast.
+        _debug.Breakpoints.Set(new BreakpointSpec(debuggee.Program, Line("loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: SnapshotOptions.MaxBudgetMilliseconds, Expressions: "i * 2")));
+        await _debug.LaunchAsync(Plan(), TestContext.Current.CancellationToken);
+
+        DebuggeeFixture.AssertExitCode(15, await EndedAsync(), Output);
+        Assert.False(_stops.Reader.TryRead(out _));
+
+        var captures = _debug.Snapshots.All;
+        Assert.Equal(2, captures.Count);
+        Assert.All(captures, c => Assert.Equal(netcoredbg, c.ByIde));
+        Assert.Equal([1, 2], captures.Select(c => c.Capture.Capture));
+        Assert.Equal(["0", "1"], captures.Select(c => c.Capture.Frames[0].Locals!.Single(v => v.Name == "i").Value));
+        Assert.Equal(["0", "2"], captures.Select(c => c.Capture.Expressions!.Single().Value));
+        Assert.All(captures, c => Assert.Equal(Line("loop"), c.Capture.Line));
+        Assert.True(captures[^1].Capture.Last);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_capture_out_of_time_still_has_the_top_frames_own_values(bool netcoredbg)
+    {
+        UseAdapter(netcoredbg);
+
+        // A millisecond is less than any capture takes (the warm ones held 14 ms and more): the stack and the top frame's
+        // own values are read all the same, under either debugger, and the capture says it was cut short.
+        _debug.Breakpoints.Set(new BreakpointSpec(debuggee.Program, Line("loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: 1, Expressions: "i * 2")));
+        await _debug.LaunchAsync(Plan(), TestContext.Current.CancellationToken);
+
+        DebuggeeFixture.AssertExitCode(15, await EndedAsync(), Output);
+        var captures = _debug.Snapshots.All;
+        Assert.Equal(2, captures.Count);
+        Assert.All(captures, c => Assert.True(c.Capture.Partial));
+        Assert.Equal(["0", "1"], captures.Select(c => c.Capture.Frames[0].Locals!.Single(v => v.Name == "i").Value));
+        Assert.All(captures, c => Assert.Contains("time ran out", c.Capture.Expressions!.Single().Value, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Step_into_step_out_locals_and_set_variable()
     {

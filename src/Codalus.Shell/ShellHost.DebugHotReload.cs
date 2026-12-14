@@ -40,6 +40,7 @@ public sealed partial class ShellHost
         Debugger.ExpressionCompiler = CompileDebuggerExpressionAsync;
         Debugger.Symbols = SymbolOptions;
         InitializeLibrarySources();
+        InitializeSnapshots();
         Debugger.BreakAllProcesses = () => Workbench.Settings.GetBoolean(BreakAllProcessesSetting, true);
         DebugEdits.ActiveChanged += (_, _) => Ui.Post(() =>
         {

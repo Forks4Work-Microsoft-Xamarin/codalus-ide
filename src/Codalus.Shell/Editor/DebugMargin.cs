@@ -257,7 +257,17 @@ public sealed class BreakpointMargin : AbstractMargin
             {
                 var verified = _store.StateOf(breakpoint)?.Verified ?? true;
                 var filled = breakpoint.Enabled && verified;
-                if (breakpoint.IsLogpoint)
+                if (breakpoint.IsSnapshotPoint)
+                {
+                    // A camera (M68b): its body, its viewfinder on top, and a lens.
+                    var body = new Rect(center.X - radius, center.Y - (radius * 0.55), radius * 2, radius * 1.4);
+                    var finder = new Rect(center.X - (radius * 0.45), center.Y - (radius * 0.9), radius * 0.9, radius * 0.4);
+                    var fill = filled ? DebugColors.Breakpoint(this) : null;
+                    context.DrawRectangle(fill, DebugColors.Outline(this), finder);
+                    context.DrawRectangle(fill, DebugColors.Outline(this), body, radius * 0.25, radius * 0.25);
+                    context.DrawEllipse(filled ? Brushes.White : null, DebugColors.Outline(this), new Point(center.X, center.Y + (radius * 0.15)), radius * 0.38, radius * 0.38);
+                }
+                else if (breakpoint.IsLogpoint)
                 {
                     var diamond = new PolylineGeometry(
                         [new Point(center.X, center.Y - radius), new Point(center.X + radius, center.Y), new Point(center.X, center.Y + radius), new Point(center.X - radius, center.Y)],
@@ -269,7 +279,7 @@ public sealed class BreakpointMargin : AbstractMargin
                     context.DrawEllipse(filled ? DebugColors.Breakpoint(this) : null, DebugColors.Outline(this), center, radius, radius);
                 }
 
-                if (breakpoint.Condition is not null || breakpoint.HitCondition is not null)
+                if (!breakpoint.IsSnapshotPoint && (breakpoint.Condition is not null || breakpoint.HitCondition is not null))
                 {
                     context.DrawEllipse(Brushes.White, null, center, radius / 3, radius / 3);
                 }
@@ -337,7 +347,7 @@ public sealed class DebugLineRenderer(Func<string> path, BreakpointStore store, 
             return;
         }
 
-        var lines = store.For(path()).Where(b => b.Enabled && !b.IsLogpoint).Select(b => b.Line).ToHashSet();
+        var lines = store.For(path()).Where(b => b.Enabled && !b.IsLogpoint && !b.IsSnapshotPoint).Select(b => b.Line).ToHashSet();
         var current = currentLine();
         if (lines.Count == 0 && current is null)
         {

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Codalus.Debugging;
 using Codalus.Workbench.Projects;
 
 namespace Codalus.Workbench.Debugging;
@@ -9,7 +10,8 @@ namespace Codalus.Workbench.Debugging;
 /// logpoint: the message (with <c>{expressions}</c>) is written and the program goes on.
 /// A <see cref="Temporary"/> breakpoint is removed after it stops the program once; one that
 /// <see cref="DependsOn"/> another stays inactive until that one is hit in the session (ADR 0021).
-/// <see cref="Labels"/> is a comma-separated list.
+/// <see cref="Labels"/> is a comma-separated list. A <see cref="Snapshot"/> makes it a snapshot point (M68b): each hit
+/// is captured (the stack and values) and the program goes on.
 /// </summary>
 public sealed record BreakpointSpec(
     string Path,
@@ -21,17 +23,42 @@ public sealed record BreakpointSpec(
     bool Temporary = false,
     BreakpointLocation? DependsOn = null,
     string? Labels = null,
-    string? Filter = null)
+    string? Filter = null,
+    SnapshotSettings? Snapshot = null)
 {
     public bool IsLogpoint => LogMessage is not null;
+
+    public bool IsSnapshotPoint => Snapshot is not null;
 
     public BreakpointLocation Location => new(Path, Line);
 
     /// <summary>Whether the debugger has to stop to emulate this breakpoint's behavior (netcoredbg has no hit counts, logpoints or dependencies).</summary>
-    public bool NeedsClientHandling => HitCondition is not null || LogMessage is not null || DependsOn is not null || Filter is not null;
+    public bool NeedsClientHandling => HitCondition is not null || LogMessage is not null || DependsOn is not null || Filter is not null || Snapshot is not null;
 
     /// <summary>The labels, trimmed, without empty ones.</summary>
     public IReadOnlyList<string> LabelList => BreakpointStore.SplitLabels(Labels);
+}
+
+/// <summary>
+/// A snapshot point's settings (M68b, D60 (2)): members <see cref="Depth"/> levels deep, at most
+/// <see cref="MaxCaptures"/> captures in a session, each holding the program at most <see cref="BudgetMilliseconds"/>;
+/// <see cref="Expressions"/> are read in the top frame too, one per line or separated by <c>;</c>.
+/// </summary>
+public sealed record SnapshotSettings(
+    int Depth = SnapshotOptions.DefaultDepth,
+    int MaxCaptures = SnapshotOptions.DefaultMaxCaptures,
+    int BudgetMilliseconds = SnapshotOptions.DefaultBudgetMilliseconds,
+    string? Expressions = null)
+{
+    /// <summary>The listed expressions, trimmed, without empty ones.</summary>
+    public IReadOnlyList<string> ExpressionList =>
+        string.IsNullOrWhiteSpace(Expressions) ? [] : Expressions.Split([';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>As the debugger gets it, within its limits.</summary>
+    public SnapshotOptions ToOptions() => new SnapshotOptions(Depth, MaxCaptures, BudgetMilliseconds, ExpressionList.Count > 0 ? [.. ExpressionList] : null).Normalized();
+
+    /// <summary>Whether these are D60 (2)'s defaults, with no expressions.</summary>
+    public bool IsDefault => this == new SnapshotSettings();
 }
 
 /// <summary>A source location a breakpoint can depend on.</summary>

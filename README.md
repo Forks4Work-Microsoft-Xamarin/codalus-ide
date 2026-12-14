@@ -47,7 +47,7 @@
 - **Build and run**: Build, Rebuild and Clean of the solution or a project (MSBuild, cancellable, errors in the Error List). Run the startup project with its launch profile (Ctrl+F5).
 - **Debugging** with the Codalus debugger, Codalus IDE's own (netcoredbg as a fallback):
   - launch (F5) and attach
-  - breakpoints with conditions, hit counts and logpoints
+  - breakpoints with conditions, hit counts and logpoints, and snapshot points that capture the stack and values at each hit without stopping
   - stepping and threads, and Step Back through the calls your code made before a stop, with their arguments and returned values, and the Timeline of them
   - library code without its source, from its PDB's embedded source, Source Link or decompiled, stepped through line by line and with breakpoints
   - Call Stack, Locals, Autos, Watch, data tips, a Debug Console, and exception settings

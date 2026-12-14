@@ -714,11 +714,15 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         // M68a (ADR 0124): library code without its source, decompiled while debugging.
         await StepAsync("debug.libraryFrames", "M68", "With Just My Code off, Step Into Specific goes into Console.WriteLine, shown decompiled in a read-only tab where F9 sets a breakpoint", DebugLibraryFramesStepAsync, "debug.session").ConfigureAwait(true);
 
+        // M68b (ADR 0125): a snapshot point captures without stopping.
+        await StepAsync("debug.snapshotPoint", "M68", "Insert Snapshot Point on a line, F5: the program runs to its end and the Snapshots window has the capture, its stack and values", DebugSnapshotPointStepAsync, "debug.session").ConfigureAwait(true);
+
         // M58 (ADR 0094): the steps above ran under the Codalus debugger, the default; the same steps under netcoredbg, the
         // fallback (debug.adapter), whose screenshots end in -netcoredbg.
         await NetcoredbgStepAsync("debug.session.netcoredbg", "M58", "Under netcoredbg, the fallback: F5 stops at a breakpoint; locals, evaluation and continue to exit", DebugSessionStepAsync, "debug.session").ConfigureAwait(true);
         await NetcoredbgStepAsync("debug.depth.netcoredbg", "M58", "Under netcoredbg, the fallback: Run to Cursor, PerfTips, QuickWatch, the Threads, Modules and Exception Settings windows", DebugDepthStepAsync, "debug.session.netcoredbg").ConfigureAwait(true);
         await NetcoredbgStepAsync("debug.companion.netcoredbg", "M58", "Under netcoredbg, the fallback: Parallel Stacks, the grid visualizer, a pinned data tip, and a dump", DebugCompanionStepAsync, "debug.session.netcoredbg").ConfigureAwait(true);
+        await NetcoredbgStepAsync("debug.snapshotPoint.netcoredbg", "M68", "Under netcoredbg, the fallback: a snapshot point the IDE captures itself, marked so in the Snapshots window", DebugSnapshotPointStepAsync, "debug.session.netcoredbg").ConfigureAwait(true);
         await NetcoredbgStepAsync("debug.dataTip.netcoredbg", "M58", "Under netcoredbg, the fallback: the data tip, its elements in a child tip, and the same rows in Locals", DebugDataTipStepAsync, "debug.session.netcoredbg").ConfigureAwait(true);
 
         // M6: Git.
@@ -1690,6 +1694,48 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         await WaitAsync(() => shell.Debugger.State == DebugState.Idle, "the program runs to its end", 120).ConfigureAwait(true);
         // Once under heavy load it didn't (WSL, 2026-11-19), and the failure didn't say what the Debug Console had instead.
         Check(shell.DebugLog.GetText().Contains("exited with code", StringComparison.Ordinal), "the session reports the exit:\n" + Tail(shell.DebugLog.GetText(), 1500));
+    }
+
+    /// <summary>
+    /// M68b: Insert Snapshot Point on the line that writes the arguments, then F5: the program doesn't stop, and runs to
+    /// its end; the Snapshots window has the capture, with the stack and <c>args</c>. Under netcoredbg the IDE captured it,
+    /// and the row says so.
+    /// </summary>
+    private async Task DebugSnapshotPointStepAsync()
+    {
+        var argsLine = Array.FindIndex(File.ReadAllLines(Program), l => l.Contains("Console.WriteLine($\"args", StringComparison.Ordinal)) + 1;
+        var editor = await shell.OpenFileAsync(Program).ConfigureAwait(true);
+        Check(editor?.Controller is not null, "Program.cs opens");
+        editor!.Controller!.Editor.TextArea.Caret.Line = argsLine;
+        await RunWhenEnabledAsync("debug.insertSnapshotPoint").ConfigureAwait(true);
+        Check(shell.Debugger.Breakpoints.At(Program, argsLine) is { IsSnapshotPoint: true }, "a snapshot point is on the line");
+        var stops = 0;
+        void Stopped(object? sender, StopInfo stop) => stops++;
+        shell.Debugger.Stopped += Stopped;
+        try
+        {
+            shell.Run("debug.start");
+            await WaitAsync(() => shell.Debugger.Snapshots.All.Count > 0, () => "a capture arrives; Debug Console:\n" + Tail(shell.DebugLog.GetText(), 1500), 300).ConfigureAwait(true);
+            await WaitAsync(() => shell.Debugger.State == DebugState.Idle, "the program runs to its end without stopping", 120).ConfigureAwait(true);
+            Check(stops == 0, $"the program never stopped (stops: {stops})");
+
+            var capture = shell.Debugger.Snapshots.All[0];
+            Check(capture.Capture.Line == argsLine, $"the capture is the point's (line {capture.Capture.Line})");
+            Check(capture.ByIde == !shell.Debugger.UsesCodalusAdapter, "the Codalus debugger captured it itself; under netcoredbg the IDE did");
+            Check(capture.Capture.Frames.FirstOrDefault()?.Locals?.Any(v => v.Name == "args") == true, "the top frame's values have args");
+
+            shell.Layout.ShowToolWindow(SnapshotsViewModel.ToolWindowId, focus: true);
+            await WaitAsync(() => shell.Snapshots.Rows.Count > 0, "the Snapshots window lists the capture").ConfigureAwait(true);
+            shell.Snapshots.Selected = shell.Snapshots.Rows[0];
+            await WaitAsync(() => shell.Snapshots.Locals.Any(v => v.Name == "args") && window.GetVisualDescendants().OfType<SnapshotsView>().Any(v => v.IsEffectivelyVisible),
+                "selected, its frame's values show in the Snapshots window").ConfigureAwait(true);
+            Screenshot("smoke-test-debug-snapshots.png");
+        }
+        finally
+        {
+            shell.Debugger.Stopped -= Stopped;
+            shell.Debugger.Breakpoints.Clear();
+        }
     }
 
     /// <summary>

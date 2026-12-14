@@ -545,7 +545,7 @@ public sealed partial class ShellHost
         }
     }
 
-    /// <summary>Sets the condition, hit count, filter and log message of the breakpoint on the caret's line (adding one if needed).</summary>
+    /// <summary>Sets the condition, hit count, filter, log message and snapshot of the breakpoint on the caret's line (adding one if needed).</summary>
     public async Task EditBreakpointAsync()
     {
         if (ActiveEditor is not { Controller: { } controller } editor)
@@ -594,17 +594,64 @@ public sealed partial class ShellHost
             return;
         }
 
-        var ok = Localizer.Get("msg.debug.ok", "OK");
         var log = await Dialogs.ShowAsync(new DialogRequest(
             Localizer.Get("msg.debug.logMessage", "Log message"),
             Localizer.Get("msg.debug.makeItALogpoint", "Make it a logpoint: write this message (with {expressions}, $FUNCTION and $TID) and continue, instead of breaking. Leave empty to break:"),
-            [ok, cancel]) { Input = breakpoint.LogMessage ?? string.Empty }).ConfigureAwait(true);
-        if (log.Button != ok)
+            [next, cancel]) { Input = breakpoint.LogMessage ?? string.Empty }).ConfigureAwait(true);
+        if (log.Button != next)
         {
             return;
         }
 
-        Debugger.Breakpoints.Set(breakpoint with { Condition = Clean(condition.Input), HitCondition = Clean(hits.Input), Filter = Clean(filter.Input), LogMessage = Clean(log.Input) });
+        var ok = Localizer.Get("msg.debug.ok", "OK");
+        var snapshot = await Dialogs.ShowAsync(new DialogRequest(
+            Localizer.Get("msg.debug.snapshot", "Snapshot"),
+            Localizer.Get("msg.debug.makeItASnapshotPoint", "Make it a snapshot point: capture the stack and values at each hit and continue, instead of breaking. Give its limits as depth, captures and milliseconds (\"1, 10, 20\"). Leave empty to break:"),
+            [next, cancel])
+        {
+            Input = breakpoint.Snapshot is { } current ? SnapshotLimits(current) : string.Empty,
+            Validate = text => Clean(text) is not { } t || ParseSnapshotLimits(t) is not null ? null : Localizer.Get("msg.debug.snapshotLimits", "Use depth (0 to 4), captures (1 to 1000) and milliseconds (1 to 10000), e.g. 1, 10, 20."),
+        }).ConfigureAwait(true);
+        if (snapshot.Button != next)
+        {
+            return;
+        }
+
+        SnapshotSettings? settings = null;
+        if (Clean(snapshot.Input) is { } limits && ParseSnapshotLimits(limits) is var (depth, captures, budget))
+        {
+            var expressions = await Dialogs.ShowAsync(new DialogRequest(
+                Localizer.Get("msg.debug.snapshotExpressions", "Snapshot expressions"),
+                Localizer.Get("msg.debug.alsoCaptureTheseExpressions", "Also capture these C# expressions in the top frame, separated by ; (a getter or a method they call runs in the program). Leave empty for none:"),
+                [ok, cancel]) { Input = breakpoint.Snapshot?.Expressions ?? string.Empty }).ConfigureAwait(true);
+            if (expressions.Button != ok)
+            {
+                return;
+            }
+
+            settings = new SnapshotSettings(depth, captures, budget, Clean(expressions.Input));
+        }
+
+        Debugger.Breakpoints.Set(breakpoint with { Condition = Clean(condition.Input), HitCondition = Clean(hits.Input), Filter = Clean(filter.Input), LogMessage = Clean(log.Input), Snapshot = settings });
+    }
+
+    /// <summary>A snapshot point's limits as the settings step shows them: depth, captures, milliseconds.</summary>
+    internal static string SnapshotLimits(SnapshotSettings settings) =>
+        string.Join(", ", settings.Depth.ToString(CultureInfo.InvariantCulture), settings.MaxCaptures.ToString(CultureInfo.InvariantCulture), settings.BudgetMilliseconds.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>Reads "depth, captures, milliseconds" (spaces or commas between them); null when it isn't three numbers within the limits.</summary>
+    internal static (int Depth, int Captures, int Milliseconds)? ParseSnapshotLimits(string text)
+    {
+        var parts = text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length != 3
+            || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var depth) || depth > SnapshotOptions.MaxDepth
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var captures) || captures is < 1 or > SnapshotOptions.MaxMaxCaptures
+            || !int.TryParse(parts[2].TrimEnd('s').TrimEnd('m'), NumberStyles.None, CultureInfo.InvariantCulture, out var budget) || budget is < 1 or > SnapshotOptions.MaxBudgetMilliseconds)
+        {
+            return null;
+        }
+
+        return (depth, captures, budget);
     }
 
     public async Task DeleteAllBreakpointsAsync()

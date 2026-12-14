@@ -33,6 +33,7 @@ internal static partial class BuiltIns
           { "key": "shift+alt+f11", "command": "debug.stepIntoSpecific", "when": "debugCanStepIntoSpecific" },
           { "key": "ctrl+alt+e", "command": "debug.exceptionSettings" },
           { "key": "shift+alt+f9 t", "command": "debug.insertTemporaryBreakpoint", "when": "editorTextFocus" },
+          { "key": "shift+alt+f9 s", "command": "debug.insertSnapshotPoint", "when": "editorTextFocus" },
           { "key": "ctrl+alt+b", "command": "workbench.view.debug.breakpoints", "when": "keyboardScheme != vscode" },
           { "key": "ctrl+alt+h", "command": "workbench.view.debug.threads", "when": "keyboardScheme != vscode" },
           { "key": "ctrl+alt+u", "command": "workbench.view.debug.modules", "when": "keyboardScheme != vscode" },
@@ -53,6 +54,7 @@ internal static partial class BuiltIns
         yield return new ToolWindowDescriptor(ThreadsViewModel.ToolWindowId, "Threads", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "timer" };
         yield return new ToolWindowDescriptor(ModulesViewModel.ToolWindowId, "Modules", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "package" };
         yield return new ToolWindowDescriptor(TimelineViewModel.ToolWindowId, "Timeline", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "step-back" };
+        yield return new ToolWindowDescriptor(SnapshotsViewModel.ToolWindowId, "Snapshots", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "snapshot" };
         yield return new ToolWindowDescriptor(DisassemblyViewModel.ToolWindowId, "Disassembly", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "code" };
         yield return new ToolWindowDescriptor(RegistersViewModel.ToolWindowId, "Registers", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "braces" };
         yield return new ToolWindowDescriptor(MemoryViewModel.ToolWindowId, "Memory", ToolWindowLocation.Bottom, ToolWindowKind.BuiltIn, shell) { Icon = "table" };
@@ -326,6 +328,10 @@ internal static partial class BuiltIns
         Add("debug.reattach", "Reattach to Process", _ => shell.ReattachAsync(), "!debugActive || debugCanAddProgram");
         Add("debug.newFunctionBreakpoint", "New Function Breakpoint…", _ => shell.NewFunctionBreakpointAsync());
         Add("debug.insertTemporaryBreakpoint", "Insert Temporary Breakpoint", Sync(shell.InsertTemporaryBreakpoint), "activeDocumentKind == textFile");
+        Add("debug.insertSnapshotPoint", "Insert Snapshot Point", Sync(shell.InsertSnapshotPoint), "activeDocumentKind == textFile");
+        Add("debug.exportSnapshots", "Export Snapshots…", _ => shell.ExportSnapshotsAsync(), "hasSnapshots");
+        Add("debug.importSnapshots", "Import Snapshots…", _ => shell.ImportSnapshotsAsync());
+        Add("debug.clearSnapshots", "Clear Snapshots", Sync(shell.Debugger.Snapshots.Clear), "hasSnapshots");
         Add("debug.exportBreakpoints", "Export Breakpoints…", _ => shell.ExportBreakpointsAsync(), "hasBreakpoints");
         Add("debug.importBreakpoints", "Import Breakpoints…", _ => shell.ImportBreakpointsAsync());
         Add("debug.openDump", "Open Dump File…", shell.OpenDumpAsync);

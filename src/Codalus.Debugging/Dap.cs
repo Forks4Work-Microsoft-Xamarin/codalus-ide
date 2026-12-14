@@ -133,6 +133,12 @@ public sealed record Capabilities
     /// </summary>
     public bool SupportsFrameSources { get; init; }
 
+    /// <summary>
+    /// The Codalus debugger's own (M68b): <see cref="SourceBreakpoint.Snapshot"/>, captured in the adapter and sent as
+    /// <c>codalus/snapshot</c> events (<see cref="SnapshotEvent"/>). Without it the IDE stops, reads and continues.
+    /// </summary>
+    public bool SupportsSnapshotPoints { get; init; }
+
     public ExceptionBreakpointsFilter[]? ExceptionBreakpointFilters { get; init; }
 
     /// <summary>The adapter applies hit conditions, log messages, filters and dependencies itself (<see cref="IDebugAdapter.AppliesBreakpointBehaviors"/>).</summary>
@@ -403,12 +409,36 @@ public sealed record Source(string? Name = null, string? Path = null, int? Sourc
 /// <see cref="LogMessage"/> makes a logpoint (<c>{expressions}</c>, <c>$FUNCTION</c>, <c>$TID</c>). <see cref="Filter"/>
 /// (<see cref="BreakpointFilter"/>'s text) and <see cref="DependsOn"/> are the Codalus debugger's own
 /// (<see cref="Capabilities.SupportsBreakpointFilters"/>): a breakpoint that depends on another breaks only once that
-/// one was hit in the session.
+/// one was hit in the session. <see cref="Snapshot"/> makes a snapshot point (M68b,
+/// <see cref="Capabilities.SupportsSnapshotPoints"/>): each hit is captured and the program goes on.
 /// </summary>
-public sealed record SourceBreakpoint(int Line, int? Column = null, string? Condition = null, string? HitCondition = null, string? LogMessage = null, string? Filter = null, BreakpointDependency? DependsOn = null)
+public sealed record SourceBreakpoint(int Line, int? Column = null, string? Condition = null, string? HitCondition = null, string? LogMessage = null, string? Filter = null, BreakpointDependency? DependsOn = null, SnapshotOptions? Snapshot = null)
 {
     /// <summary>The breakpoint as an adapter that doesn't apply those itself gets it: it stops at every hit (with its condition true).</summary>
-    public SourceBreakpoint WithoutBehaviors() => HitCondition is null && LogMessage is null && Filter is null && DependsOn is null ? this : new SourceBreakpoint(Line, Column, Condition);
+    public SourceBreakpoint WithoutBehaviors() => HitCondition is null && LogMessage is null && Filter is null && DependsOn is null && Snapshot is null ? this : new SourceBreakpoint(Line, Column, Condition);
+}
+
+/// <summary>
+/// What a snapshot point captures (M68b, D60 (2)): the thread's call stack, each frame's arguments and locals with their
+/// members <see cref="Depth"/> levels deep (fields first, then property getters while <see cref="BudgetMilliseconds"/>
+/// has time left), and <see cref="Expressions"/> in the top frame; at most <see cref="MaxCaptures"/> captures, each
+/// holding the program at most <see cref="BudgetMilliseconds"/>: a capture that reaches it is cut short and marked partial.
+/// </summary>
+public sealed record SnapshotOptions(int Depth = SnapshotOptions.DefaultDepth, int MaxCaptures = SnapshotOptions.DefaultMaxCaptures, int BudgetMilliseconds = SnapshotOptions.DefaultBudgetMilliseconds, string[]? Expressions = null)
+{
+    public const int DefaultDepth = 1;
+    public const int DefaultMaxCaptures = 10;
+    public const int DefaultBudgetMilliseconds = 20;
+    public const int MaxDepth = 4;
+    public const int MaxMaxCaptures = 1000;
+    public const int MaxBudgetMilliseconds = 10_000;
+
+    /// <summary>The options within their limits: depth 0 to 4, 1 to 1000 captures, 1 to 1000 ms; blank expressions left out.</summary>
+    public SnapshotOptions Normalized() => new(
+        Math.Clamp(Depth, 0, MaxDepth),
+        Math.Clamp(MaxCaptures, 1, MaxMaxCaptures),
+        Math.Clamp(BudgetMilliseconds, 1, MaxBudgetMilliseconds),
+        Expressions?.Select(e => e.Trim()).Where(e => e.Length > 0).ToArray() is { Length: > 0 } listed ? listed : null);
 }
 
 /// <summary>The breakpoint (by its file and line) another one waits for.</summary>
@@ -697,6 +727,36 @@ public sealed record TimelineResponse(TimelineCall[] Calls, int Total, string? M
 public sealed record ShowRecordedArguments(int ThreadId, int Position);
 
 /// <summary>
+/// <c>codalus/snapshot</c> (M68b): a snapshot point's capture, at <see cref="Path"/> and <see cref="Line"/> (the point's
+/// own), the <see cref="Capture"/>-th of the point in the session; <see cref="Last"/> when it was the point's last
+/// (<see cref="SnapshotOptions.MaxCaptures"/>). <see cref="HeldMilliseconds"/> is how long it held the program;
+/// <see cref="Partial"/> when the budget ran out first. <see cref="ReadByIde"/> is never sent by an adapter: an export
+/// marks the captures the IDE took itself for an adapter that doesn't capture (netcoredbg).
+/// </summary>
+public sealed record SnapshotEvent(
+    string Path,
+    int Line,
+    int Capture,
+    int ThreadId,
+    string? ThreadName,
+    string Time,
+    double HeldMilliseconds,
+    bool Partial,
+    SnapshotFrame[] Frames,
+    SnapshotValue[]? Expressions = null,
+    bool Last = false,
+    bool ReadByIde = false);
+
+/// <summary>A captured frame; <see cref="Locals"/> is null when the capture didn't reach it (its budget ran out).</summary>
+public sealed record SnapshotFrame(string Name, string? Path = null, int Line = 0, int Column = 0, SnapshotValue[]? Locals = null, bool External = false);
+
+/// <summary>
+/// A captured value, as Locals shows it; <see cref="Children"/> its members when the capture went that deep (null: not
+/// read). <see cref="Getter"/> when a property getter ran to read it.
+/// </summary>
+public sealed record SnapshotValue(string Name, string Value, string? Type = null, SnapshotValue[]? Children = null, bool Getter = false);
+
+/// <summary>
 /// DAP's <c>capabilities</c> event, as the Codalus debugger sends it: only the abilities a launch learned it has (M67a,
 /// Step Back once the launch is recorded). A whole <see cref="Capabilities"/> would turn the others off.
 /// </summary>
@@ -750,6 +810,9 @@ public static class DapEvents
 
     /// <summary>The Codalus debugger's own (M67a): <see cref="RecordedPositionEvent"/>.</summary>
     public const string RecordedPosition = "codalus/recordedPosition";
+
+    /// <summary>The Codalus debugger's own (M68b): <see cref="SnapshotEvent"/>.</summary>
+    public const string Snapshot = "codalus/snapshot";
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -780,6 +843,8 @@ public static class DapEvents
 [JsonSerializable(typeof(ThreadArguments))]
 [JsonSerializable(typeof(FreezeThreadArguments))]
 [JsonSerializable(typeof(RecordedPositionEvent))]
+[JsonSerializable(typeof(SnapshotEvent))]
+[JsonSerializable(typeof(SnapshotEvent[]))]
 [JsonSerializable(typeof(CapabilitiesEvent))]
 [JsonSerializable(typeof(TimelineArguments))]
 [JsonSerializable(typeof(TimelineResponse))]

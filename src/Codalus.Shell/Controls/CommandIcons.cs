@@ -596,6 +596,7 @@ public static class CommandIcons
         ["debug.stepIntoSpecific"] = new("step-into", Navigate),
         ["debug.toggleBreakpoint"] = new("breakpoint", Stop),
         ["debug.toggleBreakpointEnabled"] = new("breakpoint-outline", Stop),
+        ["debug.insertSnapshotPoint"] = new("snapshot"),
         ["debug.deleteAllBreakpoints"] = new("cancel"),
         ["debug.quickWatch"] = new("watch"),
         ["debug.addWatch"] = new("watch"),

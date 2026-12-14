@@ -171,6 +171,28 @@ public sealed class NetFxExpressionTests
         Assert.Equal(name, NetFxDebugSession.HoistedName(field));
 
     [Theory]
+    [InlineData("Program+<>c__DisplayClass0_0", true)]
+    [InlineData("App.Orders+<>c__DisplayClass12_1`1", true)]
+    [InlineData("App.Orders.<>c__DisplayClass3_0<!!0>", true)]
+    [InlineData("App.Orders+<>c", true)]
+    [InlineData("App.Orders+<>c__DisplayClass3", true)]
+    [InlineData("Program+<<Main>$>d__0", false)]
+    [InlineData("App.Orders", false)]
+    [InlineData("App.Closures", false)]
+    public void Closures_are_the_compiler_display_classes(string type, bool closure) =>
+        Assert.Equal(closure, NetFxDebugSession.IsClosureType(type));
+
+    [Theory]
+    [InlineData("CS$<>8__locals0", true)]
+    [InlineData("CS$<>8__locals12", true)]
+    [InlineData("<>8__1", true)]
+    [InlineData("<>4__this", false)]
+    [InlineData("<builder>5__1", false)]
+    [InlineData("builder", false)]
+    public void Closure_locals_and_fields_are_known_by_their_names(string name, bool closure) =>
+        Assert.Equal(closure, NetFxDebugSession.IsClosureField(name));
+
+    [Theory]
     [InlineData("<Owner>k__BackingField", "Owner")]
     [InlineData("_items", "_items")]
     [InlineData("<>c__DisplayClass0_0", null)]

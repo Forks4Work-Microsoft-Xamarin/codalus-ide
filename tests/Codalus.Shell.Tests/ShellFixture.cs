@@ -403,6 +403,46 @@ internal sealed class ShellFixture : IAsyncDisposable
     }
 
     /// <summary>
+    /// A JSON file the shell writes in place (<c>settings.json</c>), for a condition that polls it: its text once it is
+    /// whole, empty when there's none, and null while it is being written. Read sharing writes, as the shell reads it:
+    /// <c>File.ReadAllText</c> shares only reading, so on Windows it was refused while the shell wrote the file (PR
+    /// #742's run 49291068966); and a read in the middle of the write can see it cut short, which would pass a condition
+    /// that something is gone from it.
+    /// </summary>
+    public static string? ReadJson(string path)
+    {
+        string text;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            text = reader.ReadToEnd();
+        }
+        catch (FileNotFoundException)
+        {
+            return string.Empty;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return string.Empty;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var _ = System.Text.Json.JsonDocument.Parse(text, new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            return text;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null; // cut short: the write isn't done
+        }
+    }
+
+    /// <summary>
     /// Waits until <paramref name="id"/> is enabled. A command run right after a state change can find the keys its
     /// enablement reads not set yet: they follow the state a posted job later (a solution's <c>solutionTrusted</c>, a
     /// repository's <c>gitRepository</c>, the focus), and the command was refused (PR #76's View History). On a timeout,

@@ -59,6 +59,12 @@ internal sealed class HeapGraph
     /// <summary>Whether references carry their field's name (a dump's; the runtime's heap events have none).</summary>
     public bool HasFieldNames => _edgeFields is not null;
 
+    /// <summary>
+    /// A <c>.gcdump</c>'s named node above the objects ("[static var Cache.Orders]", "[local vars]", "[strong Handles]"):
+    /// how a root holds them, not an object of the heap, so it's no type's instance and it names a path's root.
+    /// </summary>
+    public bool IsRootLabel(int node) => _addresses[node] == 0 && Format == "gcdump";
+
     /// <summary>How the events fit together (<see cref="Codalus.Diagnostics.Protocol.HeapSummary.Integrity"/>).</summary>
     public string Integrity { get; private set; } = string.Empty;
 
@@ -543,6 +549,11 @@ internal sealed class HeapGraph
         {
             var name = TypeName(type);
             var objects = ObjectsOf(type);
+            if (objects.Count > 0 && IsRootLabel(objects[0]))
+            {
+                continue;
+            }
+
             var bytes = objects.Sum(SizeOf);
             seen.Add(name);
             if (before is not null)
@@ -637,7 +648,7 @@ internal sealed class HeapGraph
         var analysis = Analysis;
         return new HeapObject(
             node,
-            "0x" + _addresses[node].ToString("x", System.Globalization.CultureInfo.InvariantCulture),
+            _addresses[node] == 0 ? string.Empty : "0x" + _addresses[node].ToString("x", System.Globalization.CultureInfo.InvariantCulture),
             _types[node],
             _typeNames[_types[node]],
             _sizes[node],
@@ -729,8 +740,15 @@ internal sealed class HeapGraph
             var steps = new List<HeapPathStep>();
             var at = node;
             var above = referrer;
+            string? root = null;
             while (true)
             {
+                if (above >= 0 && IsRootLabel(above))
+                {
+                    root = _typeNames[_types[above]]; // the nearest of a .gcdump's names for the root
+                    above = -1;
+                }
+
                 steps.Add(new HeapPathStep(Describe(at), above >= 0 ? FieldName(above, at) : null));
                 if (above < 0 || steps.Count > 1000)
                 {
@@ -741,7 +759,7 @@ internal sealed class HeapGraph
                 above = _parent[at];
             }
 
-            paths.Add(new HeapPath(steps, RootName(_parent[at] < 0 ? _parent[at] : -1)));
+            paths.Add(new HeapPath(steps, root ?? RootName(_parent[at] < 0 ? _parent[at] : -1)));
         }
 
         return new HeapPathsResult(paths, objects);

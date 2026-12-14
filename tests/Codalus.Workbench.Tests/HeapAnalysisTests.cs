@@ -322,4 +322,59 @@ public sealed class HeapAnalysisTests(ITestOutputHelper output)
 
         Assert.Equal(heap.Bytes, lt.ReachableBytes + Enumerable.Range(0, n).Where(i => lt.DominatorOf(i) == HeapGraph.Unreached).Sum(heap.SizeOf));
     }
+
+    /// <summary>
+    /// A <c>.gcdump</c> of samples/Diagnostics/Leaky (dotnet-gcdump 10.0, about half a second in): 10,000 orders held by
+    /// the cache's dictionary and by the event's handlers, the two leaks, each path ending at the static's name.
+    /// </summary>
+    [Fact]
+    public void A_gcdump_reads_into_the_same_graph()
+    {
+        var path = Path.Combine(ContainerToolsTests.RepoRoot, "tests", "Codalus.Workbench.Tests", "TestData", "Heap", "leaky.gcdump");
+        var heap = HeapSources.Read(path, TestContext.Current.CancellationToken);
+        Assert.Equal("gcdump", heap.Format);
+        Assert.False(heap.HasFieldNames);
+        Assert.Equal(3_138_422, heap.Bytes);
+        Assert.Equal(40_424, heap.EdgeCount);
+        var analysis = heap.Analyze(TestContext.Current.CancellationToken);
+        Assert.True(analysis.ReachableObjects > 30_000, $"{analysis.ReachableObjects} reached");
+
+        // The named root nodes are no type of the heap; the orders retain their notes.
+        var types = heap.Types(null, null, 0, 100, sortByRetained: true).Types;
+        Assert.DoesNotContain(types, t => t.Name.StartsWith("[static var", StringComparison.Ordinal) || t.Name is "[static vars]" or "[local vars]" or "[other roots]" or "[.NET Roots]");
+        Assert.Contains(types, t => t.Name == "[]c"); // the compiler's <>c, as a .gcdump names it
+        var order = types[0];
+        Assert.Equal("Order", order.Name);
+        Assert.Equal(10_000, order.Count);
+        Assert.Equal(320_000, order.Bytes);
+        Assert.True(order.Retained > order.Bytes + (10_000 * 64 * 2), $"{order.Retained} retained");
+
+        // The tree's first level: the event's handlers and the cache's dictionary, the most retained first.
+        var top = heap.Dominators(null, 0, 2).Objects;
+        Assert.Equal(["System.EventHandler", "System.Collections.Generic.Dictionary<System.Int32,Order>"], top.Select(o => o.TypeName));
+        Assert.StartsWith("0x", top[0].Address, StringComparison.Ordinal);
+
+        // An order's two paths, one through each leak, each ending at the static that holds it.
+        var paths = heap.Paths(heap.ObjectsOf(order.Id)[0], 5).Paths;
+        Assert.Equal(2, paths.Count);
+        Assert.Contains(paths, p => p.Root.StartsWith("[static var ", StringComparison.Ordinal) && p.Root.EndsWith(".Orders]", StringComparison.Ordinal)
+            && p.Steps.Select(s => s.Object.TypeName).Last().StartsWith("System.Collections.Generic.Dictionary<", StringComparison.Ordinal));
+        Assert.Contains(paths, p => p.Root.EndsWith(".Changed]", StringComparison.Ordinal) && p.Steps[^1].Object.TypeName == "System.EventHandler");
+        Assert.All(paths, p => Assert.All(p.Steps, s => Assert.NotEqual(string.Empty, s.Object.Address)));
+    }
+
+    [Fact]
+    public void Files_that_are_no_heap_are_refused()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "codalus-heap-" + Guid.NewGuid().ToString("N") + ".gcdump");
+        File.WriteAllText(file, "not a heap at all, but long enough to read a header from");
+        try
+        {
+            Assert.Throws<NotSupportedException>(() => HeapSources.Read(file, TestContext.Current.CancellationToken));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 }

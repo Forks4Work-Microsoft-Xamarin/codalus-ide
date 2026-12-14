@@ -711,6 +711,9 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
 
         await StepAsync("debug.dataTip", "0.6.0", "The data tip: the header over a variable hovered while stopped, its elements in a child tip, and the same rows in Locals", DebugDataTipStepAsync, "debug.session").ConfigureAwait(true);
 
+        // M68a (ADR 0124): library code without its source, decompiled while debugging.
+        await StepAsync("debug.libraryFrames", "M68", "With Just My Code off, Step Into Specific goes into Console.WriteLine, shown decompiled in a read-only tab where F9 sets a breakpoint", DebugLibraryFramesStepAsync, "debug.session").ConfigureAwait(true);
+
         // M58 (ADR 0094): the steps above ran under the Codalus debugger, the default; the same steps under netcoredbg, the
         // fallback (debug.adapter), whose screenshots end in -netcoredbg.
         await NetcoredbgStepAsync("debug.session.netcoredbg", "M58", "Under netcoredbg, the fallback: F5 stops at a breakpoint; locals, evaluation and continue to exit", DebugSessionStepAsync, "debug.session").ConfigureAwait(true);
@@ -1687,6 +1690,47 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         await WaitAsync(() => shell.Debugger.State == DebugState.Idle, "the program runs to its end", 120).ConfigureAwait(true);
         // Once under heavy load it didn't (WSL, 2026-11-19), and the failure didn't say what the Debug Console had instead.
         Check(shell.DebugLog.GetText().Contains("exited with code", StringComparison.Ordinal), "the session reports the exit:\n" + Tail(shell.DebugLog.GetText(), 1500));
+    }
+
+    /// <summary>
+    /// M68a: with Just My Code off, Step Into Specific into <c>Console.WriteLine</c> (the framework's code, with no PDB on
+    /// this machine): the C# language host decompiles System.Console, and the frame opens read-only, labeled decompiled,
+    /// at its line; F9 sets a breakpoint there.
+    /// </summary>
+    private async Task DebugLibraryFramesStepAsync()
+    {
+        Check(shell.Debugger.UsesCodalusAdapter, "the Codalus debugger runs the session (netcoredbg shows no library code without its source)");
+        var argsLine = Array.FindIndex(File.ReadAllLines(Program), l => l.Contains("Console.WriteLine($\"args", StringComparison.Ordinal)) + 1;
+        await shell.Workbench.Settings.SetAsync(ShellHost.JustMyCodeSetting, false, SettingScope.User, CancellationToken.None).ConfigureAwait(true);
+        try
+        {
+            await shell.RunToLineAsync(Program, argsLine).ConfigureAwait(true);
+            await WaitAsync(() => shell.Debugger.State == DebugState.Stopped && shell.ActiveEditor?.Controller?.CurrentDebugLine() == argsLine, $"the debugger stops at line {argsLine}", 300).ConfigureAwait(true);
+            Check(!shell.Debugger.JustMyCode, "Just My Code is off for the session");
+
+            var targets = await shell.Debugger.StepInTargetsAsync().ConfigureAwait(true);
+            var writeLine = targets.FirstOrDefault(t => t.Label.Contains("WriteLine", StringComparison.Ordinal));
+            Check(writeLine is not null, "Step Into Specific offers Console.WriteLine: " + string.Join(", ", targets.Select(t => t.Label)));
+            await shell.Debugger.StepIntoSpecificAsync(writeLine!.Id).ConfigureAwait(true);
+            await WaitAsync(() => shell.ActiveEditor?.Model is { ReadOnlyLabel: "decompiled" } model && shell.IsLibrarySource(model.Path),
+                () => $"Console.WriteLine opens decompiled (active: {shell.ActiveEditor?.Model.Path}, frame: {shell.Debugger.SelectedFrame?.Name}, status: {shell.StatusBar.Message})", 180).ConfigureAwait(true);
+            var editor = shell.ActiveEditor!;
+            Check(editor.Model.IsReadOnly && editor.Model.Text.Text.Contains("WriteLine", StringComparison.Ordinal), "the tab is read-only and has the decompiled method");
+            await WaitAsync(() => editor.Controller?.CurrentDebugLine() is > 0 and var line && line == shell.Debugger.SelectedFrame?.Line, "the tab marks the frame's line").ConfigureAwait(true);
+            Screenshot("smoke-test-debug-decompiled.png");
+
+            var caret = editor.Controller!.Editor.TextArea.Caret.Line;
+            shell.ToggleBreakpoint();
+            Check(shell.Debugger.Breakpoints.At(editor.Model.Path, caret) is not null, "F9 sets a breakpoint in the decompiled tab");
+            shell.ToggleBreakpoint();
+
+            shell.Run("debug.stop");
+            await WaitAsync(() => shell.Debugger.State == DebugState.Idle, "the session ends", 60).ConfigureAwait(true);
+        }
+        finally
+        {
+            await shell.Workbench.Settings.SetAsync(ShellHost.JustMyCodeSetting, true, SettingScope.User, CancellationToken.None).ConfigureAwait(true);
+        }
     }
 
     /// <summary>M14: Run to Cursor, PerfTips, QuickWatch, the Threads, Modules and Exception Settings windows.</summary>

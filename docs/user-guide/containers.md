@@ -94,5 +94,6 @@ Right-click a project → **Publish…** (also on the Build menu) opens its Publ
 - A single project run with the **Container (Dockerfile)** launch profile isn't profiled in its container yet.
 - Blazor WebAssembly components aren't debugged in the browser when their server runs in a compose service or under Aspire.
 - Programs debugged in a container have no [Step Back](debugging.md#step-back): only programs the debugger starts on this machine are recorded.
+- A library frame without its source in a container's program isn't shown from its embedded source, Source Link or decompiled ([library code](debugging.md#library-code)): that's for programs on this machine.
 - Aspire: the AppHost's orchestrator needs Docker or Podman running, even when no container is started (without one, a project that waits for another with `WaitFor` never starts); only project resources are started by the IDE (containers and executables by Aspire's orchestrator); a debug session holds up to 64 programs (the AppHost, its projects and their restarts); in a debug session a project's output goes to the Debug Console, not to the dashboard.
 - Cloud publish targets (Azure, AWS, Google Cloud) aren't built in.

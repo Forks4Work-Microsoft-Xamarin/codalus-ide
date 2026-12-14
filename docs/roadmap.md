@@ -1194,11 +1194,13 @@ Whether each of these still works on runtime-async code hasn't been tested. Neit
 
 **The spike** (built 2026-12-14, [ADR 0123](adr/0123-data-breakpoints.md); data breakpoints then deferred, D60 (1)): `samples/Debugging/DataBreakpointsDebuggee`; DAP's `dataBreakpointInfo` and `setDataBreakpoints` in the Codalus debugger, on a field or an array element that's a number, a character or a Boolean; the CPU's debug registers written into each thread's context two ways (ICorDebug's and the OS thread's), again on threads started later; the watched object pinned (the runtime deprecates its GC notifications, which deadlocked sessions; turning them on hung the spike's on Windows x64); `DataBreakpointTests` on every OS: the hits on Windows x64, the refusal and its reason elsewhere. The runtime's source settles the rest: only its Windows x64 and x86 builds have data breakpoints (`FEATURE_DATABREAKPOINT`); its Unix builds can't (`#error Not supported`), and Windows arm64's has none.
 
+**M68a** (built 2026-12-14, [m68a](checkpoints/m68a.md), [ADR 0124](adr/0124-library-frames.md)): library frames: the PDB's embedded source kept as a file, Source Link downloads on request, and the module decompiled whole by the language host (`codalus/decompileModule`) into a PDB the debugger reads as its symbols (`codalus/frameSource`), cached by MVID; steps and breakpoints in decompiled code; Step Into with Just My Code off and the Call Stack open them; `LibrarySourcesTests` on every OS and a smoke step. Deferred: breakpoints in Go to Definition's decompiled documents, remote, container and device sessions, modules loaded from memory, Windows PDBs' embedded sources.
+
 **Scope.**
 1. **Library frames without source** (M68a):
    - The debugger reads embedded sources and Source Link for library frames, Source Link's downloads under the existing **Navigation → Source Link** setting (M58a's deferred work).
    - A frame with neither is decompiled: the language host decompiles its module with ICSharpCode.Decompiler (MIT, already a dependency for Go to Definition) and writes a portable PDB for the decompiled text (the decompiler's own PDB writer); the debugger loads it as the module's symbols for the session. The whole module is decompiled on first need, and the text and its PDB are cached by the module's identity (its MVID) in the user's cache folder, reused in later sessions (D60 (3)). The frame shows its line, steps go through it, and breakpoints set in the decompiled document bind.
-   - With Just My Code on, library frames stay external code. With it off, Step Into and Step Into Specific go into decompiled code. The tab says Decompiled, as Go to Definition's does, and a decompiled document opened from Go to Definition takes breakpoints too.
+   - With Just My Code on, library frames stay external code. With it off, Step Into and Step Into Specific go into decompiled code. The tab says Decompiled, as Go to Definition's does. (A decompiled document opened from Go to Definition taking breakpoints too was deferred at M68a: Go to Definition's document is the language host's, by type, not the debugger's module; TODO(issue).)
 2. **Snapshot points** (M68b): a breakpoint kind that, on a hit, captures the thread's call stack and chosen values (each frame's locals to a depth, or listed expressions without side effects), then lets the program go on at once. By default (D60 (2)): the stack and each frame's locals and arguments one level deep, at most ten captures per point, under 20 ms each; all three changeable per point.
    - The captures are listed in a Snapshots window, each opened as a read-only stop: Call Stack, Locals and Watch over the captured values only.
    - Conditions, hit counts and a limit of captures; each capture says how long it held the program.
@@ -3744,7 +3746,7 @@ The "Codalus" column uses these terms:
 | Exception helper | M14 (done) |
 | Run to Cursor, Run to Click, Set Next Statement | M14 (done; Set Next Statement is a gap) |
 | Just My Code, step filters | M14 (done) |
-| Source Link stepping, symbol settings | M12 (Source Link, done); symbol settings are a gap; the debugger reading embedded sources and Source Link, and stepping into decompiled library code: M68 (planned) |
+| Source Link stepping, symbol settings | M12 (Source Link, done); symbol settings are a gap; the debugger reading embedded sources and Source Link, and stepping into decompiled library code: M68a (done, local programs) |
 | Attach over SSH, into containers and into WSL; WSL launch profile | M14c (done; Linux and macOS targets) |
 | The classic IDE's remote debugger (msvsmon) | Trap (SSH attach replaces it) |
 | Dump files (open and create) | M14 (done) |

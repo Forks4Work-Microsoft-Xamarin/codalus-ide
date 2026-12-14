@@ -336,6 +336,18 @@ The debugger reads the PDB next to a module, the one the module embeds, or the o
 
 Symbol paths and the cache are read as a module loads; servers are asked in the background, and the module's status changes when its PDB arrives.
 
+### Library code
+
+A frame in a library whose source isn't on your disk (a NuGet package's, the framework's) still opens in the editor, read-only, its tab labeled with where the text came from:
+
+- **Embedded source**: the library's PDB holds its source, and the debugger shows it at once.
+- **Source Link**: the PDB names where the source is online; the debugger downloads it when you open the frame, with **Navigation → Source Link** on (`navigation.sourceLink`, off by default because it downloads), as Go to Definition does.
+- **Decompiled**: otherwise, and for a module without a PDB, the C# language service decompiles the whole module, once, and the debugger reads it as the module's symbols. The frame shows its line, steps go through the decompiled code line by line, and a breakpoint set in it (`F9` or the margin) binds. A large module (the framework's own `System.Private.CoreLib`) takes a while, and the status bar says when it's done.
+
+With **Just My Code** on, library frames stay [External Code] and steps go over them; double-click one in the Call Stack to open it. With it off, **Step Into** and **Step Into Specific** go into library code, and the editor shows it the same way.
+
+Kept sources and decompiled modules are in the cache folder (`library-sources` in Codalus's cache: `~/.cache/codalus` on Linux, `~/Library/Caches/Codalus` on macOS, `%LOCALAPPDATA%\Codalus\Cache` on Windows), by each module's build identity, so a later session reads them at once, and breakpoints set in them bind as the module loads. Delete the folder to start over.
+
 ### Hot Reload while debugging
 
 Under the Codalus debugger, C#, Visual Basic and Razor edits apply to the program while you debug it ([ADR 0086](../adr/0086-a-managed-coreclr-debugger.md)):
@@ -407,7 +419,7 @@ Blazor WebAssembly apps, and the pages of ASP.NET Core apps, are debugged in the
 The Codalus debugger's own limits:
 - no data breakpoints and no mixed-mode (native) debugging; the Disassembly, Registers and Memory windows show managed code
 - remote Macs with Apple silicon are debugged by netcoredbg (remote Intel Macs by the Codalus debugger's x64 build); Hot Reload and the symbol settings are for local programs
-- symbols found on a server give a module its lines and names; its source files still come from your disk (embedded sources and Source Link aren't read by the debugger yet)
+- [library code](#library-code) without its source is shown for programs on this machine, not on remote machines, in containers or on devices; a module loaded from memory isn't decompiled, Windows PDBs' embedded sources aren't read, and a decompiled document opened by Go to Definition doesn't take breakpoints
 - F# expressions are read as C#'s subset
 - Edit and Continue doesn't cover modules built with Windows PDBs
 - a web app that joins a running session ([Starting another project while you debug](#starting-another-project-while-you-debug)) has no Hot Reload while debugging, and a session whose web app runs under `dotnet watch` takes no other programs

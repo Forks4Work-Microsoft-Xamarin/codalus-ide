@@ -267,7 +267,7 @@ internal sealed partial class NetFxDebugSession
         var point = info is not null && frame.HasLocation ? info.LineAt(frame.MethodToken, frame.IlOffset) : null;
         var file = point?.Document;
         var hasSource = file is { Length: > 0 } && File.Exists(file);
-        var userCode = info is { HasSymbols: true, IsOptimized: false } && !info.IsNonUserCode(frame.MethodToken);
+        var userCode = info is { IsUserModule: true } && !info.IsNonUserCode(frame.MethodToken);
         return new StackFrame(
             id,
             AsyncFramePrefix + name,

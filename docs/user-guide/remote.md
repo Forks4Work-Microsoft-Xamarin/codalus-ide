@@ -51,7 +51,7 @@ The server for Linux x64 and Arm64 has its own .NET runtime, and the portable he
 - **Tests.** The Test Explorer discovers, runs and debugs tests on the other machine: the .NET test plugin runs there.
 - **Plugins** run with the window, except those made to run where the workspace is (their manifest says `"runsOn": "workspace"`), which run on the other machine.
 
-Not yet in a remote window: Git, NuGet's package manager, Find in Files, the data, profiler, container and Aspire tools, C# Interactive, Hot Reload, [Step Back](debugging.md#step-back), multiple startup projects, the web language servers and GDScript's ([gdscript.md](gdscript.md#limits)). To run a local solution's tests in WSL, a container or over SSH without a remote window, see [test environments](testing.md#running-tests-in-another-environment).
+Not yet in a remote window: Git, NuGet's package manager, Find in Files, the data, profiler, container and Aspire tools, C# Interactive, Hot Reload, [Step Back](debugging.md#step-back), [library code](debugging.md#library-code) without its source while debugging, multiple startup projects, the web language servers and GDScript's ([gdscript.md](gdscript.md#limits)). To run a local solution's tests in WSL, a container or over SSH without a remote window, see [test environments](testing.md#running-tests-in-another-environment).
 
 ## When the network drops
 

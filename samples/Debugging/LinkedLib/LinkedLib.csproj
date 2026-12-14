@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <!-- The test writes sourcelink.json, mapping this folder to its loopback server, before it builds. -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <SourceLink Condition="Exists('sourcelink.json')">$(MSBuildProjectDirectory)/sourcelink.json</SourceLink>
+  </PropertyGroup>
+</Project>

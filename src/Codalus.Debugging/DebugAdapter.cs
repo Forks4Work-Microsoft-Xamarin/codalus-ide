@@ -963,6 +963,11 @@ public sealed partial class DebugAdapter : IDebugAdapter
         return true;
     }
 
+    public async Task<FrameSourceResponse?> FrameSourceAsync(int frameId, CancellationToken cancellationToken) =>
+        Capabilities.SupportsFrameSources
+            ? await _connection.RequestAsync("codalus/frameSource", new FrameSourceArguments(frameId), Json.FrameSourceArguments, Json.FrameSourceResponse, cancellationToken).ConfigureAwait(false)
+            : null;
+
     public async Task<RegisterValue[]> RegistersAsync(int frameId, CancellationToken cancellationToken) =>
         Capabilities.SupportsRegisters
             ? (await _connection.RequestAsync("codalus/registers", new RegistersArguments(frameId), Json.RegistersArguments, Json.RegistersResponse, cancellationToken).ConfigureAwait(false)).Registers

@@ -62,6 +62,9 @@ public static class Methods
     public const string Browse = "codalus/browse";
     public const string BrowseDescribe = "codalus/browse/describe";
     public const string MetadataText = "codalus/metadataText";
+
+    /// <summary>A module decompiled whole into a portable PDB that embeds the decompiled text, for the debugger (M68a).</summary>
+    public const string DecompileModule = "codalus/decompileModule";
     public const string WorkspaceStatus = "codalus/workspaceStatus";
     public const string TestCandidates = "codalus/testCandidates";
     public const string TypeOutline = "codalus/typeOutline";

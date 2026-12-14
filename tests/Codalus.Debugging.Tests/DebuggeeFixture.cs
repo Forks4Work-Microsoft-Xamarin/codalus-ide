@@ -94,13 +94,17 @@ public sealed class DebuggeeFixture : IAsyncLifetime
 
     public ValueTask InitializeAsync() => BuildAsync(_root, "Debugging.slnx");
 
-    /// <summary>Copies samples/Debugging into <paramref name="root"/> (with the samples' build files and the SDK pin) and builds <paramref name="solution"/> there.</summary>
-    internal static async ValueTask BuildAsync(string root, string solution)
+    /// <summary>
+    /// Copies samples/Debugging into <paramref name="root"/> (with the samples' build files and the SDK pin) and builds
+    /// <paramref name="solution"/> there; <paramref name="prepare"/> changes the copy first.
+    /// </summary>
+    internal static async ValueTask BuildAsync(string root, string solution, Action<string>? prepare = null)
     {
         Copy(Path.Combine(RepoRoot, "samples", "Debugging"), Path.Combine(root, "Debugging"));
         File.Copy(Path.Combine(RepoRoot, "samples", "Directory.Build.props"), Path.Combine(root, "Directory.Build.props"));
         Codalus.Tests.FixtureSdk.Pin(root);
         File.Copy(Path.Combine(RepoRoot, "samples", "Directory.Packages.props"), Path.Combine(root, "Directory.Packages.props"));
+        prepare?.Invoke(Path.Combine(root, "Debugging"));
         var start = new ProcessStartInfo("dotnet", ["build", Path.Combine(root, "Debugging", solution), "-nologo", "-v", "quiet"])
         {
             RedirectStandardOutput = true,

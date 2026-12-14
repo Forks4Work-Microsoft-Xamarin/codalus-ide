@@ -1303,6 +1303,12 @@ public sealed class CompoundDebugAdapter : IDebugAdapter
         return refused is null ? false : throw refused;
     }
 
+    public Task<FrameSourceResponse?> FrameSourceAsync(int frameId, CancellationToken cancellationToken)
+    {
+        var (part, frame) = Owner(frameId, "codalus/frameSource");
+        return part.Adapter.FrameSourceAsync(frame, cancellationToken);
+    }
+
     public Task<RegisterValue[]> RegistersAsync(int frameId, CancellationToken cancellationToken)
     {
         var (part, frame) = Owner(frameId, "codalus/registers");

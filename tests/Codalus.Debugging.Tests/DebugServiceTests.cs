@@ -138,7 +138,12 @@ public sealed class DebugServiceTests(DebuggeeFixture debuggee) : IClassFixture<
     public async Task Snapshot_points_capture_and_the_program_runs_on(bool netcoredbg)
     {
         // The Codalus debugger captures in the adapter; netcoredbg doesn't, so the IDE reads the stop's frames and
-        // values over DAP and continues (M68b).
+        // values over DAP and continues (M68b). The parity shards' CODALUS_DEBUG_ADAPTER wins over the setting, so each
+        // case runs where the variable is unset or names its adapter (Linux arm64 CI, run 49251264065).
+        var adapter = netcoredbg ? DebugService.NetcoredbgAdapter : "codalus";
+        Assert.SkipWhen(
+            Environment.GetEnvironmentVariable(DebugService.AdapterVariable) is { Length: > 0 } chosen && !string.Equals(chosen.Trim(), adapter, StringComparison.OrdinalIgnoreCase),
+            $"CODALUS_DEBUG_ADAPTER chooses another adapter than {adapter}.");
         if (netcoredbg)
         {
             _debug.AdapterSetting = () => DebugService.NetcoredbgAdapter;

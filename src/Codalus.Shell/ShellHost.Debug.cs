@@ -610,7 +610,7 @@ public sealed partial class ShellHost
             [next, cancel])
         {
             Input = breakpoint.Snapshot is { } current ? SnapshotLimits(current) : string.Empty,
-            Validate = text => Clean(text) is not { } t || ParseSnapshotLimits(t) is not null ? null : Localizer.Get("msg.debug.snapshotLimits", "Use depth (0 to 4), captures (1 to 1000) and milliseconds (1 to 1000), e.g. 1, 10, 20."),
+            Validate = text => Clean(text) is not { } t || ParseSnapshotLimits(t) is not null ? null : Localizer.Get("msg.debug.snapshotLimits", "Use depth (0 to 4), captures (1 to 1000) and milliseconds (1 to 10000), e.g. 1, 10, 20."),
         }).ConfigureAwait(true);
         if (snapshot.Button != next)
         {

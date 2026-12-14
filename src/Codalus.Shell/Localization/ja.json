@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "プログラムは外部コードで一時停止しています。例外は {0} の {1} 行目でスローされました。",
   "msg.debug.snapshot": "スナップショット",
   "msg.debug.snapshotExpressions": "スナップショットの式",
-  "msg.debug.snapshotLimits": "深さ (0 から 4)、キャプチャ数 (1 から 1000)、ミリ秒 (1 から 1000) を指定してください。例: 1, 10, 20。",
+  "msg.debug.snapshotLimits": "深さ (0 から 4)、キャプチャ数 (1 から 1000)、ミリ秒 (1 から 10000) を指定してください。例: 1, 10, 20。",
   "msg.debug.statusDebugging": "$(debug) デバッグ中",
   "msg.debug.statusDebuggingAttached": "$(debug) デバッグ中 (アタッチ済み)",
   "msg.debug.statusPaused": "$(debug) 一時停止中",

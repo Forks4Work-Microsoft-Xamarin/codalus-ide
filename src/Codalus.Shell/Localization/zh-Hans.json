@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "程序在外部代码中暂停。异常在 {0} 的第 {1} 行引发。",
   "msg.debug.snapshot": "快照",
   "msg.debug.snapshotExpressions": "快照表达式",
-  "msg.debug.snapshotLimits": "请指定深度（0 到 4）、捕获次数（1 到 1000）和毫秒数（1 到 1000），例如 1, 10, 20。",
+  "msg.debug.snapshotLimits": "请指定深度（0 到 4）、捕获次数（1 到 1000）和毫秒数（1 到 10000），例如 1, 10, 20。",
   "msg.debug.statusDebugging": "$(debug) 正在调试",
   "msg.debug.statusDebuggingAttached": "$(debug) 正在调试（已附加）",
   "msg.debug.statusPaused": "$(debug) 已暂停",

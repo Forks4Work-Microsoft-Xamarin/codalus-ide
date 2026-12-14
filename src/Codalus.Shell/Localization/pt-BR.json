@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "O programa está pausado em código externo. A exceção foi lançada em {0}, linha {1}.",
   "msg.debug.snapshot": "Instantâneo",
   "msg.debug.snapshotExpressions": "Expressões do instantâneo",
-  "msg.debug.snapshotLimits": "Informe profundidade (0 a 4), capturas (1 a 1000) e milissegundos (1 a 1000), por exemplo 1, 10, 20.",
+  "msg.debug.snapshotLimits": "Informe profundidade (0 a 4), capturas (1 a 1000) e milissegundos (1 a 10000), por exemplo 1, 10, 20.",
   "msg.debug.statusDebugging": "$(debug) Depurando",
   "msg.debug.statusDebuggingAttached": "$(debug) Depurando (anexado)",
   "msg.debug.statusPaused": "$(debug) Pausado",

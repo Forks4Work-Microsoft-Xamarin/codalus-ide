@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "The program is paused in external code. The exception was thrown in {0}, line {1}.",
   "msg.debug.snapshot": "Snapshot",
   "msg.debug.snapshotExpressions": "Snapshot expressions",
-  "msg.debug.snapshotLimits": "Use depth (0 to 4), captures (1 to 1000) and milliseconds (1 to 1000), e.g. 1, 10, 20.",
+  "msg.debug.snapshotLimits": "Use depth (0 to 4), captures (1 to 1000) and milliseconds (1 to 10000), e.g. 1, 10, 20.",
   "msg.debug.statusDebugging": "$(debug) Debugging",
   "msg.debug.statusDebuggingAttached": "$(debug) Debugging (attached)",
   "msg.debug.statusPaused": "$(debug) Paused",

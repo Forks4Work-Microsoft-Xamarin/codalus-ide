@@ -7,8 +7,9 @@ namespace Codalus.Workbench.Debugging;
 /// <summary>
 /// Snapshot points under an adapter that can't capture them (M68b, D60 (2)): netcoredbg stops at the hit, and the IDE
 /// reads the stack, the frames' values and the listed expressions over DAP, then continues. It keeps to the point's
-/// budget as the Codalus debugger does (the stack first, then the top frame, the expressions and the frames below, cut
-/// short and marked partial when the time is up), but the round trips hold the program longer, which the capture says.
+/// budget as the Codalus debugger does (the stack and the top frame's own values always, then the expressions and the
+/// frames below, cut short and marked partial when the time is up), but the round trips hold the program longer, which
+/// the capture says.
 /// </summary>
 public sealed partial class DebugService
 {
@@ -56,12 +57,15 @@ public sealed partial class DebugService
                     continue; // a library's or the runtime's frame: its values aren't the program's own (as the debugger's captures)
                 }
 
-                if (OutOfTime())
+                // The top frame's own arguments and locals whatever the time, as the Codalus debugger reads them: a
+                // capture without them says little (netcoredbg on a loaded Windows runner took the whole second to get
+                // there, CI run 49263669775).
+                if (i > 0 && OutOfTime())
                 {
                     break;
                 }
 
-                locals[i] = await ReadScopesAsync(adapter, frames[i], options.Depth, OutOfTime, token).ConfigureAwait(false);
+                locals[i] = await ReadScopesAsync(adapter, frames[i], options.Depth, OutOfTime, token, always: i == 0).ConfigureAwait(false);
                 if (i == 0 && options.Expressions is { Length: > 0 } listed)
                 {
                     var read = new List<SnapshotValue>();
@@ -112,12 +116,13 @@ public sealed partial class DebugService
             ByIde: true));
     }
 
-    private static async Task<SnapshotValue[]> ReadScopesAsync(IDebugAdapter adapter, StackFrame frame, int depth, Func<bool> outOfTime, CancellationToken cancellationToken)
+    /// <summary>A frame's values; with <paramref name="always"/> its own are read whatever the time, their members while it lasts.</summary>
+    private static async Task<SnapshotValue[]> ReadScopesAsync(IDebugAdapter adapter, StackFrame frame, int depth, Func<bool> outOfTime, CancellationToken cancellationToken, bool always = false)
     {
         var values = new List<SnapshotValue>();
         foreach (var scope in await adapter.ScopesAsync(frame.Id, cancellationToken).ConfigureAwait(false))
         {
-            if (scope.Expensive || outOfTime())
+            if (scope.Expensive || (!always && outOfTime()))
             {
                 continue;
             }

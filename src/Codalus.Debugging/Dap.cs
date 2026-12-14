@@ -431,7 +431,7 @@ public sealed record SnapshotOptions(int Depth = SnapshotOptions.DefaultDepth, i
     public const int DefaultBudgetMilliseconds = 20;
     public const int MaxDepth = 4;
     public const int MaxMaxCaptures = 1000;
-    public const int MaxBudgetMilliseconds = 1000;
+    public const int MaxBudgetMilliseconds = 10_000;
 
     /// <summary>The options within their limits: depth 0 to 4, 1 to 1000 captures, 1 to 1000 ms; blank expressions left out.</summary>
     public SnapshotOptions Normalized() => new(

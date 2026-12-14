@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "Il programma è in pausa in codice esterno. L'eccezione è stata generata in {0}, riga {1}.",
   "msg.debug.snapshot": "Snapshot",
   "msg.debug.snapshotExpressions": "Espressioni dello snapshot",
-  "msg.debug.snapshotLimits": "Indicare profondità (da 0 a 4), acquisizioni (da 1 a 1000) e millisecondi (da 1 a 1000), ad es. 1, 10, 20.",
+  "msg.debug.snapshotLimits": "Indicare profondità (da 0 a 4), acquisizioni (da 1 a 1000) e millisecondi (da 1 a 10000), ad es. 1, 10, 20.",
   "msg.debug.statusDebugging": "$(debug) Debug",
   "msg.debug.statusDebuggingAttached": "$(debug) Debug (connesso)",
   "msg.debug.statusPaused": "$(debug) In pausa",

@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "Το πρόγραμμα είναι σε παύση σε εξωτερικό κώδικα. Η εξαίρεση προκλήθηκε στο {0}, γραμμή {1}.",
   "msg.debug.snapshot": "Στιγμιότυπο",
   "msg.debug.snapshotExpressions": "Εκφράσεις στιγμιοτύπου",
-  "msg.debug.snapshotLimits": "Δώστε βάθος (0 έως 4), λήψεις (1 έως 1000) και χιλιοστά του δευτερολέπτου (1 έως 1000), π.χ. 1, 10, 20.",
+  "msg.debug.snapshotLimits": "Δώστε βάθος (0 έως 4), λήψεις (1 έως 1000) και χιλιοστά του δευτερολέπτου (1 έως 10000), π.χ. 1, 10, 20.",
   "msg.debug.statusDebugging": "$(debug) Εντοπισμός σφαλμάτων",
   "msg.debug.statusDebuggingAttached": "$(debug) Εντοπισμός σφαλμάτων (συνδεδεμένο)",
   "msg.debug.statusPaused": "$(debug) Σε παύση",

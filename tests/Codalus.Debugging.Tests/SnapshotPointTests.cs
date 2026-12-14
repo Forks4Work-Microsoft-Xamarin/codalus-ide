@@ -57,9 +57,9 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
     public async Task A_snapshot_point_captures_the_stack_and_values_and_the_program_goes_on()
     {
         var (adapter, events) = await StartAsync(
-            // A budget with room for a loaded runner: what's read is the test, not how fast (a session's first capture
-            // took 526 ms at a load of 28 on Linux CI's 4 cores, run 49258295815).
-            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 3, BudgetMilliseconds: 5000, Expressions: ["line * 2", "order.Code"])),
+            // The largest budget, room for a loaded runner: what's read is the test, not how fast (a session's first
+            // capture took 1089 ms at a load of 40 on Linux CI's 4 cores, run 49263669775).
+            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 3, BudgetMilliseconds: SnapshotOptions.MaxBudgetMilliseconds, Expressions: ["line * 2", "order.Code"])),
             new SourceBreakpoint(Line("snapshots-end")));
         await using var _ = adapter;
 
@@ -77,8 +77,8 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
             Assert.Equal(Line("snapshots-add"), c.Line);
             Assert.Equal(Path.GetFullPath(Source), c.Path, ignoreCase: OperatingSystem.IsWindows());
             Assert.Equal(end.ThreadId, c.ThreadId);
-            Assert.False(c.Partial, "a 5 s budget is plenty for this stack");
-            Assert.InRange(c.HeldMilliseconds, 0, 5000);
+            Assert.False(c.Partial, "a 10 s budget is plenty for this stack");
+            Assert.InRange(c.HeldMilliseconds, 0, SnapshotOptions.MaxBudgetMilliseconds);
         });
 
         // The stack: Add, called by Run, called by Main; each frame's line.
@@ -115,11 +115,11 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
     public async Task A_getter_slower_than_the_budget_cuts_the_capture_short_when_it_returns()
     {
         // A capture at [snapshots-add] first: a session's first capture also pays for the runtime's and the symbols'
-        // first reads (about 20 to 50 ms), which isn't what this test measures. The slow point's budget leaves the fields
-        // room on a loaded runner (50 ms didn't: no getter was started at a load of 28 on Linux CI's 4 cores, run
-        // 49258295815), and the getter (3 s) outlasts it whatever the load.
+        // first reads (about 20 to 50 ms, a second at a load of 40), which isn't what this test measures. The slow
+        // point's budget leaves the fields room on a loaded runner (50 ms didn't: no getter was started at a load of 28
+        // on Linux CI's 4 cores, run 49258295815), and the getter (3 s) outlasts it whatever the load.
         var (adapter, events) = await StartAsync(
-            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 5000)),
+            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: SnapshotOptions.MaxBudgetMilliseconds)),
             new SourceBreakpoint(Line("snapshots-slow"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 1000)),
             new SourceBreakpoint(Line("snapshots-end")));
         await using var _ = adapter;

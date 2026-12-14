@@ -3603,7 +3603,7 @@
   "msg.debug.shownWhereThrown": "Das Programm ist in externem Code angehalten. Die Ausnahme wurde in {0}, Zeile {1} ausgelöst.",
   "msg.debug.snapshot": "Snapshot",
   "msg.debug.snapshotExpressions": "Snapshot-Ausdrücke",
-  "msg.debug.snapshotLimits": "Tiefe (0 bis 4), Erfassungen (1 bis 1000) und Millisekunden (1 bis 1000) angeben, z. B. 1, 10, 20.",
+  "msg.debug.snapshotLimits": "Tiefe (0 bis 4), Erfassungen (1 bis 1000) und Millisekunden (1 bis 10000) angeben, z. B. 1, 10, 20.",
   "msg.debug.statusDebugging": "$(debug) Debuggen",
   "msg.debug.statusDebuggingAttached": "$(debug) Debuggen (angefügt)",
   "msg.debug.statusPaused": "$(debug) Angehalten",

@@ -896,6 +896,11 @@ public sealed partial class DebugAdapter : IDebugAdapter
             // netcoredbg: it stops at every hit, and the session applies hit counts, messages, filters and dependencies.
             breakpoints = [.. breakpoints.Select(b => b.WithoutBehaviors())];
         }
+        else if (!Capabilities.SupportsSnapshotPoints)
+        {
+            // A snapshot point (M68b) the adapter can't capture: it stops, and the session captures and continues.
+            breakpoints = [.. breakpoints.Select(b => b.Snapshot is null ? b : b with { Snapshot = null })];
+        }
 
         return (await _connection.RequestAsync("setBreakpoints", new SetBreakpointsArguments(new Source(Path.GetFileName(path), path), breakpoints), Json.SetBreakpointsArguments, Json.SetBreakpointsResponse, cancellationToken).ConfigureAwait(false)).Breakpoints;
     }

@@ -65,6 +65,12 @@ internal interface IClrProcess : IDisposable
     /// </summary>
     IClrValue Call(IClrThread thread, IClrModule module, int methodToken, IReadOnlyList<ClrType> typeArguments, IReadOnlyList<IClrValue> arguments, TimeSpan timeout);
 
+    /// <summary>
+    /// Whether a func-eval that times out is expected (a snapshot point's getter given the capture's rest): it's aborted
+    /// without the diagnostic an unexpected one gets (the threads read while the program is stopped, a dump).
+    /// </summary>
+    bool EvalTimeoutsExpected { get => false; set { } }
+
     /// <summary>A string created in the debuggee (func-eval); it stays valid, as a call's result does.</summary>
     IClrValue NewString(IClrThread thread, string text, TimeSpan timeout);
 

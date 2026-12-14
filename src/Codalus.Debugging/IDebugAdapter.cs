@@ -55,6 +55,9 @@ public interface IDebugAdapter : IAsyncDisposable
     /// </summary>
     bool AppliesBreakpointBehaviors(int threadId) => Capabilities.AppliesBreakpointBehaviors;
 
+    /// <summary>Whether the adapter of <paramref name="threadId"/> captures snapshot points itself (M68b), so a hit doesn't stop the program.</summary>
+    bool CapturesSnapshots(int threadId) => Capabilities.AppliesBreakpointBehaviors && Capabilities.SupportsSnapshotPoints;
+
     /// <summary>The capabilities of the adapter <paramref name="threadId"/> belongs to (a compound session's parts differ).</summary>
     Capabilities CapabilitiesOf(int threadId) => Capabilities;
 

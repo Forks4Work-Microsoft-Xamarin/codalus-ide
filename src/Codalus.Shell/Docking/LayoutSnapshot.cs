@@ -226,6 +226,9 @@ public sealed record SessionBreakpoint(string Path, int Line, string? Condition 
 
     /// <summary>A thread or process filter (M14b), e.g. <c>ThreadName = "Worker"</c>.</summary>
     public string? Filter { get; init; }
+
+    /// <summary>A snapshot point's settings (M68b).</summary>
+    public Codalus.Workbench.Debugging.SnapshotSettings? Snapshot { get; init; }
 }
 
 /// <summary>A function breakpoint, kept with the solution.</summary>

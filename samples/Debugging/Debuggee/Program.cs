@@ -44,6 +44,11 @@ if (args is ["--features"])
     return Features.Run(); // [features-call]
 }
 
+if (args is ["--snapshots"])
+{
+    return Snapshots.Run(); // [snapshots-call]
+}
+
 if (args is ["--datatip"])
 {
     return DataTip.Run(); // [datatip-call]

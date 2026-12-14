@@ -721,6 +721,7 @@ public sealed partial class ShellHost : IAsyncDisposable
             ThreadsViewModel.ToolWindowId => ThreadList,
             ModulesViewModel.ToolWindowId => ModuleList,
             TimelineViewModel.ToolWindowId => Timeline,
+            SnapshotsViewModel.ToolWindowId => Snapshots,
             RegistersViewModel.ToolWindowId => RegistersWindow,
             DisassemblyViewModel.ToolWindowId => DisassemblyWindow,
             MemoryViewModel.ToolWindowId => MemoryWindow,

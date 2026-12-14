@@ -89,7 +89,7 @@ public sealed record DebugOutput(string Category, string Text)
 /// stepping, threads, frames, variables and evaluation. One session at a time, which may span a server and its page
 /// in the browser (a compound session, ADR 0027). Events may be raised on any thread.
 /// </summary>
-public sealed class DebugService : IAsyncDisposable
+public sealed partial class DebugService : IAsyncDisposable
 {
     public const string ExceptionsAll = "all";
     public const string ExceptionsUserUnhandled = "user-unhandled";
@@ -99,6 +99,9 @@ public sealed class DebugService : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<int, BreakpointSpec> _adapterBreakpoints = [];
     private readonly Dictionary<BreakpointSpec, int> _hits = [];
+
+    /// <summary>The captures the IDE took of each snapshot point in the session (an adapter that doesn't capture, M68b).</summary>
+    private readonly Dictionary<BreakpointSpec, int> _captures = [];
     private readonly Dictionary<int, FunctionBreakpointSpec> _adapterFunctionBreakpoints = [];
     private readonly HashSet<int> _runToIds = [];
     private readonly List<BreakpointLocation> _hitLocations = [];
@@ -149,6 +152,9 @@ public sealed class DebugService : IAsyncDisposable
     }
 
     public BreakpointStore Breakpoints { get; } = new();
+
+    /// <summary>The snapshot points' captures (M68b): kept after a session ends, until the next one starts.</summary>
+    public DebugSnapshots Snapshots { get; } = new();
 
     /// <summary>Data tips pinned to source lines, evaluated again at each pause (M14b).</summary>
     public PinnedDataTipStore PinnedTips { get; } = new();
@@ -1560,9 +1566,11 @@ public sealed class DebugService : IAsyncDisposable
         _exitReported = false;
         ProcessId = null;
         _process = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Snapshots.Clear(); // the last session's captures are kept until this one starts (M68b)
         lock (_gate)
         {
             _hits.Clear();
+            _captures.Clear();
             _adapterBreakpoints.Clear();
             _adapterFunctionBreakpoints.Clear();
             _runToIds.Clear();
@@ -1792,11 +1800,13 @@ public sealed class DebugService : IAsyncDisposable
         _exitReported = false;
         ProcessId = null;
         _process = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Snapshots.Clear();
         lock (_gate)
         {
             _processes.Clear();
             _processes.AddRange(processes);
             _hits.Clear();
+            _captures.Clear();
             _adapterBreakpoints.Clear();
             _adapterFunctionBreakpoints.Clear();
             _runToIds.Clear();
@@ -3074,7 +3084,8 @@ public sealed class DebugService : IAsyncDisposable
         // With everything it does: an adapter that applies hit counts, messages, filters and dependencies itself (the
         // Codalus debugger, M58) takes them, and the others drop them (netcoredbg, the browser's) and stop at every hit.
         var sent = specs.Select(b => new SourceBreakpoint(b.Line, Condition: b.Condition, HitCondition: b.HitCondition, LogMessage: b.LogMessage, Filter: b.Filter,
-            DependsOn: b.DependsOn is { } dependency ? new BreakpointDependency(dependency.Path, dependency.Line) : null)).ToList();
+            DependsOn: b.DependsOn is { } dependency ? new BreakpointDependency(dependency.Path, dependency.Line) : null,
+            Snapshot: b.Snapshot?.ToOptions())).ToList();
 
         // Run to Cursor's hidden breakpoint, unless a breakpoint without a condition is already on that line.
         var runTo = _runTo is { } target && SolutionService.PathComparer.Equals(target.Location.Path, path)
@@ -3169,6 +3180,14 @@ public sealed class DebugService : IAsyncDisposable
             case DapEvents.Stopped when DebugAdapter.Read(e.Body, DapJsonContext.Default.StoppedEvent) is { } stopped:
                 await OnStoppedAsync(stopped).ConfigureAwait(false);
                 break;
+            case DapEvents.Snapshot when DebugAdapter.Read(e.Body, DapJsonContext.Default.SnapshotEvent) is { } snapshot:
+                Snapshots.Add(new DebugSnapshot(snapshot));
+                if (snapshot.Capture == 1 || snapshot.Last)
+                {
+                    RecordHit(new BreakpointLocation(snapshot.Path, snapshot.Line));
+                }
+
+                break;
             case DapEvents.RecordedPosition when DebugAdapter.Read(e.Body, DapJsonContext.Default.RecordedPositionEvent) is { } position:
                 Volatile.Write(ref _historyStop, 1);
                 SetRecordedPosition(position.Recorded ? position : null);
@@ -3250,6 +3269,7 @@ public sealed class DebugService : IAsyncDisposable
             return;
         }
 
+        var stoppedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         TimeSpan? elapsed = Interlocked.Exchange(ref _historyStop, 0) == 1 ? null : System.Diagnostics.Stopwatch.GetElapsedTime(_resumedAt);
         Interlocked.Increment(ref _stops);
         try
@@ -3283,8 +3303,16 @@ public sealed class DebugService : IAsyncDisposable
 
             var breakpoint = stopped.Reason == "breakpoint" ? FindBreakpoint(stopped, frames) : null;
             if (breakpoint is { NeedsClientHandling: true } && !atRunTarget && !adapter.AppliesBreakpointBehaviors(threadId)
-                && !await ShouldBreakAsync(adapter, breakpoint, frames, threadId).ConfigureAwait(false))
+                && !await ShouldBreakAsync(adapter, breakpoint, frames, threadId, stoppedAt).ConfigureAwait(false))
             {
+                await adapter.ContinueAsync(threadId, _session.Token).ConfigureAwait(false);
+                return;
+            }
+
+            if (breakpoint is { Snapshot: { } settings } && !atRunTarget && adapter.AppliesBreakpointBehaviors(threadId) && !adapter.CapturesSnapshots(threadId))
+            {
+                // An adapter that applies the rest but can't capture (M68b): it stopped once the hit counted.
+                await CaptureOnClientAsync(adapter, breakpoint, settings, frames, threadId, stoppedAt).ConfigureAwait(false);
                 await adapter.ContinueAsync(threadId, _session.Token).ConfigureAwait(false);
                 return;
             }
@@ -3559,7 +3587,7 @@ public sealed class DebugService : IAsyncDisposable
         return new BreakpointFilterContext(adapter.DisplayThreadId(threadId), threadName, ProcessId, processName);
     }
 
-    private async Task<bool> ShouldBreakAsync(IDebugAdapter adapter, BreakpointSpec breakpoint, StackFrame[] frames, int threadId)
+    private async Task<bool> ShouldBreakAsync(IDebugAdapter adapter, BreakpointSpec breakpoint, StackFrame[] frames, int threadId, long stoppedAt)
     {
         if (breakpoint.Filter is { } filterText && BreakpointFilter.TryParse(filterText, out var filter, out _)
             && !filter.Matches(await FilterContextAsync(adapter, threadId).ConfigureAwait(false)))
@@ -3580,6 +3608,12 @@ public sealed class DebugService : IAsyncDisposable
 
         if (breakpoint.HitCondition is { } condition && !BreakpointStore.HitConditionMet(condition, hits))
         {
+            return false;
+        }
+
+        if (breakpoint.Snapshot is { } settings)
+        {
+            await CaptureOnClientAsync(adapter, breakpoint, settings, frames, threadId, stoppedAt).ConfigureAwait(false);
             return false;
         }
 

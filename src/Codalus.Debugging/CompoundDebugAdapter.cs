@@ -1240,6 +1240,8 @@ public sealed class CompoundDebugAdapter : IDebugAdapter
 
     public bool AppliesBreakpointBehaviors(int threadId) => ThreadOwner(threadId, "stopped") is var (part, thread) && part.Adapter.AppliesBreakpointBehaviors(thread);
 
+    public bool CapturesSnapshots(int threadId) => ThreadOwner(threadId, "stopped") is var (part, thread) && part.Adapter.CapturesSnapshots(thread);
+
     public Capabilities CapabilitiesOf(int threadId) => ThreadOwner(threadId, "capabilities") is var (part, thread) ? part.Adapter.CapabilitiesOf(thread) : Capabilities;
 
     public async Task<StepInTarget[]> StepInTargetsAsync(int frameId, CancellationToken cancellationToken)

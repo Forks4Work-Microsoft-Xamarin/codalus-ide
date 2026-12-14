@@ -132,6 +132,34 @@ public sealed class DebugServiceTests(DebuggeeFixture debuggee) : IClassFixture<
         Assert.False(_stops.Reader.TryRead(out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Snapshot_points_capture_and_the_program_runs_on(bool netcoredbg)
+    {
+        // The Codalus debugger captures in the adapter; netcoredbg doesn't, so the IDE reads the stop's frames and
+        // values over DAP and continues (M68b).
+        if (netcoredbg)
+        {
+            _debug.AdapterSetting = () => DebugService.NetcoredbgAdapter;
+        }
+
+        _debug.Breakpoints.Set(new BreakpointSpec(debuggee.Program, Line("loop"), Snapshot: new SnapshotSettings(MaxCaptures: 2, BudgetMilliseconds: 1000, Expressions: "i * 2")));
+        await _debug.LaunchAsync(Plan(), TestContext.Current.CancellationToken);
+
+        DebuggeeFixture.AssertExitCode(15, await EndedAsync(), Output);
+        Assert.False(_stops.Reader.TryRead(out _));
+
+        var captures = _debug.Snapshots.All;
+        Assert.Equal(2, captures.Count);
+        Assert.All(captures, c => Assert.Equal(netcoredbg, c.ByIde));
+        Assert.Equal([1, 2], captures.Select(c => c.Capture.Capture));
+        Assert.Equal(["0", "1"], captures.Select(c => c.Capture.Frames[0].Locals!.Single(v => v.Name == "i").Value));
+        Assert.Equal(["0", "2"], captures.Select(c => c.Capture.Expressions!.Single().Value));
+        Assert.All(captures, c => Assert.Equal(Line("loop"), c.Capture.Line));
+        Assert.True(captures[^1].Capture.Last);
+    }
+
     [Fact]
     public async Task Step_into_step_out_locals_and_set_variable()
     {

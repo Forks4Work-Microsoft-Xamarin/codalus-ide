@@ -216,6 +216,10 @@ public sealed class PathMappingDebugAdapter : IDebugAdapter
                 JsonSerializer.SerializeToElement(changed with { Breakpoint = Local(changed.Breakpoint) }, Json.BreakpointEvent),
             DapEvents.Output when DebugAdapter.Read(e.Body, Json.OutputEvent) is { Source.Path: { } path } output =>
                 JsonSerializer.SerializeToElement(output with { Source = output.Source with { Path = Map.ToLocal(path) } }, Json.OutputEvent),
+            DapEvents.Snapshot when DebugAdapter.Read(e.Body, Json.SnapshotEvent) is { } snapshot =>
+                JsonSerializer.SerializeToElement(
+                    snapshot with { Path = Map.ToLocal(snapshot.Path), Frames = [.. snapshot.Frames.Select(f => f.Path is { } framePath ? f with { Path = Map.ToLocal(framePath) } : f)] },
+                    Json.SnapshotEvent),
             _ => e.Body,
         };
         return EventReceived?.Invoke(new DapEvent(e.Name, body)) ?? Task.CompletedTask;
@@ -248,6 +252,8 @@ public sealed class PathMappingDebugAdapter : IDebugAdapter
     // Set Next Statement and of the Disassembly window's source lines mapped.
 
     public bool AppliesBreakpointBehaviors(int threadId) => ((IDebugAdapter)Inner).AppliesBreakpointBehaviors(threadId);
+
+    public bool CapturesSnapshots(int threadId) => ((IDebugAdapter)Inner).CapturesSnapshots(threadId);
 
     public Capabilities CapabilitiesOf(int threadId) => ((IDebugAdapter)Inner).CapabilitiesOf(threadId);
 

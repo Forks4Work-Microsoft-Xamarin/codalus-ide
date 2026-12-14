@@ -166,6 +166,12 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         /// <summary>A logpoint (M58): the message is written and the program goes on.</summary>
         public string? LogMessage { get; init; }
 
+        /// <summary>A snapshot point (M68b): its hits are captured (<see cref="CaptureSnapshot"/>) and the program goes on.</summary>
+        public SnapshotOptions? Snapshot { get; init; }
+
+        /// <summary>The snapshot point's captures so far in the session; none after <see cref="SnapshotOptions.MaxCaptures"/>.</summary>
+        public int Captures { get; set; }
+
         /// <summary>The filter's text, and the filter (null when the text isn't one: then it doesn't filter).</summary>
         public string? FilterText { get; init; }
 
@@ -179,7 +185,11 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
 
         /// <summary>The same breakpoint as <paramref name="other"/>, sent again: its hits are kept.</summary>
         public bool SameAs(BreakpointState other) =>
-            Line == other.Line && Condition == other.Condition && HitCondition == other.HitCondition && LogMessage == other.LogMessage && FilterText == other.FilterText && DependsOn == other.DependsOn && Function == other.Function;
+            Line == other.Line && Condition == other.Condition && HitCondition == other.HitCondition && LogMessage == other.LogMessage && FilterText == other.FilterText && DependsOn == other.DependsOn && Function == other.Function
+            && SnapshotKey(Snapshot) == SnapshotKey(other.Snapshot);
+
+        private static string? SnapshotKey(SnapshotOptions? options) =>
+            options is null ? null : string.Join('\n', [options.Depth, options.MaxCaptures, options.BudgetMilliseconds, .. options.Expressions ?? []]);
 
         public int? BoundLine { get; set; }
 
@@ -299,6 +309,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     SupportTerminateDebuggee = true,
                     SupportsDataBreakpoints = DataBreakpointsSupported,
                     SupportsFrameSources = true,
+                    SupportsSnapshotPoints = true,
                     // Step Back only once a launch is recorded: the capabilities event below turns it on.
                     ExceptionBreakpointFilters =
                     [
@@ -1352,6 +1363,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                 {
                     HitCondition = Text(b.HitCondition),
                     LogMessage = string.IsNullOrEmpty(b.LogMessage) ? null : b.LogMessage,
+                    Snapshot = b.Snapshot?.Normalized(),
                     FilterText = Text(b.Filter),
                     Filter = Text(b.Filter) is { } filter && BreakpointFilter.TryParse(filter, out var parsed, out _) ? parsed : null,
                     DependsOn = b.DependsOn is { } dependency ? (Path.GetFullPath(dependency.Path), dependency.Line) : null,
@@ -1380,7 +1392,9 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     /// <summary>A breakpoint sent again keeps the hits it counted (the client sends a file's breakpoints whenever one changes).</summary>
     private static BreakpointState KeepHits(List<BreakpointState>? old, BreakpointState state)
     {
-        state.Hits = old?.FirstOrDefault(state.SameAs)?.Hits ?? 0;
+        var same = old?.FirstOrDefault(state.SameAs);
+        state.Hits = same?.Hits ?? 0;
+        state.Captures = same?.Captures ?? 0; // a file's breakpoints sent again don't start a snapshot point's count over
         return state;
     }
 
@@ -1478,6 +1492,11 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
 
         state.Bound.Add((module, method, offset, version, breakpoint));
         _byBreakpoint[breakpoint] = state;
+        if (state.Snapshot is not null)
+        {
+            WarmSnapshotPoint(module, method, offset, version);
+        }
+
         var newlyBound = state.BoundLine is null;
         state.BoundLine ??= line;
         if (newlyBound && _configured.Task.IsCompleted)
@@ -1539,7 +1558,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
 
         _stopAtEntry = false;
         var stopsThere = _breakpoints.Values.SelectMany(b => b).Concat(_functionBreakpoints).Any(state =>
-            state is { Condition: null, HitCondition: null, LogMessage: null, Filter: null, DependsOn: null }
+            state is { Condition: null, HitCondition: null, LogMessage: null, Snapshot: null, Filter: null, DependsOn: null }
             && state.Bound.Any(b => ReferenceEquals(b.Module, module) && b.Method == method && b.Offset == offset));
         if (stopsThere)
         {
@@ -1620,6 +1639,26 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         if (state.Path is { } path)
         {
             _hitLocations.Add((path, state.Line));
+        }
+
+        if (state.Snapshot is { } snapshot)
+        {
+            // A snapshot point (M68b) never breaks: captured until it has its captures, then passed.
+            if (state.Captures < snapshot.MaxCaptures)
+            {
+                // Its getters and expressions get the capture's rest: one that runs out is expected, not a hang.
+                Process.EvalTimeoutsExpected = true;
+                try
+                {
+                    CaptureSnapshot(hit.Thread, state, snapshot);
+                }
+                finally
+                {
+                    Process.EvalTimeoutsExpected = false;
+                }
+            }
+
+            return false;
         }
 
         if (state.LogMessage is { } message)

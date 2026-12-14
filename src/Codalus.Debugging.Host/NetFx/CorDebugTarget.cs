@@ -1443,7 +1443,7 @@ internal sealed partial class CorDebugTarget : IClrProcess
             {
                 if (!WaitForEval(completion, thread, timeout))
                 {
-                    var threads = ThreadsOfTimedOutEval();
+                    var threads = EvalTimeoutsExpected ? string.Empty : ThreadsOfTimedOutEval();
                     var abort = TryAbort(eval, completion);
                     var diagnostic = EvalTimeoutDiagnostic(thread, timeout, abort) + threads;
                     EvalTimedOut?.Invoke(diagnostic);
@@ -1603,6 +1603,9 @@ internal sealed partial class CorDebugTarget : IClrProcess
     /// says where (<see cref="ProgramDump"/>); null: none (no log folder).
     /// </summary>
     public Func<string>? DumpWhileStopped { get; set; }
+
+    /// <inheritdoc/>
+    public bool EvalTimeoutsExpected { get; set; }
 
     /// <summary>Told every func-eval that timed out, from any request: what it saw, how the abort went, and the threads.</summary>
     public Action<string>? EvalTimedOut { get; set; }

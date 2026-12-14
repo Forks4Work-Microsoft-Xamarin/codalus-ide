@@ -150,6 +150,17 @@ Programs started after you turn it on are covered. Turning it off removes the va
 - **XAML breakpoints**: in an Avalonia `.axaml` file (or a WPF `.xaml` file on Windows), a breakpoint stops at an element's creation or an attribute's set, through the app's live agent, not the debugger: see [XAML breakpoints](avalonia.md#xaml-breakpoints). The Live Property Explorer's **Break When Value Changes** is the data breakpoint of a XAML property, and `debug.breakOnFailedBinding` stops at a failed binding.
 - **Who counts the hits**: under [the Codalus debugger](#the-codalus-debugger) the debugger itself applies hit counts, filters, dependencies and logpoints, so the program doesn't stop for a hit that doesn't count and a logpoint in a loop costs little. Under netcoredbg, Codalus IDE stops the program at each hit and continues it.
 
+### Snapshot points
+
+A snapshot point is a breakpoint that doesn't break: at each hit it captures the thread's call stack and its values, and the program goes on. Use one where stopping would change what you're looking at (a timeout, a UI, a request under load), or to see a value on many passes without stepping through them.
+
+- **Add one**: Debug → Insert Snapshot Point (`Shift+Alt+F9`, `S`), or Breakpoint → Insert Snapshot Point in the editor's context menu, on the caret's line. A camera marks it in the margin. An existing breakpoint on the line becomes a snapshot point and keeps its condition.
+- **What it captures**: the stack, then each of your code's frames' arguments and locals, with their fields one level deep, then the properties whose getters run in the program, while time is left. By default a point captures at most **10** times, and each capture holds the program at most **20 ms**; Breakpoint Conditions and Actions has a **Snapshot** step that sets the depth (0 to 4), the number of captures (1 to 1000) and the milliseconds (1 to 1000), and the C# expressions to capture as well, in the top frame, separated by `;`. Conditions, hit counts and filters apply as to a breakpoint: only the hits they let through are captured.
+- **The time budget**: a capture always has the stack and the top frame's own arguments and locals; what's read after them stops when the time is up, and the capture is marked **partial**. Library frames (the framework's, packages') are listed without their values. A session's first capture takes longer than the next ones, as the runtime reads the types and symbols for the first time.
+- **The Snapshots window** (Debug → Windows → Snapshots) lists the captures: where, which of the point's captures, the method, the thread, how long it held the program, and when. Select one to see its Call Stack, the selected frame's values and the expressions, as a stop shows them; double-click a frame, or a capture, to open its line.
+- **Kept until the next session**: starting debugging again clears them. **Export** (Debug → Export Snapshots…, or the window's toolbar) saves them to a JSON file, and **Import** reads such a file back, for another time or another person. Captures hold the program's values: check what a file holds before you share it. **Clear All** empties the window.
+- **Who captures**: [the Codalus debugger](#the-codalus-debugger) captures in the debugger, on this machine, on remote machines and in containers. Under netcoredbg, Codalus IDE stops the program at each hit, reads the values and continues it, which holds it longer; such captures say **read by the IDE**.
+
 ## Running to a line
 
 - **Run to Cursor** (`Ctrl+F10`): continues to the caret's line. It stops earlier at a breakpoint on the way. With no debug session, it starts debugging and stops at the line.
@@ -269,6 +280,7 @@ What the Codalus debugger does that netcoredbg doesn't:
 - hit counts, filters, dependencies and logpoints applied by the debugger, with no stop for a hit that doesn't count ([Breakpoints](#breakpoints))
 - Set Next Statement, Step Into Specific, returned values, frozen threads and object IDs ([While stopped](#while-stopped))
 - Step Back through the calls your code made before a stop, with their arguments and the values they returned, and the Timeline of those calls ([Step Back](#step-back))
+- [snapshot points](#snapshot-points) captured in the debugger itself, so the program is held a few milliseconds a capture
 - the whole of C# in Watch, QuickWatch, data tips and conditions, and Visual Basic in Visual Basic code ([Expressions](#expressions))
 - `[DebuggerTypeProxy]`, Results View and Raw View ([Data tips](#data-tips))
 - with several startup projects, a stop in one program pauses the others
@@ -427,6 +439,7 @@ The Codalus debugger's own limits:
 - the async call stack is for state machines only, and ends at `Task.WhenAll`, `Task.WhenAny` and `ContinueWith`; runtime async has none, and its limits for Step Out of a resumed method ([Async code](#async-code-and-runtime-async-net-11))
 - on **Windows on Arm**, it is the only debugger (netcoredbg has no build for it), and it debugs Arm64 programs: those that run as x64 under emulation (built for `x64`, or .NET Core 3.1 and earlier, which have no Windows Arm64 runtime) aren't debugged yet (.NET Framework programs that run as x64 are, by the debugger's x64 build)
 - a Godot game's C# is debugged, its GDScript isn't yet, and a game has no Hot Reload ([Godot games](godot.md#not-available-yet))
+- a [snapshot point](#snapshot-points)'s getters and expressions run in the program: on Windows one that's still running when the capture's time is up is stopped there; on Linux and macOS the runtime stops it only when it returns, so a slow getter holds the program until then (the capture still ends there, marked partial)
 - [Step Back](#step-back) shows the calls, not the lines between them: a recorded call has its arguments and its returned value, not its local variables, and objects as their type and identity, not their fields. Only programs the debugger starts on this machine are recorded: not programs it attaches to, remote machines and containers, .NET Framework programs, Android and iOS apps, nor programs run by the debugger's x64 and 32-bit builds
 
 These are netcoredbg's, when you choose it as the fallback; [the Codalus debugger](#the-codalus-debugger) does the first eight:
@@ -436,7 +449,7 @@ These are netcoredbg's, when you choose it as the fallback; [the Codalus debugge
 - debugger type proxies (`[DebuggerTypeProxy]`) aren't applied: showing one means creating it, which netcoredbg can't evaluate. `List<T>`, `Dictionary<TKey, TValue>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` show their elements anyway (see [Data tips](#data-tips)); other collections show their own members, and the Grid Visualizer shows the ones with a `ToArray()`. There's no Results View
 - no Make Object ID, no return values after Step Out, no freezing of threads, and no Step Back
 - no symbol servers or symbol paths: the debugger reads the PDBs next to the assemblies, and library sources come from embedded sources and Source Link
-- no `new`, lambdas or generic methods in expressions, and hit counts and logpoints stop the program at each hit
+- no `new`, lambdas or generic methods in expressions, and hit counts, logpoints and [snapshot points](#snapshot-points) stop the program at each hit
 - with several startup projects, a stop in one program doesn't pause the others (on Windows, a program netcoredbg paused that way didn't always go on)
 - no data breakpoints and no mixed-mode debugging
 - Detach All applies to attached programs and to programs launched in the integrated terminal or a console window: a program launched with the Debug Console has the debugger's console, so it can't keep running without it

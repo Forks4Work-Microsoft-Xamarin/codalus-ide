@@ -27,6 +27,8 @@ public sealed partial class ShellHost
     /// <summary>The Timeline (M67b): the recorded calls around the method shown.</summary>
     public TimelineViewModel Timeline { get; private set; } = null!;
 
+    public SnapshotsViewModel Snapshots { get; private set; } = null!;
+
     /// <summary>The Registers, Disassembly and Memory windows (M58): what the Codalus debugger reads of the machine.</summary>
     public RegistersViewModel RegistersWindow { get; private set; } = null!;
 
@@ -50,6 +52,7 @@ public sealed partial class ShellHost
         ThreadList = new ThreadsViewModel(Debugger);
         ModuleList = new ModulesViewModel(Debugger);
         Timeline = new TimelineViewModel(Debugger);
+        Snapshots = new SnapshotsViewModel(Debugger, (path, line) => OpenFileAsync(path, preview: false, new Position(Math.Max(0, line - 1), 0)));
         RegistersWindow = new RegistersViewModel(Debugger);
         DisassemblyWindow = new DisassemblyViewModel(Debugger);
         MemoryWindow = new MemoryViewModel(Debugger);
@@ -82,13 +85,15 @@ public sealed partial class ShellHost
         DependsOnLine = b.DependsOn?.Line,
         Labels = b.Labels,
         Filter = b.Filter,
+        Snapshot = b.Snapshot,
     };
 
     private static BreakpointSpec FromSession(Docking.SessionBreakpoint b) => new(
         b.Path, b.Line, b.Condition, b.HitCondition, b.LogMessage, b.Enabled, b.Temporary,
         b is { DependsOnPath: { } path, DependsOnLine: { } line } ? new BreakpointLocation(path, line) : null,
         b.Labels,
-        b.Filter);
+        b.Filter,
+        b.Snapshot);
 
     private static Docking.SessionFunctionBreakpoint ToSession(FunctionBreakpointSpec f) => new(f.Name, f.Condition, f.Enabled, f.Labels);
 
@@ -369,6 +374,23 @@ public sealed partial class ShellHost
         {
             Debugger.Breakpoints.Set(new BreakpointSpec(editor.Model.Path, controller.Editor.TextArea.Caret.Line, Temporary: true));
         }
+    }
+
+    /// <summary>
+    /// Insert Snapshot Point (M68b): the caret's line captures its hits (the stack and values, D60 (2)'s limits) and the
+    /// program goes on. A breakpoint already there becomes one, keeping its condition and hit count.
+    /// </summary>
+    public void InsertSnapshotPoint()
+    {
+        if (ActiveEditor is not { Controller: { } controller } editor || (editor.Model.IsReadOnly && !IsLibrarySource(editor.Model.Path)))
+        {
+            return;
+        }
+
+        var line = controller.Editor.TextArea.Caret.Line;
+        var existing = Debugger.Breakpoints.At(editor.Model.Path, line);
+        Debugger.Breakpoints.Set((existing ?? new BreakpointSpec(editor.Model.Path, line)) with { Snapshot = existing?.Snapshot ?? new SnapshotSettings(), LogMessage = null, Temporary = false });
+        Layout.ShowToolWindow(SnapshotsViewModel.ToolWindowId, focus: false);
     }
 
     /// <summary>Breakpoint settings beyond conditions and actions: labels, temporary, and the breakpoint this one depends on.</summary>

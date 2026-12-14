@@ -20,12 +20,18 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" />
+    <!-- Dumps' heaps (M69): read with ClrMD, opened as the debug companion host opens them (DumpRuntimes.cs, linked). -->
+    <PackageReference Include="Microsoft.Diagnostics.Runtime" />
     <!--
       Its build props copy native Windows binaries (KernelTraceControl.dll for ETW kernel sessions, msdia140.dll for
       Windows PDBs) that are under Microsoft's proprietary terms: never shipped (ADR 0044). EventPipe traces and portable
       PDBs need neither.
     -->
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" ExcludeAssets="build;buildTransitive" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Codalus.Debugging.Host\DumpRuntimes.cs" Link="Memory\DumpRuntimes.cs" />
   </ItemGroup>
 
   <ItemGroup>

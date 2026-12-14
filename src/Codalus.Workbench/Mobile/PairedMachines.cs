@@ -148,6 +148,27 @@ public sealed class PairedMachine : IAsyncDisposable
     }
 
     /// <summary>
+    /// Readies a run of <paramref name="project"/> there: <paramref name="folder"/>'s Git repository (or the folder, or
+    /// the project's own folder when it's outside them) copied there, and that machine's device service, paths and copy
+    /// of the project, whose plans are made with that machine's tools and SDKs.
+    /// </summary>
+    public async Task<PairedRun> PrepareRunAsync(Codalus.Projects.Protocol.ProjectInfo project, string folder, ProcessRunner localTools, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        var session = await ConnectAsync(progress, cancellationToken).ConfigureAwait(false);
+        var root = await FolderSync.RootOfAsync(folder, localTools, cancellationToken).ConfigureAwait(false);
+        if (!PairedPaths.IsUnder(project.Path, root))
+        {
+            root = Path.GetDirectoryName(project.Path)!;
+        }
+
+        progress?.Report(Localizer.Format("msg.pairedMachines.copying", "Copying {0} to {1}…", Path.GetFileName(Path.TrimEndingDirectorySeparator(root)), Name));
+        var (copy, result) = await SyncAsync(root, localTools, progress, cancellationToken).ConfigureAwait(false);
+        var service = await MobileServiceAsync(session, cancellationToken).ConfigureAwait(false);
+        var paths = new PairedPaths(root, copy, session.Connection.Server.Os != "windows");
+        return new PairedRun(this, session, service, paths, project with { Path = paths.ToRemote(project.Path) }, session.Connection.Server.Dotnet ?? "dotnet", result);
+    }
+
+    /// <summary>
     /// Copies a file or a folder of this machine (the debugger's parts) to <paramref name="remotePath"/> there, sending
     /// only what differs; returns <paramref name="remotePath"/>.
     /// </summary>
@@ -164,6 +185,52 @@ public sealed class PairedMachine : IAsyncDisposable
         var files = Directory.EnumerateFiles(local, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(local, f).Replace('\\', '/')).Order(StringComparer.Ordinal).ToList();
         await FolderSync.SyncAsync(session.Connection, local, files, remotePath, null, cancellationToken).ConfigureAwait(false);
         return remotePath;
+    }
+
+    /// <summary>Makes a folder there (and the folders above it).</summary>
+    public async Task CreateFolderAsync(string remotePath, CancellationToken cancellationToken)
+    {
+        var session = await ConnectAsync(null, cancellationToken).ConfigureAwait(false);
+        await session.Connection.Control.InvokeAsync(RemoteMethods.CreateDirectory, new PathParams(remotePath), Json.PathParams, Json.EmptyResult, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Removes a file or folder there, while connected (what's left goes with its cache).</summary>
+    public async Task DeleteAsync(string remotePath, CancellationToken cancellationToken)
+    {
+        if (Session is not { } session)
+        {
+            return;
+        }
+
+        try
+        {
+            await session.Connection.Control.InvokeAsync(RemoteMethods.Delete, new DeleteParams(remotePath, true), Json.DeleteParams, Json.EmptyResult, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is JsonRpcRemoteException or JsonRpcConnectionLostException or IOException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// A connection to <paramref name="port"/> on the iPhone or iPad <paramref name="udid"/>, through this Mac's tunnel to
+    /// it (ADR 0117), opened by its server (<c>tunnel/open</c>); null while the device has no tunnel address. Throws
+    /// <see cref="JsonRpcRemoteException"/> while nothing answers on the port yet.
+    /// </summary>
+    public async Task<(Stream Stream, IDisposable Owner)?> OpenDeviceTunnelAsync(MobileService service, string udid, int port, CancellationToken cancellationToken)
+    {
+        if (await service.TunnelAddressAsync(udid, cancellationToken).ConfigureAwait(false) is not { Length: > 0 } address)
+        {
+            return null;
+        }
+
+        var session = await ConnectAsync(null, cancellationToken).ConfigureAwait(false);
+        var channel = await session.Connection.OpenTunnelAsync(address, port, cancellationToken).ConfigureAwait(false);
+        return (channel.Stream, new ChannelLease(channel));
+    }
+
+    private sealed class ChannelLease(Rpc.Multiplexing.MuxChannel channel) : IDisposable
+    {
+        public void Dispose() => _ = channel.CloseAsync().ContinueWith(static _ => { }, TaskScheduler.Default);
     }
 
     /// <summary>
@@ -219,7 +286,17 @@ public sealed class PairedMachine : IAsyncDisposable
                     await session.Connection.Control.InvokeAsync(RemoteMethods.Delete, new DeleteParams(path, false), Json.DeleteParams, Json.EmptyResult, ct).ConfigureAwait(false);
                 }
             });
-        return new MobileService(platform, toolchain, RunAsync, static (_, _, _) => false) { IncludesThisMachine = false, ToolFiles = files };
+        var launcher = Launcher(session);
+        var unix = platform != PlatformKind.Windows;
+        bool StartThere(string program, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string>? environment)
+        {
+            // An emulator, started there and left running: it's that machine's process, ended with the connection at the latest.
+            _ = launcher.StartAsync(new ProcessLaunchInfo(unix ? program.Replace('\\', '/') : program, arguments) { Environment = environment }, CancellationToken.None)
+                .ContinueWith(static t => t.Exception?.Handle(_ => true), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            return true;
+        }
+
+        return new MobileService(platform, toolchain, RunAsync, StartThere) { IncludesThisMachine = false, ToolFiles = files };
     }
 
     public async ValueTask DisposeAsync()
@@ -399,4 +476,17 @@ public sealed class PairedMachines : IAsyncDisposable
             await machine.DisposeAsync().ConfigureAwait(false);
         }
     }
+}
+
+/// <summary>
+/// A run on a paired machine (M68c) once the solution is copied there: the machine, its device service, the paths of
+/// both copies, the project as it is there, that machine's <c>dotnet</c>, and what the copy sent.
+/// </summary>
+public sealed record PairedRun(PairedMachine Machine, RemoteSession Session, MobileService Service, PairedPaths Paths, Codalus.Projects.Protocol.ProjectInfo Project, string Dotnet, FolderSyncResult Copied)
+{
+    /// <summary>Starts programs there with its own paths.</summary>
+    public IProcessLauncher Launcher => Machine.Launcher(Session);
+
+    /// <summary>A plan its <see cref="Service"/> made, in that machine's form.</summary>
+    public Build.LaunchPlan Remap(Build.LaunchPlan plan) => Paths.Remap(plan);
 }

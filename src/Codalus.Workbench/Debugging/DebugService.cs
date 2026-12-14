@@ -648,10 +648,16 @@ public sealed partial class DebugService : IAsyncDisposable
     /// there (through adb), and it waits for the app that reports in <paramref name="waitFolder"/>, a folder of the
     /// device's. The sources and the symbol options are this machine's, as for a remote target.
     /// </summary>
-    public Task LaunchWaitingAsync(string name, string waitFolder, DebugAdapterStartInfo adapter, CancellationToken cancellationToken) =>
+    /// <param name="map">
+    /// The program's sources on its machine and here (M68c: a paired machine builds a copy of the solution): breakpoints
+    /// go there with its paths, and frames come back with this machine's. Null: the paths are this machine's.
+    /// </param>
+    public Task LaunchWaitingAsync(string name, string waitFolder, DebugAdapterStartInfo adapter, CancellationToken cancellationToken, SourceMap? map = null) =>
         StartAsync(
-            async ct => await DebugAdapter.StartAsync(adapter, ct, terminal: null, ExpressionCompiler).ConfigureAwait(false),
-            started => started.LaunchAsync(WaitingArguments(name, waitFolder) with { Symbols = null, SourcesOnClient = true }, DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
+            async ct => map is null
+                ? (IDebugAdapter)await DebugAdapter.StartAsync(adapter, ct, terminal: null, ExpressionCompiler).ConfigureAwait(false)
+                : await StartRemoteAdapterAsync(adapter, map, ct).ConfigureAwait(false),
+            started => Unwrapped(started).LaunchAsync(WaitingArguments(name, waitFolder) with { Symbols = null, SourcesOnClient = true }, DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
             attached: false,
             [new DebugProcess(name, null, DebugProcess.Launched, null)],
             cancellationToken);
@@ -661,13 +667,19 @@ public sealed partial class DebugService : IAsyncDisposable
     /// to it: the session is the Codalus debugger's, its launch attaches to the app's own process, and the app's
     /// sources are this machine's. Stopping the session ends the app. Throws when the launch fails.
     /// </summary>
-    public Task LaunchInAppAsync(string name, InAppConnection connection, string device, CancellationToken cancellationToken) =>
+    /// <param name="map">The app's sources where it was built and here (M68c: on a paired Mac); null when it was built here.</param>
+    public Task LaunchInAppAsync(string name, InAppConnection connection, string device, CancellationToken cancellationToken, SourceMap? map = null) =>
         StartAsync(
-            async ct => await DebugAdapter.StartAsync(connection.Adapter(device), ct, terminal: null, ExpressionCompiler).ConfigureAwait(false),
-            adapter => adapter.LaunchAsync(InAppArguments(name), DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
+            async ct => map is null
+                ? (IDebugAdapter)await DebugAdapter.StartAsync(connection.Adapter(device), ct, terminal: null, ExpressionCompiler).ConfigureAwait(false)
+                : await StartRemoteAdapterAsync(connection.Adapter(device), map, ct).ConfigureAwait(false),
+            adapter => Unwrapped(adapter).LaunchAsync(InAppArguments(name), DapJsonContext.Default.NetFxDebugArguments, cancellationToken),
             attached: false,
             [new DebugProcess(name, null, DebugProcess.Launched, null)],
             cancellationToken);
+
+    /// <summary>The adapter that takes <c>launch</c> (its arguments are the target's), under a path mapping one.</summary>
+    private static DebugAdapter Unwrapped(IDebugAdapter adapter) => adapter is PathMappingDebugAdapter mapped ? mapped.Inner : (DebugAdapter)adapter;
 
     /// <summary>The in-app debugger's launch arguments for the app <paramref name="name"/>.</summary>
     internal NetFxDebugArguments InAppArguments(string name) =>

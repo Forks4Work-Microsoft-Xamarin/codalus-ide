@@ -154,9 +154,17 @@ public static class MobileTargets
     /// the Windows framework (the "Windows Machine" other IDEs start with, M44); else the first that runs here (Android
     /// before Apple's on macOS, as the templates list them); or null when none does.
     /// </summary>
-    public static string? RunFramework(ProjectInfo project, string? active, PlatformKind host)
+    public static string? RunFramework(ProjectInfo project, string? active, PlatformKind host) => RunFramework(project, active, host, null);
+
+    /// <summary>
+    /// The framework a run uses, as <see cref="RunFramework(ProjectInfo, string?, PlatformKind)"/> chooses it, where a
+    /// paired machine also runs the platforms <c>paired</c> says (M68c: a Mac's iOS devices from Linux or Windows): those
+    /// come after this machine's.
+    /// </summary>
+    public static string? RunFramework(ProjectInfo project, string? active, PlatformKind host, Func<MobilePlatform, bool>? paired)
     {
-        if (active is not null && RunsOn(PlatformOf(active), host) && project.TargetFrameworks.Contains(active, StringComparer.OrdinalIgnoreCase))
+        bool Runs(MobilePlatform platform) => RunsOn(platform, host) || paired?.Invoke(platform) == true;
+        if (active is not null && Runs(PlatformOf(active)) && project.TargetFrameworks.Contains(active, StringComparer.OrdinalIgnoreCase))
         {
             return active;
         }
@@ -166,7 +174,7 @@ public static class MobileTargets
             return windows;
         }
 
-        return project.TargetFrameworks.FirstOrDefault(f => RunsOn(PlatformOf(f), host));
+        return project.TargetFrameworks.FirstOrDefault(f => RunsOn(PlatformOf(f), host)) ?? project.TargetFrameworks.FirstOrDefault(f => Runs(PlatformOf(f)));
     }
 
     /// <summary>The framework of <paramref name="project"/> for <paramref name="platform"/>, or null.</summary>

@@ -45,6 +45,9 @@ internal static partial class BuiltIns
             return Task.CompletedTask;
         });
         Add("mobile.refreshDevices", "Refresh Devices", shell.RefreshDevicesAsync);
+        // Pair to Mac (M68c): a Mac's simulators and devices, or another machine's Android devices, through its server.
+        Add("mobile.pairMachine", "Pair Machine…", shell.PairMachineAsync);
+        Add("mobile.unpairMachine", "Unpair Machine…", shell.UnpairMachineAsync);
         Add("mobile.installAndroidSdk", "Install the Android SDK…", shell.InstallAndroidDependenciesAsync, "solutionOpen");
 
         // A MAUI app's Publish (ADR 0114): its archives, and Distribute.
@@ -93,6 +96,7 @@ internal static partial class BuiltIns
         {
             new(DebugTargetsMenu, "mobile.selectDevice", shell) { Group = "3-mobile", Order = 1, When = WhenClause.Parse("mobileStartup") },
             new(DebugTargetsMenu, "mobile.installAndroidSdk", shell) { Group = "3-mobile", Order = 2, When = WhenClause.Parse("mobileProjects") },
+            new(DebugTargetsMenu, "mobile.pairMachine", shell) { Group = "3-mobile", Order = 3, When = WhenClause.Parse("mobileProjects") },
             new(MenuLocations.MenuBar("build"), "mobile.archiveManager", shell) { Group = "2-project", Order = 10, When = WhenClause.Parse("mobileProjects") },
 
             // Tools → Android ▸, as the classic IDE has it.

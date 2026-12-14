@@ -168,6 +168,91 @@ public sealed class PairedMachinesTests : IDisposable
         Assert.Contains("No route to host", machine.Problem, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Run_without_debugging_on_a_paired_device_copies_the_solution_and_builds_the_copy_there()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The stand-in machine's dotnet, adb and xcrun are shell scripts.");
+        StandInTools();
+
+        // That machine's dotnet: says where it ran, with what, and how the run's variables came through.
+        Script(Path.Combine(_bin, "dotnet"), """
+            echo "cwd=$PWD"
+            for a in "$@"; do echo "arg=$a"; done
+            echo "android=$ANDROID_HOME" 1>&2
+            exit 0
+            """);
+        var solution = Path.Combine(_root, "Contoso");
+        var project = Path.Combine(solution, "src", "Contoso.App", "Contoso.App.csproj");
+        Directory.CreateDirectory(Path.GetDirectoryName(project)!);
+        File.WriteAllText(Path.Combine(solution, "Contoso.slnx"), "<Solution />");
+        File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(project)!, "MainPage.cs"), "class MainPage {}");
+
+        await using var paired = new PairedMachines(null, ConnectAsync);
+        var machine = await paired.PairAsync("local", null, Ct);
+        var phone = Assert.Single(await paired.DevicesAsync(Ct));
+        var info = new Codalus.Projects.Protocol.ProjectInfo(project, "Contoso.App", Codalus.Projects.Protocol.ProjectStates.Loaded, null, ["net10.0-android"], "Exe", [], [], [], true) { UsesMaui = true };
+        var run = await machine.PrepareRunAsync(info, solution, Setup.EnvironmentCheck.RunProcessAsync, null, Ct);
+        Assert.Equal(3, run.Copied.Sent);
+        Assert.Equal(solution, run.Paths.LocalRoot);
+        var remoteProject = run.Paths.ToRemote(project);
+        Assert.Equal(remoteProject, run.Project.Path);
+        Assert.True(File.Exists(remoteProject));
+
+        // The stand-in dotnet (run.Dotnet is the server's own, the real one here; the server starts "dotnet" as its own too).
+        Assert.False(string.IsNullOrEmpty(run.Dotnet));
+        var plan = run.Remap(run.Service.RunPlan(Path.Combine(_bin, "dotnet"), run.Project, "net10.0-android", phone, "Debug"));
+        var output = new Output.OutputService();
+        using var runs = new Build.RunService(null!, output, _ => { });
+        var program = await runs.StartPlanOnAsync(project, "Contoso.App", plan, run.Launcher, machine.Name, Ct);
+        Assert.Contains(program, runs.Running);
+        var code = await program.Exited.WaitAsync(TimeSpan.FromMinutes(1), Ct);
+        await WaitUntilAsync(() => !runs.Running.Contains(program));
+        var text = program.Channel!.GetText();
+        Assert.True(code == 0, text);
+        Assert.Contains("cwd=" + Path.GetDirectoryName(remoteProject), text, StringComparison.Ordinal);
+        Assert.Contains("arg=" + remoteProject, text, StringComparison.Ordinal);
+        Assert.Contains("arg=-t:Run", text, StringComparison.Ordinal);
+        Assert.Contains("arg=-p:AdbTarget=-s 0a1b2c3d", text, StringComparison.Ordinal);
+        Assert.Contains("arg=-p:AndroidSdkDirectory=" + _sdk, text, StringComparison.Ordinal);
+        Assert.Contains("android=" + _sdk, text, StringComparison.Ordinal);
+        Assert.Contains("on " + machine.Name + " has exited with code 0", text, StringComparison.Ordinal);
+        Assert.Equal(machine.Name, program.Machine);
+
+        // The debugger's map: the copy's sources are this machine's.
+        var map = run.Paths.SourceMap();
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(project)!, "MainPage.cs"), map.ToLocal(Path.GetDirectoryName(remoteProject) + "/MainPage.cs"));
+        Assert.Equal(Path.GetDirectoryName(remoteProject) + "/MainPage.cs", map.ToRemote(Path.Combine(Path.GetDirectoryName(project)!, "MainPage.cs")));
+    }
+
+    [Fact]
+    public async Task Stop_ends_a_paired_machines_run_there()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The stand-in machine's tools are run with sh.");
+        await using var paired = new PairedMachines(null, ConnectAsync);
+        var machine = await paired.PairAsync("local", null, Ct);
+        var session = await machine.ConnectAsync(null, Ct);
+        var marker = Path.Combine(_root, "ended");
+        var plan = new Build.LaunchPlan("sh", "", _root, new Dictionary<string, string>(), null) { ArgumentList = ["-c", "echo started; trap 'touch " + marker + "; exit 9' TERM; while true; do sleep 0.1; done"] };
+        var output = new Output.OutputService();
+        using var runs = new Build.RunService(null!, output, _ => { });
+        var program = await runs.StartPlanOnAsync("key", "Loop", plan, machine.Launcher(session), machine.Name, Ct);
+        await WaitUntilAsync(() => program.Channel!.GetText().Contains("started", StringComparison.Ordinal));
+        await program.StopAsync();
+        await program.Exited.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await WaitUntilAsync(() => !runs.Running.Contains(program));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(started.Elapsed < TimeSpan.FromSeconds(30), "The condition didn't hold within 30 s.");
+            await Task.Delay(20, Ct);
+        }
+    }
+
     [Theory]
     [InlineData("ada@mac", "ssh:ada@mac")]
     [InlineData("  mac  ", "ssh:mac")]

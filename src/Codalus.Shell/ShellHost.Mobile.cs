@@ -28,6 +28,7 @@ public sealed partial class ShellHost
     private void InitializeMobile()
     {
         Workbench.Settings.Register(MobileService.Descriptors(ContributionSource.Shell));
+        InitializePairedMachines();
         DevicesWindow = new DevicesViewModel(this);
         InitializeAndroidTools();
         UseMobileService(new MobileService(
@@ -47,6 +48,7 @@ public sealed partial class ShellHost
     /// <summary>Devices and runs go through <paramref name="service"/> (tests give one on stand-in tools).</summary>
     internal void UseMobileService(MobileService service)
     {
+        service.PairedDevices ??= ct => Paired.DevicesAsync(ct); // a paired machine's devices with this one's (M68c)
         Mobile = service;
         InitializeAndroidSdk();
         service.Changed += (_, _) => Ui.Post(() =>
@@ -70,7 +72,7 @@ public sealed partial class ShellHost
 
     /// <summary>The framework a run of <paramref name="project"/> uses on this machine, or null.</summary>
     public string? MobileRunFramework(ProjectInfo project) =>
-        MobileTargets.RunFramework(project, Solutions.ActiveFrameworks.GetValueOrDefault(project.Path), Workbench.Platform); // the chosen framework; none chosen: Windows first on Windows (M44)
+        MobileTargets.RunFramework(project, Solutions.ActiveFrameworks.GetValueOrDefault(project.Path), Workbench.Platform, PairedRuns); // the chosen framework; none chosen: Windows first on Windows (M44)
 
     private void OnMobileProjectChanged(ProjectInfo project)
     {
@@ -206,12 +208,12 @@ public sealed partial class ShellHost
     /// </summary>
     internal List<QuickPickItem> DevicePickerItems(ProjectInfo project, Codalus.Platform.PlatformKind host)
     {
-        var platforms = project.TargetFrameworks.Select(MobileTargets.PlatformOf).Where(p => MobileTargets.RunsOn(p, host)).Distinct().ToList();
-        var current = MobileTargets.PlatformOf(MobileTargets.RunFramework(project, Solutions.ActiveFrameworks.GetValueOrDefault(project.Path), host));
+        var platforms = project.TargetFrameworks.Select(MobileTargets.PlatformOf).Where(p => MobileTargets.RunsOn(p, host) || PairedRuns(p)).Distinct().ToList();
+        var current = MobileTargets.PlatformOf(MobileTargets.RunFramework(project, Solutions.ActiveFrameworks.GetValueOrDefault(project.Path), host, PairedRuns));
         var items = new List<QuickPickItem>();
         foreach (var device in Mobile.Devices.Where(d => platforms.Contains(d.Platform)).OrderBy(d => d.Platform != current).ThenBy(d => d.Platform).ThenByDescending(d => d.IsRunning))
         {
-            var chosen = Mobile.DeviceFor(device.Platform)?.Id == device.Id && device.Platform == current;
+            var chosen = Mobile.DeviceFor(device.Platform)?.SelectionKey == device.SelectionKey && device.Platform == current;
             items.Add(new QuickPickItem(device.Label)
             {
                 Tag = device,
@@ -310,9 +312,27 @@ public sealed partial class ShellHost
             return;
         }
 
+        if (Mobile.Devices.Count == 0 && Paired.Machines.Count > 0)
+        {
+            await RefreshDevicesAsync().ConfigureAwait(true); // a paired Mac's iOS devices make iOS a framework that runs
+        }
+
         if (MobileRunFramework(project) is not { } framework)
         {
             Workbench.Notifications.Warning(Localizer.Format("msg.mobile.noFrameworkHere", "{0} has no target framework this machine runs: Android runs everywhere, iOS and Mac Catalyst need a Mac, Windows needs Windows.", project.Name));
+            return;
+        }
+
+        if (Mobile.DeviceFor(MobileTargets.PlatformOf(framework)) is { Machine: not null } paired)
+        {
+            // On a paired machine (M68c): its workloads and SDKs build it there, so this machine's aren't asked for.
+            if (paired is { IsUsable: false })
+            {
+                Workbench.Notifications.Warning(Localizer.Format("msg.mobile.unusable", "{0}: {1}", paired.Name, paired.Problem));
+                return;
+            }
+
+            await StartOnPairedDeviceAsync(project, framework, paired, debug).ConfigureAwait(true);
             return;
         }
 
@@ -564,19 +584,8 @@ public sealed partial class ShellHost
     private async Task DebugCoreClrOnIosDeviceAsync(ProjectInfo project, string framework, MobileDevice device)
     {
         var cache = Path.Combine(Path.GetTempPath(), "codalus-in-app-debugger");
-        var debugger = IosDeviceDebugging.Framework(cache);
-        var component = Codalus.Workbench.Components.ComponentIds.Debugger(IosDeviceDebugging.Platform);
-        if (debugger is null && Downloads.Offers(component))
+        if (await InAppDebuggerAsync(device, cache).ConfigureAwait(true) is not { } debugger)
         {
-            var got = await Downloads.EnsureAsync([component], Localizer.Format("msg.mobile.debuggingOn", "Debugging on {0}", device.Name), new Progress<string>(line => StatusBar.ShowMessage(line)), CancellationToken.None).ConfigureAwait(true);
-            debugger = got.TryGetValue(component, out var folder) ? IosDeviceDebugging.In(folder) : null;
-        }
-
-        if (debugger is null)
-        {
-            Workbench.Notifications.Error(Downloads.Offers(component)
-                ? Localizer.Get("msg.mobile.inAppDebuggerNotDownloaded", "The debugger for iPhones and iPads isn't downloaded, so the app can't be debugged: Tools → Components downloads or imports it.")
-                : Localizer.Get("msg.mobile.noInAppDebugger", "The debugger for iPhones and iPads (CodalusDebugger.framework) wasn't found with Codalus IDE."));
             return;
         }
 
@@ -622,6 +631,41 @@ public sealed partial class ShellHost
         {
             Workbench.Notifications.Error(Localizer.Format("msg.mobile.couldNotDebug", "Could not debug {0}: {1}", project.Name, ex.Message));
             program.Stop();
+        }
+    }
+
+    /// <summary>The in-app debugger's framework (ADR 0117): shipped, or downloaded once; null when it can't be had (said why).</summary>
+    private async Task<string?> InAppDebuggerAsync(MobileDevice device, string cache)
+    {
+        var debugger = IosDeviceDebugging.Framework(cache);
+        var component = Codalus.Workbench.Components.ComponentIds.Debugger(IosDeviceDebugging.Platform);
+        if (debugger is null && Downloads.Offers(component))
+        {
+            var got = await Downloads.EnsureAsync([component], Localizer.Format("msg.mobile.debuggingOn", "Debugging on {0}", device.Name), new Progress<string>(line => StatusBar.ShowMessage(line)), CancellationToken.None).ConfigureAwait(true);
+            debugger = got.TryGetValue(component, out var folder) ? IosDeviceDebugging.In(folder) : null;
+        }
+
+        if (debugger is null)
+        {
+            Workbench.Notifications.Error(Downloads.Offers(component)
+                ? Localizer.Get("msg.mobile.inAppDebuggerNotDownloaded", "The debugger for iPhones and iPads isn't downloaded, so the app can't be debugged: Tools → Components downloads or imports it.")
+                : Localizer.Get("msg.mobile.noInAppDebugger", "The debugger for iPhones and iPads (CodalusDebugger.framework) wasn't found with Codalus IDE."));
+        }
+
+        return debugger;
+    }
+
+    /// <summary>An Android project's package name (its <c>ApplicationId</c>), or null when it has none.</summary>
+    private async Task<string?> ApplicationIdAsync(ProjectInfo project)
+    {
+        try
+        {
+            var properties = await ProjectManagement.GetPropertiesAsync(project.Path, ["ApplicationId"], Solutions.Solution?.Active?.Configuration, CancellationToken.None).ConfigureAwait(true);
+            return properties.Properties.FirstOrDefault(p => p.Name == "ApplicationId")?.Value is { Length: > 0 } id ? id.Trim() : null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or Codalus.Rpc.JsonRpcRemoteException or Codalus.Rpc.JsonRpcConnectionLostException)
+        {
+            return null;
         }
     }
 
@@ -675,17 +719,7 @@ public sealed partial class ShellHost
             return;
         }
 
-        string? package = null;
-        try
-        {
-            var properties = await ProjectManagement.GetPropertiesAsync(project.Path, ["ApplicationId"], Solutions.Solution?.Active?.Configuration, CancellationToken.None).ConfigureAwait(true);
-            package = properties.Properties.FirstOrDefault(p => p.Name == "ApplicationId")?.Value is { Length: > 0 } id ? id.Trim() : null;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or Codalus.Rpc.JsonRpcRemoteException or Codalus.Rpc.JsonRpcConnectionLostException)
-        {
-        }
-
-        if (package is null)
+        if (await ApplicationIdAsync(project).ConfigureAwait(true) is not { } package)
         {
             Workbench.Notifications.Error(Localizer.Format("msg.mobile.noPackage", "{0} has no ApplicationId, the app's package name, which debugging on Android needs.", project.Name));
             return;

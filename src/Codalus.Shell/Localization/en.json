@@ -9349,5 +9349,7 @@
   "xamlPreview.themeVariant": "Theme variant",
   "xamlPreview.zoomActualSize": "Zoom; actual size",
   "xamlPreview.zoomIn": "Zoom in",
-  "xamlPreview.zoomOut": "Zoom out"
+  "xamlPreview.zoomOut": "Zoom out",
+  "devices.pairMachine": "Pair Machine…",
+  "devices.pairAMachine": "Pair a Mac or another machine to run apps on its devices"
 }

@@ -291,7 +291,7 @@ public sealed class PairedMachine : IAsyncDisposable
         bool StartThere(string program, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string>? environment)
         {
             // An emulator, started there and left running: it's that machine's process, ended with the connection at the latest.
-            _ = launcher.StartAsync(new ProcessLaunchInfo(unix ? program.Replace('\\', '/') : program, arguments) { Environment = environment }, CancellationToken.None)
+            _ = launcher.StartAsync(new ProcessLaunchInfo(unix ? program.Replace('\\', '/') : program, arguments) { Environment = environment, ToolTelemetryOptOut = true }, CancellationToken.None)
                 .ContinueWith(static t => t.Exception?.Handle(_ => true), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             return true;
         }

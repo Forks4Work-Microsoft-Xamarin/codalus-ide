@@ -42,6 +42,7 @@ public sealed class EditorOptions : ObservableObject
     public const string NavigationBarKey = "editor.navigationBar";
     public const string PerfTipsKey = "debug.perfTips";
     public const string InlineValuesKey = "debug.inlineValues";
+    public const string CodeThatWontRunKey = "debug.grayCodeThatWontRun";
 
     private readonly SettingsService _settings;
     private readonly string? _languageId;
@@ -53,7 +54,7 @@ public sealed class EditorOptions : ObservableObject
         Read();
         settings.Changed += (_, e) =>
         {
-            if (e.Affects("editor") || e.Affects(PerfTipsKey) || e.Affects(InlineValuesKey))
+            if (e.Affects("editor") || e.Affects(PerfTipsKey) || e.Affects(InlineValuesKey) || e.Affects(CodeThatWontRunKey))
             {
                 Ui.Post(() =>
                 {
@@ -173,6 +174,9 @@ public sealed class EditorOptions : ObservableObject
     /// <summary>Draw each line's values after it while the debugger is stopped (M62, ADR 0101); per language too.</summary>
     public bool InlineValues { get; private set; }
 
+    /// <summary>Fade the code the stopped program can't reach any more from the current statement (M67b).</summary>
+    public bool GrayCodeThatWontRun { get; private set; }
+
     private void Read()
     {
         var settings = _settings.ForLanguage(_languageId);
@@ -191,6 +195,7 @@ public sealed class EditorOptions : ObservableObject
         NavigationBar = settings.GetBoolean(NavigationBarKey, true);
         PerfTips = settings.GetBoolean(PerfTipsKey, true);
         InlineValues = settings.GetBoolean(InlineValuesKey, true);
+        GrayCodeThatWontRun = settings.GetBoolean(CodeThatWontRunKey, true);
         TabSize = Math.Clamp(settings.GetInt32(TabSizeKey, 4), 1, 16);
         InsertSpaces = settings.GetBoolean(InsertSpacesKey, true);
         WordWrap = settings.GetBoolean(WordWrapKey);

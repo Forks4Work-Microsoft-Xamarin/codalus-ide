@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Codalus.Shell.ViewModels;
@@ -191,6 +194,100 @@ public sealed class DebugCodalusTests
         await f.RunAsync("debug.start");
         await StoppedAtAsync(f, features, "features-measure", seconds: 180);
         Assert.Equal(false, f.Shell.Workbench.Context.GetValue("debugCanStepBack"));
+        await f.RunAsync("debug.stop");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle, seconds: 60);
+    }
+
+    [AvaloniaFact]
+    public async Task The_timeline_lists_the_calls_around_the_stop_and_selecting_one_shows_it()
+    {
+        await using var f = ShellFixture.Create();
+        var features = await OpenAsync(f);
+        f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));
+        await f.RunAsync("debug.start");
+        await StoppedAtAsync(f, features, "features-measure", seconds: 180);
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.CanShowTimeline);
+
+        // The code Run can't reach any more from the stop is faded: what ran before it, the loop included.
+        var editor = f.Shell.ActiveEditor!.Controller!;
+        int[] before = [Line(features, "features-start"), Line(features, "features-start") + 1, Line(features, "features-loop"), Line(features, "features-nested")];
+        await ShellFixture.PumpUntil(() => editor.CodeThatWontRunLines.Order().SequenceEqual(before), describe: () => "faded: " + string.Join(", ", editor.CodeThatWontRunLines.Order()) + " (" + editor.CodeThatWontRunOutcome + ")");
+
+        // Debug → Windows → Timeline: the stopped method's call (shown, still running) and the calls it made, in order.
+        await f.RunAsync("workbench.view." + TimelineViewModel.ToolWindowId);
+        var timeline = f.Shell.Timeline;
+        await ShellFixture.PumpUntil(() => timeline.Rows.Count > 0);
+        Assert.Contains("Debuggee.Features.Run", timeline.Summary, StringComparison.Ordinal);
+        var current = Assert.Single(timeline.Rows, r => r.IsCurrent);
+        Assert.Equal(timeline.Rows[0], current);
+        Assert.Equal(current, timeline.Selected);
+        Assert.Equal("running", current.Result);
+        var made = timeline.Rows.Skip(1).Select(r => r.Call.Name).ToList();
+        Assert.Equal(["Debuggee.Features.Twice", "Debuggee.Features.Join", "Debuggee.Features.Shout"], made);
+        var shout = timeline.Rows.Single(r => r.Call.Name == "Debuggee.Features.Shout");
+        Assert.Equal(("  Debuggee.Features.Shout(value: \"a-bb\")", "\"A-BB!\""), (shout.Text, shout.Result));
+
+        // A search goes through the whole recording.
+        timeline.Filter = "A-BB!";
+        await ShellFixture.PumpUntil(() => timeline.Rows.Count == 1);
+        Assert.Equal("Debuggee.Features.Shout", timeline.Rows[0].Call.Name);
+        timeline.Filter = string.Empty;
+        await ShellFixture.PumpUntil(() => timeline.Rows.Count > 1);
+
+        // Selecting Shout enters the recording at its call: its line, its argument in Locals (which shares the Timeline's
+        // place, so it shows them once it's shown), and the Timeline around it.
+        timeline.Selected = timeline.Rows.Single(r => r.Call.Name == "Debuggee.Features.Shout");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.InRecordedHistory);
+        await StoppedAtAsync(f, features, "features-shout");
+        await ShellFixture.PumpUntil(() => timeline.Rows.Any(r => r is { IsCurrent: true, Call.Name: "Debuggee.Features.Shout" }));
+        Assert.Empty(f.Shell.ActiveEditor!.Controller!.CodeThatWontRunLines); // a recorded call isn't the live program's
+        await f.RunAsync("workbench.view." + VariablesViewModel.LocalsWindowId);
+        await ShellFixture.PumpUntil(() => f.Shell.Locals.Roots.Any(r => r is { Name: "value", Value: "\"a-bb\"" }));
+
+        await f.RunAsync("debug.returnToLive");
+        await ShellFixture.PumpUntil(() => !f.Shell.Debugger.InRecordedHistory);
+        await StoppedAtAsync(f, features, "features-measure");
+        await ShellFixture.PumpUntil(() => f.Shell.ActiveEditor!.Controller!.CodeThatWontRunLines.Count == before.Length);
+        await f.RunAsync("debug.stop");
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle && timeline.IsEmpty, seconds: 60);
+    }
+
+    [AvaloniaFact]
+    public async Task Agents_read_the_recorded_calls_and_step_back_through_them()
+    {
+        await using var f = ShellFixture.Create();
+        var features = await OpenAsync(f);
+        f.Shell.Debugger.Breakpoints.Set(new BreakpointSpec(features, Line(features, "features-measure")));
+        await f.RunAsync("debug.start");
+        await StoppedAtAsync(f, features, "features-measure", seconds: 180);
+        await ShellFixture.PumpUntil(() => f.Shell.Debugger.CanShowTimeline);
+        async Task<string> CallAsync(string tool, string json = "{}")
+        {
+            var result = await f.Shell.IdeToolAsync(tool, JsonElement.Parse(json), "Claude", CancellationToken.None);
+            Assert.False(result.IsError, result.Text);
+            return result.Text;
+        }
+
+        // The stopped method's call, still running, and the calls it made with their values.
+        var timeline = await CallAsync("debug_get_timeline");
+        Assert.Contains("Calls of Debuggee.Features.Run", timeline, StringComparison.Ordinal);
+        Assert.Matches(@"#\d+ Debuggee\.Features\.Run\(.*\) \(running\)  ← shown", timeline);
+        Assert.Contains("Debuggee.Features.Shout(value: \"a-bb\") → \"A-BB!\"", timeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("Debuggee.Features.Twice", await CallAsync("debug_get_timeline", """{"filter":"A-BB!"}"""), StringComparison.Ordinal);
+
+        // Shout's call, as it was: its line and its argument.
+        var shout = Regex.Match(timeline, @"#(\d+) +Debuggee\.Features\.Shout").Groups[1].Value;
+        var shown = await CallAsync("debug_step_back", $$"""{"position":{{shout}}}""");
+        Assert.Contains("Showing recorded call", shown, StringComparison.Ordinal);
+        Assert.Contains(string.Create(CultureInfo.InvariantCulture, $"Debuggee/Features.cs:{Line(features, "features-shout")}"), shown, StringComparison.Ordinal);
+        Assert.Contains("value = \"a-bb\"", await CallAsync("debug_get_variables"), StringComparison.Ordinal);
+
+        // A step back from there, then back to the live program at its stop.
+        Assert.Contains("Showing recorded call", await CallAsync("debug_step_back"), StringComparison.Ordinal);
+        var live = await CallAsync("debug_step_forward", """{"live":true}""");
+        Assert.DoesNotContain("Showing recorded call", live, StringComparison.Ordinal);
+        Assert.Contains(string.Create(CultureInfo.InvariantCulture, $"Debuggee/Features.cs:{Line(features, "features-measure")}"), live, StringComparison.Ordinal);
+
         await f.RunAsync("debug.stop");
         await ShellFixture.PumpUntil(() => f.Shell.Debugger.State == DebugState.Idle, seconds: 60);
     }

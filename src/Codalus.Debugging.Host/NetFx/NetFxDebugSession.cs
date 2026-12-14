@@ -1764,6 +1764,8 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     private void RunsOn()
     {
         _history = null;
+        _stopRecording = null;
+        _stopHistories.Clear();
         _recordedValues = null;
         _recordedFrames.Clear();
         _recordedLocals.Clear();

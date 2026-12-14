@@ -1331,6 +1331,18 @@ public sealed class CompoundDebugAdapter : IDebugAdapter
         return part.Adapter.HistoryStepAsync(thread, move, cancellationToken);
     }
 
+    public async Task<TimelineResponse> TimelineAsync(TimelineArguments arguments, CancellationToken cancellationToken)
+    {
+        var (part, thread) = ThreadOwner(arguments.ThreadId, "codalus/timeline");
+        return await part.Adapter.TimelineAsync(arguments with { ThreadId = thread }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task ShowRecordedAsync(int threadId, int position, CancellationToken cancellationToken)
+    {
+        var (part, thread) = ThreadOwner(threadId, "codalus/showRecorded");
+        return part.Adapter.ShowRecordedAsync(thread, position, cancellationToken);
+    }
+
     public Task FreezeThreadAsync(int threadId, bool frozen, CancellationToken cancellationToken)
     {
         var (part, thread) = ThreadOwner(threadId, "codalus/freezeThread");

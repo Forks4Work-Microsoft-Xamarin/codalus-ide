@@ -2194,6 +2194,68 @@ public sealed class DebugService : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether the stop's recorded calls can be listed (the Timeline, M67b): a recorded launch, stopped.</summary>
+    public bool CanShowTimeline => StoppedCapabilities?.SupportsRecordedHistory == true;
+
+    /// <summary>
+    /// The Timeline (M67b): the current thread's recorded calls around the method shown, or all of them, the newest
+    /// <paramref name="count"/> that contain <paramref name="filter"/>. The problem's message when they can't be listed.
+    /// </summary>
+    public async Task<(TimelineResponse? Timeline, string? Problem)> GetTimelineAsync(bool allCalls, string? filter, int? count = null, CancellationToken cancellationToken = default)
+    {
+        if (_adapter is not { } adapter || State != DebugState.Stopped)
+        {
+            return (null, Localizer.Get("msg.debugService.programIsntStopped", "The program isn't stopped."));
+        }
+
+        if (!CanShowTimeline)
+        {
+            return (null, Localizer.Get("msg.debugService.notRecorded", "The program's calls aren't recorded: Step Back needs the Codalus debugger with recording on (debug.recording)."));
+        }
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_session.Token, cancellationToken);
+            return (await adapter.TimelineAsync(new TimelineArguments(CurrentThread, allCalls, filter, count), linked.Token).ConfigureAwait(false), null);
+        }
+        catch (DapException ex)
+        {
+            return (null, ex.Message);
+        }
+        catch (Exception ex) when (ex is DapConnectionLostException or NotSupportedException)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>Shows the current thread's recorded history at a call the Timeline listed (M67b); the problem, or null.</summary>
+    public async Task<string?> ShowRecordedCallAsync(int position)
+    {
+        if (_adapter is not { } adapter || State != DebugState.Stopped)
+        {
+            return Localizer.Get("msg.debugService.programIsntStopped", "The program isn't stopped.");
+        }
+
+        if (!CanShowTimeline)
+        {
+            return Localizer.Get("msg.debugService.notRecorded", "The program's calls aren't recorded: Step Back needs the Codalus debugger with recording on (debug.recording).");
+        }
+
+        try
+        {
+            await adapter.ShowRecordedAsync(CurrentThread, position, _session.Token).ConfigureAwait(false);
+            return null;
+        }
+        catch (DapException ex)
+        {
+            return ex.Message;
+        }
+        catch (Exception ex) when (ex is DapConnectionLostException or OperationCanceledException or NotSupportedException)
+        {
+            return ex.Message;
+        }
+    }
+
     private void SetRecordedPosition(RecordedPositionEvent? position)
     {
         if (RecordedPosition == position)

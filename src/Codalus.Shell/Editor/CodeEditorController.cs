@@ -60,6 +60,8 @@ public sealed partial class CodeEditorController : IDisposable
     private IReadOnlyList<InlineValueLine> _inlineValueLines = [];
     private Dictionary<string, string> _lastInlineValues = new(StringComparer.Ordinal);
     private CancellationTokenSource? _inlineValuesLoad;
+    private readonly CodeThatWontRunMarker _wontRun = new();
+    private CancellationTokenSource? _wontRunLoad;
     private readonly Popup? _exceptionPopup;
     private StopInfo? _exceptionShownFor;
     private readonly GitChangeMargin _gitMargin = new();
@@ -146,6 +148,7 @@ public sealed partial class CodeEditorController : IDisposable
         var view = editor.TextArea.TextView;
         view.LineTransformers.Add(_colorizer);
         view.LineTransformers.Add(_markers);
+        view.LineTransformers.Add(_wontRun);
         _link = new DefinitionLink(editor, DefinitionsAtAsync);
         view.LineTransformers.Add(_link);
         view.BackgroundRenderers.Add(_highlights);
@@ -180,6 +183,12 @@ public sealed partial class CodeEditorController : IDisposable
         services.Debugger.StateChanged += OnDebuggerChanged;
         services.Debugger.FrameChanged += OnDebuggerChanged;
         services.Debugger.Stopped += OnDebuggerStopped;
+        if (services.Debugger.State == DebugState.Stopped)
+        {
+            // Opened at a stop (the debugger shows a file that wasn't open): its marks, inline values and faded code now.
+            OnDebuggerChanged(this, EventArgs.Empty);
+        }
+
         _coverageMargin = new CoverageMargin(() => Model.Path, services.Tests.Coverage);
         _hotLineMargin = new HotLineMargin(() => Model.Path, services.HotLines);
         if (!inDiff)
@@ -2673,8 +2682,74 @@ public sealed partial class CodeEditorController : IDisposable
 
         _breakpointMargin.InvalidateVisual();
         RefreshInlineValues();
+        RefreshCodeThatWontRun();
         Editor.TextArea.TextView.InvalidateLayer(KnownLayer.Background);
     });
+
+    // ------------------------------------------------------------------ code that won't run (M67b)
+
+    /// <summary>The faded lines (1-based), for tests.</summary>
+    internal IReadOnlyCollection<int> CodeThatWontRunLines => _wontRun.Lines;
+
+    /// <summary>How the last refresh of the code that won't run went (failure messages).</summary>
+    internal string CodeThatWontRunOutcome { get; private set; } = "not refreshed";
+
+    /// <summary>Completes once the latest stop's code that won't run is drawn (tests).</summary>
+    internal Task CodeThatWontRunLoaded { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// At a live stop in this document, asks the language service which lines of the stopped method the program can't
+    /// reach any more from the selected frame's statement, and fades them. Off the stop, in a recorded call, or with the
+    /// setting off, nothing is faded; a newer stop cancels an answer still coming.
+    /// </summary>
+    private void RefreshCodeThatWontRun()
+    {
+        _wontRunLoad?.Cancel();
+        _wontRunLoad = null;
+        var debugger = _services.Debugger;
+        if (!_services.Options.GrayCodeThatWontRun || debugger.InRecordedHistory || CurrentDebugLine() is not { } line
+            || debugger.SelectedFrame is not { } frame || Client is not { } client)
+        {
+            CodeThatWontRunOutcome = !_services.Options.GrayCodeThatWontRun ? "turned off" : debugger.InRecordedHistory ? "a recorded call"
+                : CurrentDebugLine() is null ? "no stop in this document" : debugger.SelectedFrame is null ? "no selected frame" : "no language service for this document";
+            if (_wontRun.Lines.Count > 0)
+            {
+                _wontRun.Set([]);
+                Editor.TextArea.TextView.Redraw();
+            }
+
+            CodeThatWontRunLoaded = Task.CompletedTask;
+            return;
+        }
+
+        var load = new CancellationTokenSource();
+        _wontRunLoad = load;
+        CodeThatWontRunLoaded = LoadCodeThatWontRunAsync(client, new Position(line - 1, Math.Max(0, frame.Column - 1)), load.Token);
+    }
+
+    private async Task LoadCodeThatWontRunAsync(LanguageHostClient client, Position position, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<(int Line, int Start, int End)> ranges;
+        try
+        {
+            var answer = await client.CodeThatWontRunAsync(DocumentUris.FromPath(Model.Path), position, cancellationToken).ConfigureAwait(true);
+            ranges = [.. answer.Select(r => (r.Start.Line + 1, r.Start.Character, r.End.Character))];
+            CodeThatWontRunOutcome = $"line {position.Line + 1}: {ranges.Count} lines";
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException or ObjectDisposedException or Codalus.Rpc.JsonRpcRemoteException or Codalus.Rpc.JsonRpcConnectionLostException)
+        {
+            ranges = []; // a convenience: a failed read fades nothing
+            CodeThatWontRunOutcome = $"line {position.Line + 1}: {ex.GetType().Name}: {ex.Message}";
+        }
+
+        if (cancellationToken.IsCancellationRequested || _disposed)
+        {
+            return;
+        }
+
+        _wontRun.Set(ranges);
+        Editor.TextArea.TextView.Redraw();
+    }
 
     // ------------------------------------------------------------------ inline values (M62)
 

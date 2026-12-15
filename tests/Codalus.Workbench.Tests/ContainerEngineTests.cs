@@ -32,6 +32,11 @@ internal sealed class ContainerDatabase : IAsyncDisposable
             Skip("No container runtime (docker or podman) is available");
         }
 
+        if (await PullAsync(image) is { } pullError)
+        {
+            Skip($"The image {image} couldn't be pulled: {pullError}");
+        }
+
         var name = "codalus-test-" + Guid.NewGuid().ToString("N")[..12];
         var arguments = new List<string> { "run", "-d", "--rm", "--name", name, "-p", $"127.0.0.1::{containerPort}" };
         foreach (var variable in environment)
@@ -59,6 +64,46 @@ internal sealed class ContainerDatabase : IAsyncDisposable
 
         return new ContainerDatabase(id, port);
     }
+
+    /// <summary>
+    /// Pulls <paramref name="image"/> unless it's here already: null once it is, else what the last attempt said. A
+    /// download, so a network error mid-pull is tried again, as <c>curl --retry</c> in <c>eng/</c>, up to three times:
+    /// the runner's pull of SQL Server's image from mcr.microsoft.com was reset mid-download twice (runs 43498568208
+    /// and 49610969092, docs/ci-flakes.md) before any of the test's code ran. Any other error is the first attempt's.
+    /// </summary>
+    private static async Task<string?> PullAsync(string image)
+    {
+        if (Run("image", "inspect", "--format", "{{.Id}}", image) is (0, _))
+        {
+            return null;
+        }
+
+        string? error = null;
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            var (code, output) = Run(["pull", "--quiet", image], timeoutSeconds: 600);
+            if (code == 0)
+            {
+                return null;
+            }
+
+            error = $"attempt {attempt}: {output.Trim()}";
+            if (!IsNetworkError(output))
+            {
+                return error;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5 * attempt));
+        }
+
+        return error;
+    }
+
+    /// <summary>Whether a pull's output is a network failure that another attempt may not meet (a reset, a timeout, a dropped TLS session, a registry's 5xx).</summary>
+    internal static bool IsNetworkError(string output) => s_networkErrors.Any(text => output.Contains(text, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly string[] s_networkErrors =
+        ["connection reset", "i/o timeout", "TLS handshake timeout", "unexpected EOF", "connection refused", "timed out", "net/http", "503 Service Unavailable", "502 Bad Gateway", "500 Internal Server Error", "504 Gateway Timeout"];
 
     /// <summary>Waits until the server answers, or skips (with the container's log) after <paramref name="seconds"/>.</summary>
     public async Task WaitAsync(DataService data, string engine, string connectionString, int seconds = 180)
@@ -152,6 +197,15 @@ public sealed class ContainerEngineTests : IAsyncLifetime
 
     private static CancellationToken Timeout(int seconds = 120) =>
         CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken, new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token).Token;
+
+    [Theory]
+    [InlineData("docker: failed to copy: read tcp 10.1.0.137:52504->150.171.69.10:443: read: connection reset by peer", true)]
+    [InlineData("Error response from daemon: Get \"https://mcr.microsoft.com/v2/\": net/http: TLS handshake timeout", true)]
+    [InlineData("Error response from daemon: received unexpected HTTP status: 503 Service Unavailable", true)]
+    [InlineData("Error response from daemon: manifest for mcr.microsoft.com/mssql/server:9999 not found: manifest unknown", false)]
+    [InlineData("Error response from daemon: pull access denied for contoso/db, repository does not exist", false)]
+    public void An_image_pull_is_tried_again_only_after_a_network_error(string output, bool network) =>
+        Assert.Equal(network, ContainerDatabase.IsNetworkError(output));
 
     public ValueTask InitializeAsync()
     {

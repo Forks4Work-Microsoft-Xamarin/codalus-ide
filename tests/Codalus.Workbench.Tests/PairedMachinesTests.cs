@@ -83,6 +83,23 @@ public sealed class PairedMachinesTests : IDisposable
             """);
     }
 
+    /// <summary>
+    /// The paired machine's one phone. The stand-in server runs on this machine, so on a Mac the machine also lists
+    /// itself for Mac Catalyst (M68d), tagged with the machine and named for the platform (macOS CI, run 49417654063).
+    /// </summary>
+    private static MobileDevice OnlyPhone(IReadOnlyList<MobileDevice> devices)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var mac = Assert.Single(devices, d => d.Platform == MobilePlatform.MacCatalyst);
+            Assert.Equal((MobileTargets.ThisMacId, MobileDeviceKind.ThisMac, "local", "Mac Catalyst"), (mac.Id, mac.Kind, mac.Machine, mac.Name));
+            Assert.Equal("local|" + MobileTargets.ThisMacId, mac.SelectionKey);
+            devices = [.. devices.Where(d => d != mac)];
+        }
+
+        return Assert.Single(devices);
+    }
+
     [Fact]
     public async Task A_paired_machines_devices_are_listed_with_this_machines_tagged_with_it()
     {
@@ -95,7 +112,7 @@ public sealed class PairedMachinesTests : IDisposable
 
         var devices = await paired.DevicesAsync(Ct);
         Assert.True(machine.Problem is null, machine.Problem);
-        var phone = Assert.Single(devices);
+        var phone = OnlyPhone(devices);
         Assert.Equal(("0a1b2c3d", MobilePlatform.Android, "local", machine.Name), (phone.Id, phone.Platform, phone.Machine, phone.MachineName));
         Assert.Equal("local|0a1b2c3d", phone.SelectionKey);
         Assert.Contains(machine.Name, phone.Label, StringComparison.Ordinal);
@@ -108,10 +125,11 @@ public sealed class PairedMachinesTests : IDisposable
             PairedDevices = paired.DevicesAsync,
         };
         var listed = await here.RefreshAsync(Ct);
-        Assert.Equal("local|0a1b2c3d", Assert.Single(listed).SelectionKey);
-        here.Select(listed[0]);
+        var listedPhone = OnlyPhone(listed);
+        Assert.Equal("local|0a1b2c3d", listedPhone.SelectionKey);
+        here.Select(listedPhone);
         Assert.Equal("local|0a1b2c3d", here.Selections[nameof(MobilePlatform.Android)]);
-        Assert.Equal(listed[0], here.DeviceFor(MobilePlatform.Android));
+        Assert.Equal(listedPhone, here.DeviceFor(MobilePlatform.Android));
     }
 
     [Fact]
@@ -212,7 +230,7 @@ public sealed class PairedMachinesTests : IDisposable
         var machine = await paired.PairAsync("local", null, Ct);
         var listed = await paired.DevicesAsync(Ct);
         Assert.True(machine.Problem is null, machine.Problem);
-        var phone = Assert.Single(listed);
+        var phone = OnlyPhone(listed);
         var info = new Codalus.Projects.Protocol.ProjectInfo(project, "Contoso.App", Codalus.Projects.Protocol.ProjectStates.Loaded, null, ["net10.0-android"], "Exe", [], [], [], true) { UsesMaui = true };
         var run = await machine.PrepareRunAsync(info, solution, Setup.EnvironmentCheck.RunProcessAsync, null, Ct);
         Assert.Equal(3, run.Copied.Sent);
@@ -271,7 +289,7 @@ public sealed class PairedMachinesTests : IDisposable
 
         await using var paired = new PairedMachines(null, ConnectAsync);
         var machine = await paired.PairAsync("local", null, Ct);
-        var phone = Assert.Single(await paired.DevicesAsync(Ct));
+        var phone = OnlyPhone(await paired.DevicesAsync(Ct));
         var info = new Codalus.Projects.Protocol.ProjectInfo(project, "Contoso.App", Codalus.Projects.Protocol.ProjectStates.Loaded, null, ["net11.0-android"], "Exe", [], [], [], true) { UsesMaui = true };
         var run = await machine.PrepareRunAsync(info, solution, Setup.EnvironmentCheck.RunProcessAsync, null, Ct);
         var remoteProject = run.Paths.ToRemote(project);

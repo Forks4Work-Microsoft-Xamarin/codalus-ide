@@ -21,8 +21,11 @@ public sealed class TableDataView : UserControl, IPaneView
     private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0) };
     private readonly TextBlock _message = new() { Margin = new Thickness(10, 4), TextWrapping = TextWrapping.Wrap };
     private readonly List<Control> _editing = [];
+    private readonly TextBox _document;
+    private readonly Avalonia.Controls.Grid _body = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto,0") };
+    private bool _updatingDocument;
 
-    public TableDataView(TableDataViewModel vm)
+    public TableDataView(TableDataViewModel vm, Infrastructure.EditorFont? font = null)
     {
         _vm = vm;
         DataContext = vm;
@@ -74,13 +77,71 @@ public sealed class TableDataView : UserControl, IPaneView
         DockPanel.SetDock(footer, Avalonia.Controls.Dock.Bottom);
         root.Children.Add(top);
         root.Children.Add(footer);
-        root.Children.Add(_grid);
+
+        // MongoDB: the selected document, whole, beside the grid (D62).
+        _document = new TextBox
+        {
+            AcceptsReturn = true,
+            AcceptsTab = false,
+            TextWrapping = TextWrapping.NoWrap,
+            FontFamily = font?.Family ?? FontFamily.Default,
+            PlaceholderText = Localizer.Get("msg.dataViews.selectADocument", "Select a document to see it whole and edit it here."),
+            VerticalContentAlignment = VerticalAlignment.Top,
+            BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(_document, Localizer.Get("msg.dataViews.documentJson", "The selected document (JSON)"));
+        _document.TextChanged += (_, _) =>
+        {
+            if (!_updatingDocument && vm.HasSelectedDocument)
+            {
+                vm.SelectedDocument = _document.Text ?? string.Empty;
+            }
+        };
+        var splitter = new GridSplitter { ResizeDirection = GridResizeDirection.Columns, Width = 4 };
+        Avalonia.Controls.Grid.SetColumn(splitter, 1);
+        Avalonia.Controls.Grid.SetColumn(_document, 2);
+        _body.Children.Add(_grid);
+        _body.Children.Add(splitter);
+        _body.Children.Add(_document);
+        root.Children.Add(_body);
         Content = root;
 
         _grid.SelectionChanged += (_, row) => vm.SelectedRow = row;
         vm.GridChanged += (_, _) => Update();
-        vm.PropertyChanged += (_, _) => UpdateText();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(TableDataViewModel.SelectedDocument) or nameof(TableDataViewModel.HasSelectedDocument) or nameof(TableDataViewModel.IsDocuments) or nameof(TableDataViewModel.IsReadOnly))
+            {
+                UpdateDocument();
+            }
+
+            UpdateText();
+        };
         Update();
+    }
+
+    /// <summary>The JSON pane (MongoDB's collections).</summary>
+    public TextBox DocumentPane => _document;
+
+    public string? FilterPlaceholder => _filter.PlaceholderText;
+
+    private void UpdateDocument()
+    {
+        var documents = _vm.IsDocuments;
+        _body.ColumnDefinitions[2].Width = documents ? new GridLength(Math.Max(_body.ColumnDefinitions[2].Width.Value, 360)) : new GridLength(0);
+        _body.ColumnDefinitions[1].Width = documents ? GridLength.Auto : new GridLength(0);
+        _document.IsVisible = documents;
+        _filter.PlaceholderText = documents
+            ? Localizer.Get("msg.dataViews.filterDocumentsPlaceholder", "Filter: a query document such as { status: \"active\" }, then Enter")
+            : Localizer.Get("msg.dataViews.filterPlaceholder", "Filter: a WHERE condition, then Enter");
+        _document.IsReadOnly = !_vm.HasSelectedDocument || _vm.IsReadOnly || _vm.SelectedRow?.State == DataRowStates.Deleted;
+        var text = _vm.SelectedDocument ?? string.Empty;
+        if (!string.Equals(_document.Text ?? string.Empty, text, StringComparison.Ordinal))
+        {
+            _updatingDocument = true;
+            _document.Text = text;
+            _updatingDocument = false;
+        }
     }
 
     public DataGridView Grid => _grid;
@@ -97,6 +158,7 @@ public sealed class TableDataView : UserControl, IPaneView
     private void Update()
     {
         _grid.Model = _vm.Grid;
+        UpdateDocument();
         UpdateText();
     }
 

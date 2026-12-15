@@ -326,6 +326,10 @@ public sealed class DataShellTests
     [InlineData(DataEngines.Cassandra, "Contact Points=cass.internal;Keyspace=shop", "Contact Points=cass.internal;Keyspace=shop")]
     [InlineData(DataEngines.Snowflake, "account=contoso-main;db=SHOP;user=APP;warehouse=WH", "Account=contoso-main;Db=SHOP;User=APP;Warehouse=WH")]
     [InlineData(DataEngines.Snowflake, "Account=contoso-main;User=APP;Authenticator=snowflake_jwt;Private_Key_File=/keys/rsa_key.p8;Role=ANALYST", "Account=contoso-main;User=APP;Authenticator=snowflake_jwt;Private_Key_File=/keys/rsa_key.p8;Role=ANALYST")]
+    [InlineData(DataEngines.MongoDb, "mongodb://app@mongo.internal:27017/shop?authSource=admin", "mongodb://app@mongo.internal:27017/shop?authSource=admin")]
+    [InlineData(DataEngines.MongoDb, "mongodb://mongo.internal/shop", "mongodb://mongo.internal/shop")]
+    [InlineData(DataEngines.Redis, "Host=cache.internal;Port=6380;Database=2;Ssl=true", "Host=cache.internal;Port=6380;Database=2;Ssl=true")]
+    [InlineData(DataEngines.Redis, "host=cache.internal;user=app", "Host=cache.internal;User=app")]
     // As the connection string: what the fields don't write.
     [InlineData(DataEngines.SqlServer, "Server=tcp:db,1433;User ID=app", null)]
     [InlineData(DataEngines.SqlServer, @"Server=.\SQLEXPRESS;User ID=app", null)]
@@ -342,6 +346,10 @@ public sealed class DataShellTests
     [InlineData(DataEngines.Snowflake, "Account=contoso-main;User=APP;Authenticator=externalbrowser", null)]
     [InlineData(DataEngines.Snowflake, "Account=contoso-main;User=APP;Private_Key_Pwd=secret;Authenticator=snowflake_jwt;Private_Key_File=k.p8", null)]
     [InlineData(DataEngines.Snowflake, "Account=contoso-main;Db=SHOP", null)]
+    [InlineData(DataEngines.MongoDb, "mongodb+srv://cluster0.example.net/shop", null)]
+    [InlineData(DataEngines.MongoDb, "mongodb://a.internal,b.internal/shop?replicaSet=rs0", null)]
+    [InlineData(DataEngines.MongoDb, "mongodb://app:secret@mongo.internal/shop", null)]
+    [InlineData(DataEngines.Redis, "redis://cache.internal:6379/0", null)]
     public void A_stored_connection_string_opens_in_the_fields_when_they_make_it_again(string engine, string stored, string? fromFields)
     {
         var form = new ConnectionFormViewModel("id", _ => Task.FromResult(string.Empty), _ => Task.CompletedTask) { Engine = engine };

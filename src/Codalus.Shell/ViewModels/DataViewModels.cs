@@ -17,6 +17,9 @@ public static class DbNodeKinds
     public const string Group = "group";
     public const string Connection = "connection";
     public const string Database = "database";
+
+    /// <summary>A Redis database: its keys open in a Keys page.</summary>
+    public const string Keys = "keys";
     public const string Folder = "folder";
     public const string Table = "table";
     public const string View = "view";
@@ -224,6 +227,7 @@ public sealed class DatabaseExplorerViewModel : ObservableObject
 public sealed class DataRowViewModel : ObservableObject
 {
     private string _state;
+    private string? _editedDocument;
 
     public DataRowViewModel(string?[] values, string state = DataRowStates.Unchanged)
     {
@@ -235,6 +239,36 @@ public sealed class DataRowViewModel : ObservableObject
     public string?[] Original { get; }
 
     public string?[] Values { get; }
+
+    /// <summary>MongoDB: the row's whole document as read, in shell JSON (null: a table's row, or a new document).</summary>
+    public string? Document { get; init; }
+
+    /// <summary>MongoDB: the document as edited in the JSON pane; null when it wasn't (a commit then replaces the document).</summary>
+    public string? EditedDocument
+    {
+        get => _editedDocument;
+        set
+        {
+            if (!SetField(ref _editedDocument, value))
+            {
+                return;
+            }
+
+            if (_state == DataRowStates.Unchanged && IsDocumentEdited)
+            {
+                State = DataRowStates.Modified;
+            }
+            else if (_state == DataRowStates.Modified && !IsDocumentEdited && Enumerable.Range(0, Values.Length).All(i => !IsChanged(i)))
+            {
+                State = DataRowStates.Unchanged;
+            }
+        }
+    }
+
+    public bool IsDocumentEdited => _editedDocument is not null && !string.Equals(_editedDocument, Document, StringComparison.Ordinal);
+
+    /// <summary>Some of the row's cells were edited (not its document).</summary>
+    public bool HasCellEdits => _state == DataRowStates.Modified && Enumerable.Range(0, Values.Length).Any(IsChanged);
 
     public string State
     {
@@ -266,7 +300,7 @@ public sealed class DataRowViewModel : ObservableObject
         {
             State = DataRowStates.Modified;
         }
-        else if (_state == DataRowStates.Modified && Enumerable.Range(0, Values.Length).All(i => !IsChanged(i)))
+        else if (_state == DataRowStates.Modified && !IsDocumentEdited && Enumerable.Range(0, Values.Length).All(i => !IsChanged(i)))
         {
             State = DataRowStates.Unchanged;
         }
@@ -287,6 +321,11 @@ public sealed class DataGridModel(ResultColumn[] columns, bool editable)
     public ResultColumn[] Columns { get; } = columns;
 
     public bool Editable { get; } = editable;
+
+    /// <summary>Columns shown but not edited in an editable grid (a Redis list's index); null: none.</summary>
+    public bool[]? ReadOnlyColumns { get; init; }
+
+    public bool IsEditable(int column) => Editable && (ReadOnlyColumns is null || !ReadOnlyColumns[column]);
 
     public ObservableCollection<DataRowViewModel> Rows { get; } = [];
 
@@ -317,6 +356,8 @@ public sealed class TableDataViewModel : ObservableObject
     private bool _readOnly = true;
     private string[] _keys = [];
     private bool _isBusy;
+    private bool _isDocuments;
+    private DataRowViewModel? _selectedRow;
 
     /// <param name="act">Actions that ask the user something: <c>export</c>, <c>import</c>.</param>
     /// <summary>
@@ -364,7 +405,46 @@ public sealed class TableDataViewModel : ObservableObject
         private set => SetField(ref _grid, value);
     }
 
-    public DataRowViewModel? SelectedRow { get; set; }
+    public DataRowViewModel? SelectedRow
+    {
+        get => _selectedRow;
+        set
+        {
+            if (SetField(ref _selectedRow, value))
+            {
+                OnPropertyChanged(nameof(SelectedDocument));
+                OnPropertyChanged(nameof(HasSelectedDocument));
+            }
+        }
+    }
+
+    /// <summary>MongoDB's collections: each row is a document, and the selected one shows whole in the JSON pane.</summary>
+    public bool IsDocuments
+    {
+        get => _isDocuments;
+        private set => SetField(ref _isDocuments, value);
+    }
+
+    public bool HasSelectedDocument => _isDocuments && _selectedRow is not null;
+
+    /// <summary>
+    /// The selected row's document in shell JSON, as edited; a new row's starts as <c>{}</c>. Setting it edits the
+    /// document: a commit replaces the stored one (or inserts it).
+    /// </summary>
+    public string? SelectedDocument
+    {
+        get => _selectedRow is { } row && _isDocuments ? row.EditedDocument ?? row.Document ?? "{}" : null;
+        set
+        {
+            if (_selectedRow is not { } row || !_isDocuments || IsReadOnly || row.State == DataRowStates.Deleted || value == SelectedDocument)
+            {
+                return;
+            }
+
+            row.EditedDocument = value;
+            OnPropertyChanged();
+        }
+    }
 
     public string Filter
     {
@@ -467,11 +547,14 @@ public sealed class TableDataViewModel : ObservableObject
             _page = page;
             _keys = read.KeyColumns;
             IsReadOnly = read.ReadOnly;
+            IsDocuments = read.Documents is not null;
             var grid = new DataGridModel(read.Columns, !read.ReadOnly);
-            foreach (var row in read.Rows)
+            for (var i = 0; i < read.Rows.Length; i++)
             {
-                grid.Rows.Add(Track(new DataRowViewModel(row)));
+                grid.Rows.Add(Track(new DataRowViewModel(read.Rows[i]) { Document = read.Documents?.ElementAtOrDefault(i) }));
             }
+
+            SelectedRow = null;
 
             grid.Measure();
             Grid = grid;
@@ -571,10 +654,17 @@ public sealed class TableDataViewModel : ObservableObject
                     row.Values[i] = row.Original[i];
                 }
 
+                row.EditedDocument = null;
                 row.State = DataRowStates.Unchanged;
             }
         }
 
+        if (_selectedRow is { State: DataRowStates.Added })
+        {
+            SelectedRow = null;
+        }
+
+        OnPropertyChanged(nameof(SelectedDocument));
         GridChanged?.Invoke(this, EventArgs.Empty);
         OnPropertyChanged(nameof(PendingChanges));
         OnPropertyChanged(nameof(HasPendingChanges));
@@ -592,6 +682,9 @@ public sealed class TableDataViewModel : ObservableObject
         Dictionary<string, string?> Key(DataRowViewModel row) => _keys.ToDictionary(k => k, k => row.Original[Array.FindIndex(columns, c => c.Name == k)], StringComparer.Ordinal);
         return [.. _grid.Rows.Where(r => r.State != DataRowStates.Unchanged).Select(row => row.State switch
         {
+            // MongoDB: a document edited in the JSON pane is inserted or replaces the stored one whole.
+            DataRowStates.Added when row.IsDocumentEdited => new RowChange(RowChangeKinds.Insert, Document: row.EditedDocument),
+            DataRowStates.Modified when row.IsDocumentEdited => new RowChange(RowChangeKinds.Update, Key(row), Document: row.EditedDocument),
             DataRowStates.Added => new RowChange(RowChangeKinds.Insert, Values: Enumerable.Range(0, columns.Length).Where(i => row.Values[i] is not null).ToDictionary(i => columns[i].Name, i => row.Values[i], StringComparer.Ordinal)),
             DataRowStates.Deleted => new RowChange(RowChangeKinds.Delete, Key(row)),
             _ => new RowChange(RowChangeKinds.Update, Key(row), Enumerable.Range(0, columns.Length).Where(row.IsChanged).ToDictionary(i => columns[i].Name, i => row.Values[i], StringComparer.Ordinal)),
@@ -600,6 +693,14 @@ public sealed class TableDataViewModel : ObservableObject
 
     public async Task<bool> CommitAsync()
     {
+        // A document edited both in its cells and in the JSON pane: which one is meant isn't for the commit to guess.
+        if (_grid?.Rows.FirstOrDefault(r => r.IsDocumentEdited && r.HasCellEdits) is { } both)
+        {
+            SelectedRow = both;
+            Message = Localizer.Get("msg.data.documentEditedTwice", "A document was edited both in its cells and in the JSON pane. Revert one of them (Revert discards every change), then commit.");
+            return false;
+        }
+
         var changes = Changes();
         if (changes.Length == 0)
         {
@@ -663,6 +764,9 @@ public sealed class TableDataDocument : ShellDocument
     public override string Kind => "tableData";
 
     public TableDataViewModel ViewModel { get; }
+
+    /// <summary>The editor's font, for MongoDB's JSON pane.</summary>
+    public Infrastructure.EditorFont? Font { get; init; }
 }
 
 // ------------------------------------------------------------------ query results
@@ -1018,7 +1122,12 @@ public sealed class ConnectionFormViewModel : ObservableObject
         _ => Localizer.Get("msg.data.formServer", "Server"),
     };
 
-    public string DatabaseLabel => _engine == DataEngines.Cassandra ? Localizer.Get("msg.data.formKeyspace", "Keyspace") : Localizer.Get("msg.data.formDatabase", "Database");
+    public string DatabaseLabel => _engine switch
+    {
+        DataEngines.Cassandra => Localizer.Get("msg.data.formKeyspace", "Keyspace"),
+        DataEngines.Redis => Localizer.Get("msg.data.formDatabaseNumber", "Database (0–15)"),
+        _ => Localizer.Get("msg.data.formDatabase", "Database"),
+    };
 
     public string PasswordLabel => UsesKeyPair ? Localizer.Get("msg.data.formPassphrase", "Passphrase") : Localizer.Get("msg.data.formPassword", "Password");
 
@@ -1028,7 +1137,7 @@ public sealed class ConnectionFormViewModel : ObservableObject
     public bool SupportsTunnel => IsServer && !IsSnowflake;
 
     /// <summary>ClickHouse and Cassandra sign in without a user when the server allows it (ClickHouse's <c>default</c>).</summary>
-    private bool UserOptional => _engine is DataEngines.ClickHouse or DataEngines.Cassandra;
+    private bool UserOptional => _engine is DataEngines.ClickHouse or DataEngines.Cassandra or DataEngines.MongoDb or DataEngines.Redis;
 
     public bool UsesPassword => IsServer && !(IsSqlServer && _integrated);
 
@@ -1281,6 +1390,11 @@ public sealed class ConnectionFormViewModel : ObservableObject
     /// </summary>
     private static ConnectionFields? ReadFields(string engine, string connectionString)
     {
+        if (engine == DataEngines.MongoDb)
+        {
+            return ReadMongoUrl(connectionString);
+        }
+
         if (Segments(connectionString) is not { } segments)
         {
             return null;
@@ -1302,6 +1416,9 @@ public sealed class ConnectionFormViewModel : ObservableObject
                 break;
             case DataEngines.ClickHouse:
                 (file, host, port, database, user, integrated) = ([], ["host", "server"], ["port"], ["database"], ["username", "user"], []);
+                break;
+            case DataEngines.Redis:
+                (file, host, port, database, user, integrated) = ([], ["host", "server"], ["port"], ["database"], ["user", "username", "user id"], []);
                 break;
             case DataEngines.SqlServer:
                 (file, host, port, database, user, integrated) = ([], ["server", "data source", "address", "addr", "network address"], [], ["database", "initial catalog"], ["user id", "uid", "user"], ["integrated security", "trusted_connection"]);
@@ -1392,13 +1509,69 @@ public sealed class ConnectionFormViewModel : ObservableObject
         }
 
         var userName = values.GetValueOrDefault(user);
-        var optional = engine is DataEngines.ClickHouse or DataEngines.Cassandra;
+        var optional = engine is DataEngines.ClickHouse or DataEngines.Cassandra or DataEngines.Redis;
         if (server is null || (isIntegrated ? userName is not null : userName is null && !optional))
         {
             return null;
         }
 
         return new ConnectionFields(null, server, serverPort, values.GetValueOrDefault(database), userName, isIntegrated, string.Join(';', options), values.GetValueOrDefault(warehouse), privateKey);
+    }
+
+    /// <summary>
+    /// A MongoDB URL the fields write again: <c>mongodb://[user@]host[:port][/database][?options]</c>, with one host,
+    /// no password (that's the password box) and no <c>mongodb+srv://</c> (its hosts come from DNS).
+    /// </summary>
+    private static ConnectionFields? ReadMongoUrl(string url)
+    {
+        const string Scheme = "mongodb://";
+        if (!url.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var rest = url[Scheme.Length..];
+        var options = string.Empty;
+        if (rest.IndexOf('?', StringComparison.Ordinal) is var question and >= 0)
+        {
+            (rest, options) = (rest[..question], rest[(question + 1)..]);
+        }
+
+        var database = string.Empty;
+        if (rest.IndexOf('/', StringComparison.Ordinal) is var slash and >= 0)
+        {
+            (rest, database) = (rest[..slash], Uri.UnescapeDataString(rest[(slash + 1)..]));
+        }
+
+        string? user = null;
+        if (rest.LastIndexOf('@') is var at and >= 0)
+        {
+            var info = rest[..at];
+            if (info.Contains(':', StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            (user, rest) = (Uri.UnescapeDataString(info), rest[(at + 1)..]);
+        }
+
+        string? port = null;
+        if (rest.LastIndexOf(':') is var colon and >= 0)
+        {
+            (rest, port) = (rest[..colon], rest[(colon + 1)..]);
+            if (port.Length == 0 || !port.All(char.IsAsciiDigit))
+            {
+                return null;
+            }
+        }
+
+        // Several hosts, a socket (%2F) or brackets (IPv6) the fields don't write.
+        if (rest.Length == 0 || rest.IndexOfAny([',', '%', '[', ']', '/']) >= 0 || database.IndexOfAny(['/', '?']) >= 0)
+        {
+            return null;
+        }
+
+        return new ConnectionFields(null, rest, port, database.Length == 0 ? null : database, user, false, options);
     }
 
     /// <summary>
@@ -1543,8 +1716,19 @@ public sealed class ConnectionFormViewModel : ObservableObject
 
         switch (_engine)
         {
+            case DataEngines.MongoDb:
+                // A URL; the password goes into it when the connection opens (DataService).
+                return "mongodb://" + (_user.Trim() is { Length: > 0 } mongoUser ? Uri.EscapeDataString(mongoUser) + "@" : string.Empty)
+                    + host + Port(":") + "/" + Uri.EscapeDataString(_database.Trim())
+                    + (_options.Trim().TrimStart('?') is { Length: > 0 } query ? "?" + query : string.Empty);
             case DataEngines.Sqlite or DataEngines.DuckDb:
                 parts.Add("Data Source=" + _file.Trim());
+                break;
+            case DataEngines.Redis:
+                parts.Add("Host=" + host);
+                Add("Port", _port);
+                Add("Database", _database);
+                Add("User", _user);
                 break;
             case DataEngines.Snowflake:
                 parts.Add("Account=" + host);

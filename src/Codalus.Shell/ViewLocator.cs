@@ -51,7 +51,8 @@ public sealed class ViewLocator : IDataTemplate
         CreatePullRequestDocument document => new PaneHost(document, new CreatePullRequestView { DataContext = document.ViewModel }),
         EfModelDocument document => new PaneHost(document, new EfModelView(document.ViewModel)),
         EfScaffoldDocument document => new PaneHost(document, new EfScaffoldView { DataContext = document.ViewModel }),
-        TableDataDocument document => new PaneHost(document, new TableDataView(document.ViewModel)),
+        TableDataDocument document => new PaneHost(document, new TableDataView(document.ViewModel, document.Font)),
+        RedisKeysDocument document => new PaneHost(document, new RedisKeysView(document.ViewModel, document.Font)),
         ConnectionFormDocument document => new PaneHost(document, new ConnectionView { DataContext = document.ViewModel }),
         _ => null,
     };

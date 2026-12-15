@@ -142,6 +142,27 @@ public sealed class SnapshotPointTests(DebuggeeFixture fixture) : IClassFixture<
     }
 
     [Fact]
+    public async Task A_getter_that_outlasts_the_abort_doesnt_leave_the_program_stopped_when_it_returns()
+    {
+        // The capture gives up on a getter still running after both aborts (10 s, past the budget and the aborts' 3 s
+        // waits; a 3 s getter did that at a load of 57 on Windows CI, run 49500745771), and the program runs on. The
+        // getter's late return stopped the program in a callback nobody continued, so it never reached the next line.
+        var (adapter, events) = await StartAsync(
+            new SourceBreakpoint(Line("snapshots-add"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: SnapshotOptions.MaxBudgetMilliseconds)),
+            new SourceBreakpoint(Line("snapshots-stubborn"), Snapshot: new SnapshotOptions(Depth: 1, MaxCaptures: 1, BudgetMilliseconds: 1000)),
+            new SourceBreakpoint(Line("snapshots-after")));
+        await using var _ = adapter;
+
+        var stopped = await events.StoppedAsync(seconds: 90);
+        Assert.Equal("breakpoint", stopped.Reason);
+        var capture = Assert.Single(Snapshots(events), s => s.Line == Line("snapshots-stubborn"));
+        Assert.True(capture.Partial);
+        Assert.Contains("time ran out", Value(Value(capture.Frames[0].Locals, "stubborn").Children, "Late").Value, StringComparison.Ordinal);
+
+        await adapter.DisconnectAsync(terminateDebuggee: true, Ct);
+    }
+
+    [Fact]
     public async Task A_snapshot_point_with_a_condition_captures_only_the_hits_it_matches()
     {
         var (adapter, events) = await StartAsync(

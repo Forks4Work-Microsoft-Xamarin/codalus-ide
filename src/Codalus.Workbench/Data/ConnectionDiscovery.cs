@@ -213,14 +213,14 @@ public static class ConnectionDiscovery
         }
     }
 
-    /// <summary>Replaces password values (<c>Password</c>, <c>Pwd</c>) with <c>•••</c>.</summary>
+    /// <summary>Replaces password values (<c>Password</c>, <c>Pwd</c>, Snowflake's <c>Private_Key_Pwd</c>) with <c>•••</c>.</summary>
     public static string Mask(string connectionString)
     {
         var parts = connectionString.Split(';');
         for (var i = 0; i < parts.Length; i++)
         {
             var equals = parts[i].IndexOf('=', StringComparison.Ordinal);
-            if (equals > 0 && parts[i][..equals].Trim().ToLowerInvariant() is "password" or "pwd")
+            if (equals > 0 && parts[i][..equals].Trim().ToLowerInvariant() is "password" or "pwd" or "private_key_pwd")
             {
                 parts[i] = parts[i][..(equals + 1)] + "•••";
             }

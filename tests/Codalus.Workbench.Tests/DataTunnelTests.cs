@@ -80,6 +80,13 @@ public sealed class DataTunnelTests : IAsyncLifetime
         Assert.Equal(new DatabaseEndpoint("mysql.internal", 3307), DatabaseEndpoints.Read(DatabaseEngines.MySql, "Server=mysql.internal;Port=3307;Database=shop;User ID=app"));
         Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.MySql, "Server=db;Protocol=Unix"));
         Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.Sqlite, "Data Source=shop.db"));
+
+        Assert.Equal(new DatabaseEndpoint("shop.abc.redshift.amazonaws.com", 5439), DatabaseEndpoints.Read(DatabaseEngines.Redshift, "Host=shop.abc.redshift.amazonaws.com;Database=dev;Username=app"));
+        Assert.Equal(new DatabaseEndpoint("ch.internal", 8123), DatabaseEndpoints.Read(DatabaseEngines.ClickHouse, "Host=ch.internal;Database=shop"));
+        Assert.Equal(new DatabaseEndpoint("cass.internal", 9142), DatabaseEndpoints.Read(DatabaseEngines.Cassandra, "Contact Points=cass.internal;Port=9142;Keyspace=shop"));
+        Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.Cassandra, "Contact Points=a.internal,b.internal"));
+        Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.DuckDb, "Data Source=shop.duckdb"));
+        Assert.Contains("HTTPS", Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.Snowflake, "Account=contoso-main;User=app")).Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -106,6 +113,11 @@ public sealed class DataTunnelTests : IAsyncLifetime
         Assert.Equal("127.0.0.1", my["server"]);
         Assert.Equal("20125", my["port"]);
         Assert.False(my.ContainsKey("host"));
+
+        var cassandra = Keys(DatabaseEndpoints.Through(DatabaseEngines.Cassandra, "Contact Points=cass.internal;Keyspace=shop", 20126, new DatabaseEndpoint("cass.internal", 9042)));
+        Assert.Equal("127.0.0.1", cassandra["contact points"]);
+        Assert.Equal("20126", cassandra["port"]);
+        Assert.Equal("shop", cassandra["keyspace"]);
     }
 
     [Fact]

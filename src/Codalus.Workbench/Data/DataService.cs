@@ -14,7 +14,11 @@ public static class DataHostLaunch
     public const string EnvironmentVariable = "CODALUS_DATAHOST";
 
     /// <summary>Resolution order: <c>CODALUS_DATAHOST</c> (an apphost or a .dll), then <c>datahost/</c> next to the shell.</summary>
-    public static ProcessLaunchInfo? Resolve(params string[] arguments)
+    public static ProcessLaunchInfo? Resolve(params string[] arguments) =>
+        HostPath() is { } path ? ProcessLaunchInfo.Host(path, arguments) : null;
+
+    /// <summary>The data host's file (an apphost or a .dll), or null when there's none.</summary>
+    public static string? HostPath()
     {
         var candidates = new List<string>();
         if (Environment.GetEnvironmentVariable(EnvironmentVariable) is { Length: > 0 } fromEnv)
@@ -25,8 +29,24 @@ public static class DataHostLaunch
         var exe = OperatingSystem.IsWindows() ? "codalus-datahost.exe" : "codalus-datahost";
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "datahost", exe));
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "datahost", "codalus-datahost.dll"));
-        return candidates.FirstOrDefault(File.Exists) is { } path ? ProcessLaunchInfo.Host(path, arguments) : null;
+        return candidates.FirstOrDefault(File.Exists);
     }
+
+    /// <summary>DuckDB's engine's file name on this OS.</summary>
+    public static string DuckDbFile => OperatingSystem.IsWindows() ? "duckdb.dll" : OperatingSystem.IsMacOS() ? "libduckdb.dylib" : "libduckdb.so";
+
+    /// <summary>The platform of DuckDB's part for this machine (ADR 0130): <c>osx</c> (one universal library), <c>linux-x64</c>, <c>win-arm64</c>.</summary>
+    public static string DuckDbPlatform =>
+        OperatingSystem.IsMacOS() ? "osx"
+        : (OperatingSystem.IsWindows() ? "win-" : "linux-") + (System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64");
+
+    /// <summary>
+    /// Whether the data host carries DuckDB's engine itself (a source build, or a package built with its parts), so
+    /// nothing is downloaded: the file anywhere under the host's folder (<c>runtimes/&lt;rid&gt;/native/</c> in a build).
+    /// </summary>
+    public static bool CarriesDuckDb() =>
+        HostPath() is { } path && Path.GetDirectoryName(path) is { } folder
+        && Directory.EnumerateFiles(folder, DuckDbFile, SearchOption.AllDirectories).Any();
 
     /// <summary>The SQL language server: the same executable with <c>--lsp</c> (ADR 0038).</summary>
     public static ProcessLaunchInfo? ResolveLanguageServer() => Resolve("--lsp");
@@ -240,20 +260,44 @@ public sealed class DataService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Whether the connection authenticates with a password: a user name without integrated security (SQLite files
-    /// have none, unless they set one).
+    /// Whether the connection authenticates with a password: a user name without integrated security (SQLite and
+    /// DuckDB files have none, unless they set one), or Snowflake's key pair whose private key is encrypted (its
+    /// passphrase).
     /// </summary>
     public static bool NeedsPassword(DataConnection connection)
     {
         var keys = DatabaseEngines.Parse(connection.ConnectionString);
-        if (connection.Engine == DataEngines.Sqlite)
+        if (DatabaseEngines.IsFile(connection.Engine))
         {
             return false;
+        }
+
+        if (KeyPair(connection.ConnectionString))
+        {
+            return keys.TryGetValue("private_key_file", out var file) && EncryptedKey(file);
         }
 
         var integrated = keys.TryGetValue("integrated security", out var i) && i is "true" or "sspi" or "yes" || keys.TryGetValue("trusted_connection", out var t) && t is "true" or "yes";
         var user = keys.ContainsKey("user id") || keys.ContainsKey("uid") || keys.ContainsKey("username") || keys.ContainsKey("user");
         return user && !integrated;
+    }
+
+    /// <summary>Snowflake's key pair (<c>Authenticator=snowflake_jwt</c>): its secret is the private key's passphrase.</summary>
+    private static bool KeyPair(string connectionString) =>
+        DatabaseEngines.Parse(connectionString).TryGetValue("authenticator", out var authenticator) && authenticator.Equals("snowflake_jwt", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A PKCS#8 key encrypted with a passphrase (<c>BEGIN ENCRYPTED PRIVATE KEY</c>); a key that can't be read asks for none.</summary>
+    private static bool EncryptedKey(string path)
+    {
+        try
+        {
+            using var reader = new StreamReader(path);
+            return reader.ReadLine()?.Contains("ENCRYPTED", StringComparison.Ordinal) == true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     /// <summary>The connection string without its password, and the password; a string without one is returned as it is.</summary>
@@ -263,7 +307,7 @@ public sealed class DataService : IAsyncDisposable
         {
             var builder = new DbConnectionStringBuilder { ConnectionString = connectionString };
             string? password = null;
-            foreach (var key in new[] { "password", "pwd" })
+            foreach (var key in new[] { "password", "pwd", "private_key_pwd" })
             {
                 if (builder.TryGetValue(key, out var value))
                 {
@@ -284,7 +328,7 @@ public sealed class DataService : IAsyncDisposable
     public static string WithPassword(string connectionString, string password)
     {
         var builder = new DbConnectionStringBuilder { ConnectionString = connectionString };
-        builder["Password"] = password;
+        builder[KeyPair(connectionString) ? "Private_Key_Pwd" : "Password"] = password;
         return builder.ConnectionString;
     }
 

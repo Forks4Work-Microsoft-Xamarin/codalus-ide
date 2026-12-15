@@ -61,12 +61,28 @@ public static class DatabaseEndpoints
     private static readonly string[] s_sqlServerHost = ["data source", "server", "address", "addr", "network address"];
     private static readonly string[] s_postgresHost = ["host", "server"];
     private static readonly string[] s_mySqlHost = ["server", "host", "data source", "datasource", "address", "addr", "network address"];
+    private static readonly string[] s_clickHouseHost = ["host", "server"];
+    private static readonly string[] s_cassandraHost = ["contact points", "host"];
+
+    /// <summary>The keywords that name the server, and the one a tunnel writes, for the engines with a host and a port.</summary>
+    private static (string[] Keys, string Written)? HostKeys(string engine) => engine switch
+    {
+        DatabaseEngines.PostgreSql or DatabaseEngines.Redshift => (s_postgresHost, "Host"),
+        DatabaseEngines.MySql => (s_mySqlHost, "Server"),
+        DatabaseEngines.ClickHouse => (s_clickHouseHost, "Host"),
+        DatabaseEngines.Cassandra => (s_cassandraHost, "Contact Points"),
+        _ => null,
+    };
 
     public static int DefaultPort(string engine) => engine switch
     {
         DatabaseEngines.SqlServer => 1433,
         DatabaseEngines.PostgreSql => 5432,
         DatabaseEngines.MySql => 3306,
+        DatabaseEngines.Redshift => 5439,
+        DatabaseEngines.ClickHouse => 8123,
+        DatabaseEngines.Cassandra => 9042,
+        DatabaseEngines.Snowflake => throw new DataTunnelException("Snowflake is reached by its account's name over HTTPS and doesn't go through a tunnel."),
         _ => throw new DataTunnelException($"{DatabaseEngines.DisplayName(engine)} databases are files and don't go through a tunnel."),
     };
 
@@ -115,9 +131,12 @@ public static class DatabaseEndpoints
             }
 
             case DatabaseEngines.PostgreSql:
+            case DatabaseEngines.Redshift:
             case DatabaseEngines.MySql:
+            case DatabaseEngines.ClickHouse:
+            case DatabaseEngines.Cassandra:
             {
-                var hostValue = First(builder, engine == DatabaseEngines.PostgreSql ? s_postgresHost : s_mySqlHost) ?? "localhost";
+                var hostValue = First(builder, HostKeys(engine)!.Value.Keys) ?? "localhost";
                 if (hostValue.Contains(',', StringComparison.Ordinal))
                 {
                     throw new DataTunnelException("A connection with several hosts doesn't go through a tunnel; give one.");
@@ -150,6 +169,7 @@ public static class DatabaseEndpoints
             }
 
             default:
+                _ = DefaultPort(engine); // Snowflake's reason, else a file's
                 throw new DataTunnelException($"{DatabaseEngines.DisplayName(engine)} databases are files and don't go through a tunnel.");
         }
     }
@@ -175,19 +195,15 @@ public static class DatabaseEndpoints
                 }
 
                 break;
-            case DatabaseEngines.PostgreSql:
-                Remove(builder, s_postgresHost);
+            case DatabaseEngines.PostgreSql or DatabaseEngines.Redshift or DatabaseEngines.MySql or DatabaseEngines.ClickHouse or DatabaseEngines.Cassandra:
+                var (keys, written) = HostKeys(engine)!.Value;
+                Remove(builder, keys);
                 builder.Remove("port");
-                builder["Host"] = "127.0.0.1";
-                builder["Port"] = port;
-                break;
-            case DatabaseEngines.MySql:
-                Remove(builder, s_mySqlHost);
-                builder.Remove("port");
-                builder["Server"] = "127.0.0.1";
+                builder[written] = "127.0.0.1";
                 builder["Port"] = port;
                 break;
             default:
+                _ = DefaultPort(engine);
                 throw new DataTunnelException($"{DatabaseEngines.DisplayName(engine)} databases are files and don't go through a tunnel.");
         }
 

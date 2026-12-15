@@ -274,6 +274,43 @@ public sealed class DataShellTests
         Assert.Null(sqlite.BuildTunnel());
     }
 
+    [Fact]
+    public void Each_engine_shows_its_own_fields()
+    {
+        var form = new ConnectionFormViewModel(null, _ => Task.FromResult(string.Empty), _ => Task.CompletedTask) { Engine = DataEngines.Snowflake };
+        Assert.Equal("Account", form.ServerLabel);
+        Assert.False(form.ShowsPort);
+        Assert.False(form.SupportsTunnel);
+        form.TunnelKind = DataTunnel.Ssh;
+        Assert.Null(form.BuildTunnel());
+        form.Host = "contoso-main";
+        form.User = "APP";
+        form.KeyPair = true;
+        Assert.Equal("Passphrase", form.PasswordLabel);
+        Assert.Contains("private key", form.Validate(), StringComparison.Ordinal);
+        form.KeyFile = "/keys/rsa_key.p8";
+        Assert.Null(form.Validate());
+        Assert.Equal("Account=contoso-main;User=APP;Authenticator=snowflake_jwt;Private_Key_File=/keys/rsa_key.p8", form.BuildConnectionString());
+
+        // Cassandra: contact points and a keyspace, and no user needed.
+        form.TunnelKind = null;
+        form.Engine = DataEngines.Cassandra;
+        Assert.Equal("Contact points", form.ServerLabel);
+        Assert.Equal("Keyspace", form.DatabaseLabel);
+        Assert.Equal("Password", form.PasswordLabel);
+        form.User = string.Empty;
+        form.Database = "shop";
+        Assert.Null(form.Validate());
+        Assert.Equal("Contact Points=contoso-main;Keyspace=shop", form.BuildConnectionString());
+        Assert.True(form.SupportsTunnel);
+
+        // DuckDB: a file, like SQLite.
+        form.Engine = DataEngines.DuckDb;
+        Assert.True(form.IsFile);
+        Assert.False(form.SupportsTunnel);
+        Assert.Contains("*.duckdb", form.FilePatterns, StringComparison.Ordinal);
+    }
+
     [Theory]
     // In the fields, written again as they were: a port, options kept as written, quoted ones too.
     [InlineData(DataEngines.SqlServer, "Server=db.example.com,1433;Database=shop;User ID=app;TrustServerCertificate=true", "Server=db.example.com,1433;Database=shop;User ID=app;TrustServerCertificate=true")]
@@ -282,6 +319,13 @@ public sealed class DataShellTests
     [InlineData(DataEngines.PostgreSql, "host=db;user id=app;Search Path='sales;audit';Timeout = 30", "Host=db;Username=app;Search Path='sales;audit';Timeout = 30")]
     [InlineData(DataEngines.MySql, "Server=db;Port=3306;Database=shop;Uid=app;SslMode=Required", "Server=db;Port=3306;Database=shop;User ID=app;SslMode=Required")]
     [InlineData(DataEngines.Sqlite, "Data Source=/data/shop.db;Mode=ReadOnly", "Data Source=/data/shop.db;Mode=ReadOnly")]
+    [InlineData(DataEngines.DuckDb, "Data Source=/data/shop.duckdb;ACCESS_MODE=READ_ONLY", "Data Source=/data/shop.duckdb;ACCESS_MODE=READ_ONLY")]
+    [InlineData(DataEngines.Redshift, "Host=shop.abc.us-east-1.redshift.amazonaws.com;Port=5439;Database=dev;Username=app", "Host=shop.abc.us-east-1.redshift.amazonaws.com;Port=5439;Database=dev;Username=app")]
+    [InlineData(DataEngines.ClickHouse, "Host=ch.internal;Port=8123;Database=shop", "Host=ch.internal;Port=8123;Database=shop")]
+    [InlineData(DataEngines.ClickHouse, "Host=ch.internal;Username=app;Protocol=https", "Host=ch.internal;Username=app;Protocol=https")]
+    [InlineData(DataEngines.Cassandra, "Contact Points=cass.internal;Keyspace=shop", "Contact Points=cass.internal;Keyspace=shop")]
+    [InlineData(DataEngines.Snowflake, "account=contoso-main;db=SHOP;user=APP;warehouse=WH", "Account=contoso-main;Db=SHOP;User=APP;Warehouse=WH")]
+    [InlineData(DataEngines.Snowflake, "Account=contoso-main;User=APP;Authenticator=snowflake_jwt;Private_Key_File=/keys/rsa_key.p8;Role=ANALYST", "Account=contoso-main;User=APP;Authenticator=snowflake_jwt;Private_Key_File=/keys/rsa_key.p8;Role=ANALYST")]
     // As the connection string: what the fields don't write.
     [InlineData(DataEngines.SqlServer, "Server=tcp:db,1433;User ID=app", null)]
     [InlineData(DataEngines.SqlServer, @"Server=.\SQLEXPRESS;User ID=app", null)]
@@ -294,6 +338,10 @@ public sealed class DataShellTests
     [InlineData(DataEngines.PostgreSql, "Host=db;Database=shop", null)]
     [InlineData(DataEngines.MySql, "Server=db;Database='shop';User ID=app", null)]
     [InlineData(DataEngines.MySql, "Server='db;User ID=app", null)]
+    [InlineData(DataEngines.Cassandra, "Contact Points=a.internal,b.internal;Keyspace=shop", null)]
+    [InlineData(DataEngines.Snowflake, "Account=contoso-main;User=APP;Authenticator=externalbrowser", null)]
+    [InlineData(DataEngines.Snowflake, "Account=contoso-main;User=APP;Private_Key_Pwd=secret;Authenticator=snowflake_jwt;Private_Key_File=k.p8", null)]
+    [InlineData(DataEngines.Snowflake, "Account=contoso-main;Db=SHOP", null)]
     public void A_stored_connection_string_opens_in_the_fields_when_they_make_it_again(string engine, string stored, string? fromFields)
     {
         var form = new ConnectionFormViewModel("id", _ => Task.FromResult(string.Empty), _ => Task.CompletedTask) { Engine = engine };

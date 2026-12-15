@@ -467,8 +467,10 @@ jobs:
     # runner ran out of time in the middle of a passing smoke test (#111, run 39668401109). The Intel Mac runner
     # (macos-15-intel) is slower still: its first whole run (48707428435) took 35 minutes to the smoke test, whose steps
     # that passed took 34 minutes, with the command sweep (12 minutes on Apple silicon) and two full dumps (5.7 GB each,
-    # about 21 MB/s there) still to come; it gets 135, and its smoke test 85 (below).
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 135 || startsWith(matrix.os, 'macos') && 105 || 90 }}
+    # about 21 MB/s there) still to come; it gets 180, and its smoke test 120 (below). Intel runners vary: on 2026-12-13 one
+    # ran every phase 1.5 to 1.8 times as long as the day's passing run (the publish 54 minutes, the smoke test 77) and
+    # ran out of the 135 it had then with no step hung (run 49122239680, docs/ci-flakes.md); 180 holds a run that slow.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 180 || startsWith(matrix.os, 'macos') && 105 || 90 }}
     steps:
       - uses: actions/checkout@v7
       - id: setup
@@ -528,11 +530,12 @@ jobs:
         # macOS gets 55, as its test shards get 60 where the others get 40. A hang still stops here. The app's own
         # watchdog sits inside it, so the app reports before the step ends: at 40 it stopped a passing macOS smoke at 40
         # minutes anyway (dry run 44763395108).
-        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 85 || startsWith(matrix.os, 'macos') && 55 || 40 }}
+        # The Intel Mac's: 120, its watchdog 115 (a smoke test of 44 to 54 minutes, 77 on the slow runner of 2026-12-13).
+        timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 120 || startsWith(matrix.os, 'macos') && 55 || 40 }}
         env:
           # Windows on Arm has none (netcoredbg has no build for it): the smoke test skips its netcoredbg steps there.
           CODALUS_NETCOREDBG: ${{ github.workspace }}/.work/netcoredbg
-          CODALUS_SMOKE_MINUTES: ${{ matrix.os == 'macos-15-intel' && 80 || startsWith(matrix.os, 'macos') && 52 || 40 }}
+          CODALUS_SMOKE_MINUTES: ${{ matrix.os == 'macos-15-intel' && 115 || startsWith(matrix.os, 'macos') && 52 || 40 }}
         run: |
           live=artifacts/smoke-live/smoke
           mkdir -p "$live"
@@ -732,8 +735,10 @@ jobs:
           - { os: ubuntu-latest, rid: linux-x64 }
           - { os: ubuntu-24.04-arm, rid: linux-arm64 }
     runs-on: ${{ matrix.os }}
-    # The Intel Mac runner is the slowest: it builds and smoke-tests like macos-latest, on 4 cores.
-    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 100 || 75 }}
+    # The Intel Mac runner is the slowest: it builds and smoke-tests like macos-latest, on 4 cores. A slow one took 1.5
+    # times as long as the last passing run (Package 29 minutes, not 19) and ran out of the package step's 40 minutes on
+    # the smoke test's last step (run 49306119487, docs/ci-flakes.md): it gets 130, and that step 70 with a watchdog of 60.
+    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 130 || 75 }}
     # The version and kind go into each command, never the job's environment: MSBuild reads environment variables as
     # properties, so a VERSION there would stamp every project the smoke test builds (Plain.1.0.0.nupkg wasn't).
     steps:
@@ -818,7 +823,9 @@ jobs:
         run: dotnet tool install -g dotnet-stack || true
       - name: Install, smoke-test and uninstall the packages
         shell: bash
-        timeout-minutes: 40
+        timeout-minutes: ${{ matrix.rid == 'osx-x64' && 70 || 40 }}
+        env:
+          CODALUS_SMOKE_MINUTES: ${{ matrix.rid == 'osx-x64' && 60 || 40 }}
         # The installed packages download the parts they name on first use (ADR 0119), from a release that isn't out yet:
         # the components jobs' assets stand in for it, checked against the same SHA-256s.
         run: |

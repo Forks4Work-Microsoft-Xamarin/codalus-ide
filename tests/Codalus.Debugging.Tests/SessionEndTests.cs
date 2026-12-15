@@ -105,6 +105,41 @@ public sealed class SessionEndTests
     }
 
     [Fact]
+    public async Task A_session_of_programs_has_closed_before_it_says_it_terminated()
+    {
+        // The session of programs said "terminated" before its own connection counted as closed, and the session's end,
+        // which that event starts on the thread pool, could look first: the diagnostic then neither said the connection
+        // closed nor waited for the adapter to settle (macOS CI, PR #752's run 49625800236). A handler that holds the
+        // event until the diagnostic is written makes that order certain.
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await using var debug = new DebugService(() => null);
+        var output = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        debug.Output += (_, o) => output.Enqueue(o.Text);
+        var ended = 0;
+        debug.Ended += (_, _) => Interlocked.Increment(ref ended);
+
+        var silent = new FakeAdapter([]);
+        var compound = new CompoundDebugAdapter(silent, "Main", independent: true);
+        await debug.StartAsync(_ => Task.FromResult<IDebugAdapter>(compound), _ => Task.CompletedTask, attached: false, processes: [], cancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        compound.EventReceived += async e =>
+        {
+            if (e.Name == DapEvents.Terminated)
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (!output.Any(line => line.Contains("without reporting", StringComparison.Ordinal)) && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(10, cancellationToken);
+                }
+            }
+        };
+        silent.Close();
+        await WaitUntilAsync(() => Volatile.Read(ref ended) == 1, "the silent session to end", cancellationToken);
+        var diagnostic = Assert.Single(output, line => line.Contains("without reporting the program's exit code", StringComparison.Ordinal));
+        Assert.True(diagnostic.Contains("its connection closed (Main (ended): settled)", StringComparison.Ordinal), diagnostic);
+    }
+
+    [Fact]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public async Task An_adapter_whose_process_ends_after_its_connection_says_how_it_ended()
     {

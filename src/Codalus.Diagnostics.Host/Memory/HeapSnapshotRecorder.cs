@@ -25,6 +25,7 @@ internal static class HeapSnapshotRecorder
         var target = DiagnosticsTarget.Of(parameters.ProcessId, parameters.DiagnosticPort);
         DiagnosticsPort.NameOf(target);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(parameters.OutputPath))!);
+        await ForgetLoggedTypesAsync(target, cancellationToken).ConfigureAwait(false);
         var (session, lease) = await DiagnosticsPort.StartSessionAsync(
             target,
             [new EventPipeProvider(DiagnosticsPort.RuntimeProvider, EventLevel.Verbose, HeapSnapshotKeywords)],
@@ -98,6 +99,41 @@ internal static class HeapSnapshotRecorder
         }
 
         return new HeapSnapshotResult(parameters.OutputPath, new FileInfo(parameters.OutputPath).Length);
+    }
+
+    /// <summary>
+    /// Makes the runtime forget the types it already reported, so that this snapshot reports every type it holds. The
+    /// runtime names each type once, and forgets them only when a change of sessions leaves its Type keyword off; but
+    /// when a session ends while another still runs (the GC's moves recorded between two snapshots, M69b, or a trace),
+    /// the keywords it passes on still include the ended session's, so the next snapshot had no names for the types
+    /// the previous one named ("(type 0x7f33…)"). Starting a session of no Type keyword passes on the sessions running
+    /// now, without it: the runtime forgets. It costs a connection and no event.
+    /// </summary>
+    private static async Task ForgetLoggedTypesAsync(DiagnosticsTarget target, CancellationToken cancellationToken)
+    {
+        var (session, lease) = await DiagnosticsPort.StartSessionAsync(
+            target,
+            [new EventPipeProvider(DiagnosticsPort.RuntimeProvider, EventLevel.Critical, 0x1)],
+            rundown: false,
+            stacks: false,
+            bufferMegabytes: 1,
+            slowStart: true,
+            cancellationToken).ConfigureAwait(false);
+        await using var held = lease;
+        using (session)
+        {
+            var draining = Task.Run(() => session.EventStream.CopyToAsync(Stream.Null, CancellationToken.None), CancellationToken.None);
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await session.StopAsync(timeout.Token).ConfigureAwait(false);
+                await draining.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is ServerNotAvailableException or IOException or EndOfStreamException or ServerErrorException or UnsupportedCommandException or OperationCanceledException or TimeoutException or ObjectDisposedException)
+            {
+                // Exited meanwhile: the snapshot's own session says so.
+            }
+        }
     }
 
     /// <summary>A stream read by the event parser that writes what it reads to a file.</summary>

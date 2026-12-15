@@ -90,6 +90,12 @@ public static class DiagnosticsMethods
 
     /// <summary>An object's shortest paths to its roots.</summary>
     public const string HeapPaths = "diag/heap/paths";
+
+    /// <summary>Compares two open snapshots object by object (M69b): through the GC's moves when recorded, matched otherwise.</summary>
+    public const string HeapCompare = "diag/heap/compare";
+
+    /// <summary>A page of what keeps the objects created since the baseline alive: the nearest older object above them in the dominator tree.</summary>
+    public const string HeapHolders = "diag/heap/holders";
 }
 
 /// <summary>What a trace recording collects (<see cref="TraceStartParams.Tools"/>).</summary>
@@ -117,6 +123,13 @@ public static class TraceTools
     public const string Activities = "activities";
 
     public static readonly IReadOnlyList<string> All = [Cpu, Allocations, Async, Threads, Exceptions, FileIo, Activities];
+
+    /// <summary>
+    /// The GC's moves alone (M69b): each GC's start and end, its generations' ranges and the ranges of objects it kept
+    /// and moved, without rundown or stacks, so two heap snapshots of the session know which objects are the same. Not
+    /// one of <see cref="All"/>: a recording of its own, next to a Memory Usage session's snapshots.
+    /// </summary>
+    public const string Moves = "moves";
 }
 
 /// <summary>The stack profiles a trace can hold (<see cref="CpuFilter.Profile"/>); each is viewed like the CPU's.</summary>
@@ -171,6 +184,9 @@ public static class DiagnosticsErrorCodes
 
     /// <summary>A request that needs the snapshot's dominator tree before <see cref="DiagnosticsMethods.HeapAnalyze"/> computed it.</summary>
     public const int NotAnalyzed = -33305;
+
+    /// <summary>A request about the objects created since a baseline before <see cref="DiagnosticsMethods.HeapCompare"/> compared the two.</summary>
+    public const int NotCompared = -33306;
 }
 
 /// <summary>Kinds of counter providers.</summary>
@@ -495,6 +511,16 @@ public sealed record HeapType(int Id, string Name, int Count, long Bytes, int? C
 {
     /// <summary>What its instances keep alive together, once the snapshot is analyzed.</summary>
     public long? Retained { get; init; }
+
+    /// <summary>Once compared with the baseline object by object (M69b): its objects created since and still alive.</summary>
+    public int? Created { get; init; }
+
+    public long? CreatedBytes { get; init; }
+
+    /// <summary>Once compared object by object: the baseline's objects of the type freed since.</summary>
+    public int? Freed { get; init; }
+
+    public long? FreedBytes { get; init; }
 }
 
 public sealed record HeapTypesResult(int Objects, long Bytes, IReadOnlyList<HeapType> Types, int More);
@@ -529,7 +555,11 @@ public sealed record HeapAnalysisResult(bool Done, long NeededBytes, long? Limit
 public sealed record HeapDominatorsParams(string Snapshot, int? Object, int Offset, int Count);
 
 /// <summary>A page of the instances of type <c>Type</c>, the most retained first.</summary>
-public sealed record HeapInstancesParams(string Snapshot, int Type, int Offset, int Count);
+public sealed record HeapInstancesParams(string Snapshot, int Type, int Offset, int Count)
+{
+    /// <summary>Only those created since this snapshot, once compared with it (M69b).</summary>
+    public string? CreatedSince { get; init; }
+}
 
 /// <summary>
 /// An object of the snapshot: its id there, its address when it was taken (hexadecimal), its type, its own size and
@@ -554,6 +584,31 @@ public sealed record HeapPath(IReadOnlyList<HeapPathStep> Steps, string Root);
 
 /// <summary>The paths, shortest first; <c>Referrers</c>: how many objects refer to it in all; none when no root reaches it.</summary>
 public sealed record HeapPathsResult(IReadOnlyList<HeapPath> Paths, int Referrers);
+
+/// <summary>
+/// Compares <c>Snapshot</c> with an earlier <c>Baseline</c> (both open) object by object (M69b). <c>Moves</c>: a
+/// recording of the GC's moves (<see cref="TraceTools.Moves"/>) that covers both, to follow the objects through.
+/// </summary>
+public sealed record HeapCompareParams(string Snapshot, string Baseline, string? Moves);
+
+/// <summary>
+/// The comparison: <c>Method</c> is <c>moves</c> (each object followed through the GC's moves, over <c>Gcs</c> GCs) or
+/// <c>match</c> (matched by type, size and referrers; <c>Reason</c> says why there were no moves to follow). The objects
+/// created since the baseline and still alive, those of the baseline freed since, and those kept.
+/// </summary>
+public sealed record HeapComparisonResult(string Method, string? Reason, int Gcs, int Created, long CreatedBytes, int Freed, long FreedBytes, int Kept, long KeptBytes);
+
+/// <summary>A page of the holders of the objects created since <c>Baseline</c> (compared with it, and analyzed).</summary>
+public sealed record HeapHoldersParams(string Snapshot, string Baseline, int Offset, int Count);
+
+/// <summary>
+/// An object older than the baseline that keeps objects created since alive (the nearest such object above them in the
+/// dominator tree), and how many and how much; <c>Object</c> null: the roots themselves, or more than one older object together.
+/// </summary>
+public sealed record HeapHolder(HeapObject? Object, int Created, long CreatedBytes);
+
+/// <summary>The holders, the most created bytes first; <c>Created</c> and <c>CreatedBytes</c>: every created object reached from a root.</summary>
+public sealed record HeapHoldersResult(IReadOnlyList<HeapHolder> Holders, int More, int Created, long CreatedBytes);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(DiagnosticsInitializeParams))]
@@ -620,4 +675,8 @@ public sealed record HeapPathsResult(IReadOnlyList<HeapPath> Paths, int Referrer
 [JsonSerializable(typeof(HeapObjectsResult))]
 [JsonSerializable(typeof(HeapPathsParams))]
 [JsonSerializable(typeof(HeapPathsResult))]
+[JsonSerializable(typeof(HeapCompareParams))]
+[JsonSerializable(typeof(HeapComparisonResult))]
+[JsonSerializable(typeof(HeapHoldersParams))]
+[JsonSerializable(typeof(HeapHoldersResult))]
 public sealed partial class DiagnosticsJsonContext : JsonSerializerContext;

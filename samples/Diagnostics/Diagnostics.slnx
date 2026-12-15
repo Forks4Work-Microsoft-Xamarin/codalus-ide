@@ -2,6 +2,7 @@
   <Project Path="CpuBound/CpuBound.csproj" />
   <Project Path="Allocations/Allocations.csproj" />
   <Project Path="Leaky/Leaky.csproj" />
+  <Project Path="Churn/Churn.csproj" />
   <Project Path="AsyncHeavy/AsyncHeavy.csproj" />
   <Project Path="Activities/Activities.csproj" />
   <Project Path="Benchmarks/Benchmarks.csproj" />

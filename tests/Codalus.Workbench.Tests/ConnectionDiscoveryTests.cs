@@ -55,9 +55,15 @@ public sealed class ConnectionDiscoveryTests : IDisposable
     [Fact]
     public void Providers_map_to_engines_and_back()
     {
-        foreach (var engine in DatabaseEngines.All)
+        foreach (var engine in new[] { DatabaseEngines.SqlServer, DatabaseEngines.PostgreSql, DatabaseEngines.MySql, DatabaseEngines.Sqlite })
         {
             Assert.Equal(engine, DatabaseEngines.FromEfProvider(DatabaseEngines.EfProvider(engine)));
+        }
+
+        // The newer engines have no provider of EF Core's own: Reverse Engineer opens with the provider left to the user.
+        foreach (var engine in DatabaseEngines.All.Except([DatabaseEngines.SqlServer, DatabaseEngines.PostgreSql, DatabaseEngines.MySql, DatabaseEngines.Sqlite]))
+        {
+            Assert.Null(DatabaseEngines.EfProvider(engine));
         }
 
         Assert.Equal(DatabaseEngines.MySql, DatabaseEngines.FromEfProvider("MySql.EntityFrameworkCore"));

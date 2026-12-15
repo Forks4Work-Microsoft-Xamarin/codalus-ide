@@ -31,4 +31,30 @@ public sealed class EditorInsightsRetryTests
                   + (File.Exists(log) ? string.Join(", ", File.ReadAllLines(log).Where(l => l.StartsWith("documentSymbol", StringComparison.Ordinal))) : "nothing"));
         Assert.Equal("greeting", Assert.Single(editor.Insights.Symbols).Name);
     }
+
+    [AvaloniaFact]
+    public async Task Document_symbols_come_after_more_failures_than_the_retries_used_to_allow()
+    {
+        // Five failures in all, of the hints, lenses and symbols together, ended the retries: while FsAutoComplete loaded
+        // a project for longer than about ten seconds, the symbols never came (Windows CI, run 49616872844: "no symbols
+        // for Shapes.fs" for 240 s, the machine idle). Seven failed symbol requests: each kind keeps asking.
+        await using var f = ShellFixture.Create();
+        var log = Path.Combine(f.UserData, "conformance.log");
+        f.Shell.Workbench.LanguageDefinitions.Register(new Workbench.Languages.LanguageDefinition("conf", "Conformance") { Extensions = [".conf"] });
+        f.Shell.Workbench.LanguageServers.Register(new Workbench.Languages.LanguageServiceDescriptor("conformance", "Conformance", [], null,
+            () => Rpc.ProcessLaunchInfo.FromPath(EditorLargeTextTests.ConformanceServer, ["--log", log, "--fail-symbols", "7"]))
+        {
+            Languages = ["conf"],
+        });
+
+        var path = Path.Combine(f.UserData, "settings.conf");
+        await File.WriteAllTextAsync(path, "greeting = hello\n", TestContext.Current.CancellationToken);
+        await f.Shell.OpenFileAsync(path, preview: false, null);
+        await ShellFixture.PumpUntil(() => f.Shell.ActiveEditor?.Model.Path == path && f.Shell.ActiveEditor.Controller is not null);
+        var editor = f.Shell.ActiveEditor!.Controller!;
+
+        await ShellFixture.PumpUntil(() => editor.Insights.SymbolsVersion == editor.Model.Version, seconds: 60,
+            () => $"no symbols: {editor.Insights.DescribeSymbols()}");
+        Assert.Equal("greeting", Assert.Single(editor.Insights.Symbols).Name);
+    }
 }

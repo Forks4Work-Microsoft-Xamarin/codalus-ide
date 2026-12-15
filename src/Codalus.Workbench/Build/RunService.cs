@@ -768,7 +768,11 @@ public sealed class RunService : IDisposable
     /// The app's Hot Reload agent logs its start with <see cref="HotReloadOutput.AgentLogPrefix"/> (with its process id from
     /// SDK 11 on), so the debugger can attach to the app <c>dotnet watch</c> starts (#75).
     /// </param>
-    public LaunchPlan HotReloadPlan(string projectPath, LaunchPlan plan, string? commandLineArgs, string? framework = null, bool announceProcess = false)
+    /// <param name="device">
+    /// The device a mobile app runs on (M68d: an emulator's or phone's <c>adb</c> serial, a simulator's or device's UDID),
+    /// which the .NET 11 SDK's <c>dotnet watch --device</c> builds, deploys and starts it on.
+    /// </param>
+    public LaunchPlan HotReloadPlan(string projectPath, LaunchPlan plan, string? commandLineArgs, string? framework = null, bool announceProcess = false, string? device = null)
     {
         var dotnet = DotnetRoot is { } root && File.Exists(Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"))
             ? Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")
@@ -777,6 +781,11 @@ public sealed class RunService : IDisposable
         if (!string.IsNullOrWhiteSpace(framework))
         {
             arguments += " --framework " + framework;
+        }
+
+        if (!string.IsNullOrWhiteSpace(device))
+        {
+            arguments += $" --device \"{device}\"";
         }
 
         if (!string.IsNullOrWhiteSpace(commandLineArgs))
@@ -1018,7 +1027,8 @@ public sealed class RunService : IDisposable
     /// <paramref name="launcher"/>, its server's: its output goes to the "Run: name" channel as a local run's does, and
     /// Stop ends it there. The plan's paths are that machine's.
     /// </summary>
-    public async Task<RunningProgram> StartPlanOnAsync(string key, string name, LaunchPlan plan, Rpc.IProcessLauncher launcher, string machine, CancellationToken cancellationToken)
+    /// <param name="hotReload">The plan runs <c>dotnet watch</c> there (M68d): its output feeds a Hot Reload session.</param>
+    public async Task<RunningProgram> StartPlanOnAsync(string key, string name, LaunchPlan plan, Rpc.IProcessLauncher launcher, string machine, CancellationToken cancellationToken, bool hotReload = false)
     {
         var channel = _output.GetOrCreate("codalus.run." + name, "Run: " + name);
         channel.Clear();
@@ -1029,11 +1039,12 @@ public sealed class RunService : IDisposable
         }
 
         var host = await launcher.StartAsync(new Rpc.ProcessLaunchInfo(plan.FileName, plan.SplitArguments()) { WorkingDirectory = plan.WorkingDirectory, Environment = plan.Environment, ToolTelemetryOptOut = true }, cancellationToken).ConfigureAwait(false);
-        var program = new RunningProgram(key, name, host, channel, machine);
+        var program = new RunningProgram(key, name, host, channel, machine) { HotReload = hotReload ? new HotReloadSession(plan.WorkingDirectory) : null };
         host.ErrorLine += line =>
         {
             channel.AppendErrorLine(line);
             program.OnLine(line);
+            program.HotReload?.OnLine(line);
         };
         host.BeginErrorRead();
         var reading = Task.Run(async () =>
@@ -1045,6 +1056,7 @@ public sealed class RunService : IDisposable
                 {
                     channel.AppendLine(line);
                     program.OnLine(line);
+                    program.HotReload?.OnLine(line);
                 }
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)

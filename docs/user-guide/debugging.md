@@ -379,7 +379,7 @@ An edit applied **while the program runs** is Hot Reload's: a changed method run
 
 Some edits can't be applied to a running program (changing a class's base type, say). Codalus IDE then asks: **Restart** builds and debugs the program again, and **Continue with the Old Code** goes on with the code it started with. The edit's diagnostics are in the Error List, under the source *Hot Reload*. Code that doesn't compile isn't applied: its errors are there too. Such an edit in a project the program doesn't use (another app of the solution, or one you started into the session with **Start New Instance**) asks nothing: the Debug Console says it takes effect when that project is built again.
 
-Edits apply to programs started in the Debug Console, the integrated terminal or a console window, to tests you debug, and to a library the program hasn't loaded yet (they apply as it loads). After each one, the program's `[MetadataUpdateHandler]`s run, as under `dotnet watch`: Blazor components re-render with the new code, and other frameworks that refresh on Hot Reload do too.
+Edits apply to programs started in the Debug Console, the integrated terminal or a console window, to tests you debug, to .NET 11 MAUI apps on this machine's simulators, devices and Mac Catalyst ([.NET 11 apps](maui.md#net-11-apps)), and to a library the program hasn't loaded yet (they apply as it loads). After each one, the program's `[MetadataUpdateHandler]`s run, as under `dotnet watch`: Blazor components re-render with the new code, and other frameworks that refresh on Hot Reload do too.
 
 A **Blazor Web App** takes edits in its server and in the browser ([ADR 0090](../adr/0090-blazor-web-app-edits-under-the-codalus-debugger.md)): `F5` starts the server under the Codalus debugger (no `dotnet watch`, so breakpoints in its startup code stop), and Codalus IDE sends edits to code that runs in the browser, its WebAssembly components and the projects they use, to every open page. The status bar says where the edit went: *(server and browser)*, *(no page open)* (a page opened later gets it), or that the browser couldn't apply it, with **Restart** offered. This needs WebAssembly components that target .NET 10 or later, and a .NET 10 SDK (SDK 11's browser tools aren't supported yet). Otherwise, edits to the server still apply, and edits to code that runs in the browser say they need a restart.
 
@@ -431,7 +431,7 @@ Blazor WebAssembly apps, and the pages of ASP.NET Core apps, are debugged in the
 
 The Codalus debugger's own limits:
 - no data breakpoints and no mixed-mode (native) debugging; the Disassembly, Registers and Memory windows show managed code
-- remote Macs with Apple silicon are debugged by netcoredbg (remote Intel Macs by the Codalus debugger's x64 build); Hot Reload and the symbol settings are for local programs
+- remote Macs with Apple silicon are debugged by netcoredbg (remote Intel Macs by the Codalus debugger's x64 build); Hot Reload and the symbol settings are for local programs (and this machine's MAUI devices); a paired machine's devices get edits with Start with Hot Reload
 - [library code](#library-code) without its source is shown for programs on this machine, not on remote machines, in containers or on devices; a module loaded from memory isn't decompiled, Windows PDBs' embedded sources aren't read, and a decompiled document opened by Go to Definition doesn't take breakpoints
 - F# expressions are read as C#'s subset
 - Edit and Continue doesn't cover modules built with Windows PDBs

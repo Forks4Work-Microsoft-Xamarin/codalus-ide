@@ -245,7 +245,9 @@ public sealed class PairedMachine : IAsyncDisposable
         {
             var session = await ConnectAsync(null, cancellationToken).ConfigureAwait(false);
             var service = await MobileServiceAsync(session, cancellationToken).ConfigureAwait(false);
-            devices = [.. (await service.RefreshAsync(cancellationToken).ConfigureAwait(false)).Select(d => d with { Machine = Key, MachineName = Name })];
+            // Its Mac Catalyst target is "Mac Catalyst on ada@mac", not "This Mac".
+            devices = [.. (await service.RefreshAsync(cancellationToken).ConfigureAwait(false))
+                .Select(d => d with { Machine = Key, MachineName = Name, Name = d.Kind == MobileDeviceKind.ThisMac ? "Mac Catalyst" : d.Name })];
             Problem = null;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or JsonRpcRemoteException or JsonRpcConnectionLostException or System.ComponentModel.Win32Exception or TimeoutException)
@@ -306,7 +308,8 @@ public sealed class PairedMachine : IAsyncDisposable
             return true;
         }
 
-        return new MobileService(platform, toolchain, RunAsync, StartThere) { IncludesThisMachine = false, ToolFiles = files };
+        // A paired Mac's Mac Catalyst target too (M68d); a paired PC's Windows target doesn't run there yet.
+        return new MobileService(platform, toolchain, RunAsync, StartThere) { IncludesThisMachine = platform == PlatformKind.MacOS, ToolFiles = files };
     }
 
     public async ValueTask DisposeAsync()
@@ -499,4 +502,15 @@ public sealed record PairedRun(PairedMachine Machine, RemoteSession Session, Mob
 
     /// <summary>A plan its <see cref="Service"/> made, in that machine's form.</summary>
     public Build.LaunchPlan Remap(Build.LaunchPlan plan) => Paths.Remap(plan);
+
+    /// <summary>
+    /// Start with Hot Reload there (M68d): <c>dotnet watch</c> on the copy, with that machine's <c>dotnet</c> and the
+    /// device, in that machine's form. Each file saved here goes to the copy (<see cref="SendAsync"/>), where it watches.
+    /// </summary>
+    public Build.LaunchPlan WatchPlan(Build.RunService runs, string framework, MobileDevice? device, string? configuration) =>
+        Remap(Service.WatchPlan(runs, Dotnet, Project, framework, device, configuration) with { FileName = Dotnet });
+
+    /// <summary>Sends a file saved here to the copy there; false when it isn't one of the copy's.</summary>
+    public Task<bool> SendAsync(string localFile, CancellationToken cancellationToken) =>
+        Remote.FolderSync.SendAsync(Session.Connection, Paths.LocalRoot, localFile, Paths.RemoteRoot, cancellationToken);
 }

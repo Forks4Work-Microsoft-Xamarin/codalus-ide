@@ -144,6 +144,39 @@ public static class FolderSync
         return new FolderSyncResult(sent, deleted.Count, unchanged, bytes);
     }
 
+    /// <summary>
+    /// Sends one file of <paramref name="localRoot"/> to the copy in <paramref name="remoteRoot"/> (M68d: a file saved
+    /// while <c>dotnet watch</c> runs there on the copy, which then applies it). False, and nothing sent, for a file
+    /// outside the root, in a folder the copy leaves out (<see cref="Excluded"/>), or gone.
+    /// </summary>
+    public static async Task<bool> SendAsync(RemoteConnection connection, string localRoot, string localFile, string remoteRoot, CancellationToken cancellationToken)
+    {
+        var relative = Path.GetRelativePath(localRoot, localFile);
+        if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative))
+        {
+            return false;
+        }
+
+        var parts = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (parts[..^1].Any(p => Excluded.Contains(p, StringComparer.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        byte[] content;
+        try
+        {
+            content = await File.ReadAllBytesAsync(localFile, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+
+        await connection.Control.InvokeAsync(RemoteMethods.WriteFile, new WriteFileParams(Join(remoteRoot, string.Join('/', parts)), content), Json.WriteFileParams, Json.EmptyResult, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
     /// <summary>The copy's files by relative path (none when the folder isn't there yet).</summary>
     public static async Task<Dictionary<string, FileDigest>> DigestAsync(JsonRpcConnection control, string remoteRoot, CancellationToken cancellationToken)
     {

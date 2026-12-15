@@ -712,7 +712,16 @@ public sealed record WinFormsToolboxResult(WinFormsToolboxItem[] Items);
 /// Starts a Hot Reload session (M55) named <see cref="Session"/> for the debugged program built from
 /// <see cref="Projects"/> (project file paths; empty: every project), with the runtime's <see cref="Capabilities"/> (Roslyn's names).
 /// </summary>
-public sealed record HotReloadStartParams(string Session, string[] Projects, string[] Capabilities);
+public sealed record HotReloadStartParams(string Session, string[] Projects, string[] Capabilities)
+{
+    /// <summary>
+    /// The folder the program's build went to instead of each project's usual output, relative to the project's own
+    /// (M68d: <c>bin/Debug/codalus-device</c>, F5's build for an iPhone or Mac Catalyst, which builds the projects it
+    /// references there too): the baseline is each project's assembly found there and the PDB beside it. Null: the
+    /// projects' outputs.
+    /// </summary>
+    public string? OutputFolder { get; init; }
+}
 
 /// <summary>
 /// <c>codalus/debug/compileExpression</c> (M58): <see cref="Expression"/> as the user wrote it, to compile where a

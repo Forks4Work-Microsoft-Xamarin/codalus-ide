@@ -332,7 +332,7 @@ public sealed partial class ShellHost
                 return;
             }
 
-            await StartOnPairedDeviceAsync(project, framework, paired, debug).ConfigureAwait(true);
+            await StartOnPairedDeviceAsync(project, framework, paired, debug, hotReload).ConfigureAwait(true);
             return;
         }
 
@@ -398,11 +398,49 @@ public sealed partial class ShellHost
             return;
         }
 
+        if (hotReload)
+        {
+            await StartOnDeviceWithHotReloadAsync(project, framework, device).ConfigureAwait(true);
+            return;
+        }
+
         var plan = Mobile.RunPlan(EnvironmentCheck.FindDotnet() ?? "dotnet", project, framework, device, Solutions.Solution?.Active?.Configuration);
         try
         {
             var program = Runs.StartPlan(project.Path, project.Name, plan);
             program.Channel?.AppendLine(Localizer.Format("msg.mobile.running", "Building and deploying {0} ({1}) to {2}…", project.Name, framework, device?.Label ?? MobileTargets.Title(platform)));
+            if (program.Channel is { } channel)
+            {
+                Workbench.Output.Show(channel);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Workbench.Notifications.Error(Localizer.Format("msg.build.couldNotStart", "Could not start {0}: {1}", project.Name, ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Start with Hot Reload on a device (M68d): <c>dotnet watch --device</c>, the .NET 11 SDK's, builds, deploys and
+    /// starts the app on it, Mono or CoreCLR, and applies each saved edit; its output feeds the run's Hot Reload session
+    /// as on the desktop. An older SDK says so at once, instead of a run that ignores the edits.
+    /// </summary>
+    private async Task StartOnDeviceWithHotReloadAsync(ProjectInfo project, string framework, MobileDevice? device)
+    {
+        var dotnet = EnvironmentCheck.FindDotnet() ?? "dotnet";
+        var sdk = await Mobile.SdkVersionAsync(dotnet, Path.GetDirectoryName(project.Path)!, CancellationToken.None).ConfigureAwait(true);
+        if (MobileService.WatchOnDeviceUnsupportedReason(sdk, project.Name) is { } reason)
+        {
+            Workbench.Notifications.Warning(reason);
+            return;
+        }
+
+        var platform = MobileTargets.PlatformOf(framework);
+        try
+        {
+            var program = Runs.StartPlan(project.Path, project.Name, Mobile.WatchPlan(Runs, dotnet, project, framework, device, Solutions.Solution?.Active?.Configuration), hotReload: true);
+            OnHotReloadStarted(program);
+            program.Channel?.AppendLine(Localizer.Format("msg.mobile.runningWithHotReload", "Building and deploying {0} ({1}) to {2} with Hot Reload…", project.Name, framework, device?.Label ?? MobileTargets.Title(platform)));
             if (program.Channel is { } channel)
             {
                 Workbench.Output.Show(channel);
@@ -490,7 +528,8 @@ public sealed partial class ShellHost
     /// iOS simulator the app is a process of this Mac, started by the run with the debugger's startup hook, and the
     /// Codalus debugger attaches to it once the hook reports. On Android the debugger runs on the device (ADR 0116,
     /// <see cref="DebugCoreClrOnAndroidAsync"/>), and on an iPhone or iPad it goes into the app (ADR 0117,
-    /// <see cref="DebugCoreClrOnIosDeviceAsync"/>). Elsewhere (Mac Catalyst) it says at once that it can't yet, instead
+    /// <see cref="DebugCoreClrOnIosDeviceAsync"/>); on Mac Catalyst the app is a process of this Mac too, from a build of
+    /// F5's own (M68d, <see cref="DebugCoreClrOnMacCatalystAsync"/>). Elsewhere it says at once that it can't yet, instead
     /// of waiting for a Mono runtime that never connects.
     /// </summary>
     private async Task DebugCoreClrOnDeviceAsync(ProjectInfo project, string framework, MobileDevice? device)
@@ -505,6 +544,12 @@ public sealed partial class ShellHost
         if (platform == MobilePlatform.iOS && device is { Kind: MobileDeviceKind.Device } && MobileTargets.DebugsCoreClr(framework, device))
         {
             await DebugCoreClrOnIosDeviceAsync(project, framework, device).ConfigureAwait(true);
+            return;
+        }
+
+        if (platform == MobilePlatform.MacCatalyst)
+        {
+            await DebugCoreClrOnMacCatalystAsync(project, framework).ConfigureAwait(true);
             return;
         }
 
@@ -551,7 +596,7 @@ public sealed partial class ShellHost
         DebugLog.AppendLine($"> {name}: the Codalus debugger");
         try
         {
-            await Debugger.LaunchWaitingAsync(name, plan.WaitFolder, failed.Token).ConfigureAwait(true);
+            await Debugger.LaunchWaitingAsync(name, plan.WaitFolder, failed.Token, project.Path).ConfigureAwait(true);
             Volatile.Write(ref reported, true);
         }
         catch (OperationCanceledException) when (failed.IsCancellationRequested)
@@ -566,6 +611,72 @@ public sealed partial class ShellHost
         finally
         {
             // The app has the hook loaded by now, or never will: the copy and the wait folder go when the run ends.
+            var folder = plan.Folder;
+            _ = program.Exited.ContinueWith(_ => RemoveDebugFolder(folder), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>
+    /// Debugs a CoreCLR Mac Catalyst app (M68d): F5's own build of it, untrimmed and in folders of its own, starts with
+    /// the debugger's startup hook, which is in the app's container, as a sandboxed app reads only that; the Codalus
+    /// debugger attaches once the hook reports, as in a simulator (ADR 0115). The app's bundle id names its container.
+    /// </summary>
+    private async Task DebugCoreClrOnMacCatalystAsync(ProjectInfo project, string framework)
+    {
+        if (Debugger.StartupHook is not { } hook || !File.Exists(hook))
+        {
+            Workbench.Notifications.Error(Localizer.Get("msg.mobile.noHook", "The debugger's startup hook (Codalus.Debugging.StartupHook.dll) wasn't found next to Codalus IDE."));
+            return;
+        }
+
+        if (await ApplicationIdAsync(project).ConfigureAwait(true) is not { } bundleId)
+        {
+            Workbench.Notifications.Error(Localizer.Format("msg.mobile.noBundleId", "{0} has no ApplicationId, the app's bundle id, which debugging on Mac Catalyst needs: it names the app's container.", project.Name));
+            return;
+        }
+
+        var configuration = Solutions.Solution?.Active?.Configuration;
+        (LaunchPlan Run, string WaitFolder, string Folder) plan;
+        RunningProgram program;
+        try
+        {
+            plan = Mobile.MacCatalystDebugPlan(EnvironmentCheck.FindDotnet() ?? "dotnet", project, framework, configuration, hook, bundleId, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            program = Runs.StartPlan(project.Path, project.Name, plan.Run);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            Workbench.Notifications.Error(Localizer.Format("msg.build.couldNotStart", "Could not start {0}: {1}", project.Name, ex.Message));
+            return;
+        }
+
+        var name = $"{project.Name} ({MobileTargets.Title(MobilePlatform.MacCatalyst)})";
+        program.Channel?.AppendLine(Localizer.Format("msg.mobile.debugging", "Building and deploying {0} ({1}) to {2} for debugging…", project.Name, framework, MobileTargets.Title(MobilePlatform.MacCatalyst)));
+        if (program.Channel is { } channel)
+        {
+            Workbench.Output.Show(channel);
+        }
+
+        using var failed = new CancellationTokenSource();
+        var reported = false;
+        _ = program.Exited.ContinueWith(_ => { if (!Volatile.Read(ref reported)) { failed.Cancel(); } }, CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        DebugLog.Clear();
+        DebugLog.AppendLine($"> {name}: the Codalus debugger");
+        try
+        {
+            await Debugger.LaunchWaitingAsync(name, plan.WaitFolder, failed.Token, project.Path, MobileTargets.MacCatalystBuildFolder(configuration)).ConfigureAwait(true);
+            Volatile.Write(ref reported, true);
+        }
+        catch (OperationCanceledException) when (failed.IsCancellationRequested)
+        {
+            Workbench.Notifications.Warning(Localizer.Format("msg.mobile.runFailed", "{0} didn't start, so debugging didn't either. Its Run output has the details.", project.Name));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException or Codalus.Debugging.DapException or Codalus.Debugging.DapConnectionLostException)
+        {
+            Workbench.Notifications.Error(Localizer.Format("msg.mobile.couldNotDebug", "Could not debug {0}: {1}", project.Name, ex.Message));
+            program.Stop();
+        }
+        finally
+        {
             var folder = plan.Folder;
             _ = program.Exited.ContinueWith(_ => RemoveDebugFolder(folder), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
@@ -621,11 +732,17 @@ public sealed partial class ShellHost
         {
             var connection = await Codalus.Debugging.InAppConnection.ConnectAsync(ct => Mobile.TunnelAddressAsync(device.Id, ct), port, TimeSpan.FromSeconds(1), s_iosConnectWait, failed.Token).ConfigureAwait(true);
             Volatile.Write(ref connected, true);
-            await Debugger.LaunchInAppAsync(name, connection, device.Name, failed.Token).ConfigureAwait(true);
+            await Debugger.LaunchInAppAsync(name, connection, device.Name, failed.Token, project: project.Path, outputFolder: IosDeviceDebugging.BuildFolder(Solutions.Solution?.Active?.Configuration)).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (failed.IsCancellationRequested)
         {
             Workbench.Notifications.Warning(Localizer.Format("msg.mobile.runFailed", "{0} didn't start, so debugging didn't either. Its Run output has the details.", project.Name));
+        }
+        catch (Exception ex) when (device.IsWireless && ex is TimeoutException or System.Net.Sockets.SocketException)
+        {
+            // Over Wi-Fi only (M68d): the same kind of tunnel, which a locked or sleeping device, or another network, drops.
+            Workbench.Notifications.Error(Localizer.Format("msg.mobile.wifiTunnel", "{0} is connected over Wi-Fi, and the Mac's tunnel to it didn't answer: keep it unlocked, awake and on the Mac's network, or connect it with a cable. ({1})", device.Name, ex.Message));
+            program.Stop();
         }
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception or IOException or System.Net.Sockets.SocketException or Codalus.Debugging.DapException or Codalus.Debugging.DapConnectionLostException)
         {
@@ -655,7 +772,7 @@ public sealed partial class ShellHost
         return debugger;
     }
 
-    /// <summary>An Android project's package name (its <c>ApplicationId</c>), or null when it has none.</summary>
+    /// <summary>A project's <c>ApplicationId</c> (an Android package name, an Apple bundle id), or null when it has none.</summary>
     private async Task<string?> ApplicationIdAsync(ProjectInfo project)
     {
         try
@@ -760,7 +877,7 @@ public sealed partial class ShellHost
                 await android.EnsureDebuggerAsync(device.Id, package, bundle, () => program.Channel?.AppendLine(Localizer.Get("msg.mobile.copyingDebugger", "Copying the Codalus debugger to the device (once per version of Codalus IDE)…")), failed.Token).ConfigureAwait(true);
                 ClearDebugLogForNewSession();
                 DebugLog.AppendLine($"> {name}: the Codalus debugger on the device");
-                await Debugger.LaunchWaitingAsync(name, wait, AndroidDebugging.Adapter(adbPath, device.Id, package, bundle.Id, log: Environment.GetEnvironmentVariable(Codalus.Debugging.CoreClrAdapter.LogVariable) is { Length: > 0 }), failed.Token).ConfigureAwait(true);
+                await Debugger.LaunchWaitingAsync(name, wait, AndroidDebugging.Adapter(adbPath, device.Id, package, bundle.Id, log: Environment.GetEnvironmentVariable(Codalus.Debugging.CoreClrAdapter.LogVariable) is { Length: > 0 }), failed.Token, project: project.Path).ConfigureAwait(true);
                 Volatile.Write(ref reported, true);
                 return;
             }

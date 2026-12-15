@@ -25,8 +25,8 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
     private readonly Dictionary<MobilePlatform, string> _selected = [];
 
     /// <summary>
-    /// Lists "This Mac" (Mac Catalyst) on a Mac and the Windows target on Windows: off for a paired machine's list
-    /// (M68c), whose apps for those targets don't run there yet.
+    /// Lists "This Mac" (Mac Catalyst) on a Mac and the Windows target on Windows. A paired machine's list (M68c) has a
+    /// Mac's Mac Catalyst target (M68d) and no PC's Windows target, whose apps don't run there yet.
     /// </summary>
     public bool IncludesThisMachine { get; init; } = true;
 
@@ -350,6 +350,47 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         await RefreshAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    // ------------------------------------------------------------------ Hot Reload (M68d)
+
+    /// <summary>The first SDK whose <c>dotnet watch</c> runs an app on a device (<c>--device</c>).</summary>
+    public const int WatchOnDeviceSdk = 11;
+
+    /// <summary>
+    /// The version of the SDK <c>dotnet</c> runs in <paramref name="directory"/> (its <c>global.json</c> picks it), or
+    /// null when it can't be read.
+    /// </summary>
+    public async Task<string?> SdkVersionAsync(string dotnet, string directory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (code, output) = await run(dotnet, ["--version"], directory, cancellationToken).ConfigureAwait(false);
+            return code == 0 && output.Trim() is { Length: > 0 } version ? version : null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Why Start with Hot Reload can't run <paramref name="projectName"/> on a device with the SDK
+    /// <paramref name="sdkVersion"/>, or null when it can: <c>dotnet watch --device</c> is the .NET 11 SDK's. An
+    /// unknown version is left to <c>dotnet watch</c>, which says what it can't do.
+    /// </summary>
+    public static string? WatchOnDeviceUnsupportedReason(string? sdkVersion, string projectName) =>
+        sdkVersion is not null && Version.TryParse(sdkVersion.Split('-')[0], out var version) && version.Major < WatchOnDeviceSdk
+            ? Localizer.Format("msg.mobile.watchNeedsSdk11", "Hot Reload on a device needs the .NET 11 SDK (dotnet watch --device), and {0} builds with the SDK {1}. Start Without Debugging (Ctrl+F5) runs it without Hot Reload.", projectName, sdkVersion)
+            : null;
+
+    /// <summary>
+    /// The plan of Start with Hot Reload on <paramref name="device"/> (M68d): <c>dotnet watch</c> with the device, in
+    /// the project's folder and with the Android SDK's and JDK's locations (<see cref="RunPlan"/>'s), to which
+    /// <see cref="RunService.HotReloadPlan"/> adds the rest (the solution's <c>dotnet</c>). Mac Catalyst has no device: it runs on this Mac.
+    /// </summary>
+    public LaunchPlan WatchPlan(RunService runs, string dotnet, ProjectInfo project, string framework, MobileDevice? device, string? configuration) =>
+        runs.HotReloadPlan(project.Path, RunPlan(dotnet, project, framework, device, configuration), commandLineArgs: null, framework,
+            device: MobileTargets.PlatformOf(framework) == MobilePlatform.MacCatalyst ? null : device?.Id);
+
     // ------------------------------------------------------------------ workloads
 
     /// <summary>The workloads <c>dotnet workload list</c> lists, in <paramref name="directory"/> (its <c>global.json</c> picks the SDK).</summary>
@@ -455,6 +496,22 @@ public sealed class MobileService(PlatformKind platform, AndroidToolchain androi
         var run = RunPlan(dotnet, project, framework, device, configuration);
         var arguments = run.ArgumentList!.Concat(MobileTargets.CoreClrDebugArguments(copy, wait)).ToList();
         return (run with { Arguments = string.Join(' ', arguments.Select(Quote)), ArgumentList = arguments }, wait, folder);
+    }
+
+    /// <summary>
+    /// The plan that builds and starts a CoreCLR Mac Catalyst app held for the Codalus debugger (M68d,
+    /// <see cref="MobileTargets.MacCatalystDebugArguments"/>), and the folder its startup hook reports in: the hook is
+    /// copied into a new folder of the app's container (<paramref name="bundleId"/>'s, under <paramref name="home"/>),
+    /// <c>Folder</c>, the caller's to remove when the session ends.
+    /// </summary>
+    public (LaunchPlan Run, string WaitFolder, string Folder) MacCatalystDebugPlan(string dotnet, ProjectInfo project, string framework, string? configuration, string hook, string bundleId, string home)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(MobileTargets.MacCatalystContainerTemp(home, bundleId), "codalus-debug-" + Guid.NewGuid().ToString("N")[..12])).FullName;
+        var wait = Directory.CreateDirectory(Path.Combine(folder, "wait")).FullName;
+        var copy = Path.Combine(folder, Path.GetFileName(hook));
+        File.Copy(hook, copy, overwrite: true);
+        var arguments = MobileTargets.MacCatalystDebugArguments(project.Path, framework, configuration, copy, wait);
+        return (new LaunchPlan(dotnet, string.Join(' ', arguments.Select(Quote)), Path.GetDirectoryName(project.Path)!, AndroidEnvironment(null), null) { ArgumentList = arguments }, wait, folder);
     }
 
     /// <summary>

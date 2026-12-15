@@ -1,5 +1,7 @@
+using Codalus.Debugging;
 using Codalus.Platform;
 using Codalus.Projects.Protocol;
+using Codalus.Workbench.Debugging;
 using Codalus.Workbench.Localization;
 
 namespace Codalus.Workbench.Mobile;
@@ -45,13 +47,19 @@ public sealed record MobileDevice(string Id, string Name, MobilePlatform Platfor
     /// <summary>Why it can't be used yet (an unauthorized or offline Android device), or null.</summary>
     public string? Problem { get; init; }
 
-    /// <summary>An Android emulator's virtual device name.</summary>
     /// <summary>
     /// A connected iPhone's or iPad's address on this Mac's tunnel to it (devicectl's <c>tunnelIPAddress</c>, ADR 0117):
     /// where the in-app debugger's port is reached. Null when the tunnel isn't up, and for other devices.
     /// </summary>
     public string? TunnelAddress { get; init; }
 
+    /// <summary>
+    /// An iPhone or iPad this Mac reaches over the network only (M68d: devicectl's <c>transportType</c> is
+    /// <c>localNetwork</c>): it runs and is debugged as a cabled one, over the same kind of tunnel.
+    /// </summary>
+    public bool IsWireless { get; init; }
+
+    /// <summary>An Android emulator's virtual device name.</summary>
     public string? Avd { get; init; }
 
     /// <summary>
@@ -79,6 +87,7 @@ public sealed record MobileDevice(string Id, string Name, MobilePlatform Platfor
                 MobileDeviceKind.Simulator => IsRunning ? Localizer.Get("msg.mobileTargets.simulator", "simulator") : Localizer.Get("msg.mobileTargets.simulatorShutDown", "simulator, shut down"),
                 MobileDeviceKind.ThisMac => "Mac Catalyst",
                 MobileDeviceKind.ThisPc => "Windows",
+                _ when IsWireless => Localizer.Get("msg.mobileTargets.deviceWifi", "device, Wi-Fi"),
                 _ => Localizer.Get("msg.mobileTargets.device", "device"),
             };
             var os = OsVersion is null ? null : $"{MobileTargets.Title(Platform)} {OsVersion}";
@@ -301,15 +310,65 @@ public static class MobileTargets
     /// Whether a CoreCLR app of <paramref name="framework"/> can be debugged on <paramref name="device"/>: in an iOS
     /// simulator, where the app is a process of this Mac that the Codalus debugger attaches to (ADR 0115); on a paired
     /// iPhone or iPad, where the debugger goes into the app (ADR 0117); and on a running Android device or emulator,
-    /// where the debugger runs as the app's user (ADR 0116). Not yet on Mac Catalyst (its Debug builds are trimmed and
-    /// sandboxed, which the startup hook doesn't survive). TODO(issue): Mac Catalyst on CoreCLR (ADR 0115).
+    /// where the debugger runs as the app's user (ADR 0116); and on Mac Catalyst, a process of this Mac too, from a build
+    /// of F5's own (M68d, <see cref="MacCatalystDebugArguments"/>).
     /// </summary>
     public static bool DebugsCoreClr(string framework, MobileDevice? device) => PlatformOf(framework) switch
     {
         MobilePlatform.iOS => device is { Kind: MobileDeviceKind.Simulator } or { Kind: MobileDeviceKind.Device, IsUsable: true },
         MobilePlatform.Android => device is { IsRunning: true },
+        MobilePlatform.MacCatalyst => true, // offered only on a Mac
         _ => false,
     };
+
+    /// <summary>The folder of F5's own build of a Mac Catalyst app (M68d), under <c>bin/</c> and <c>obj/</c> and the configuration.</summary>
+    public const string MacCatalystDebugFolder = "codalus-debug";
+
+    /// <summary>
+    /// Where F5's build of a Mac Catalyst app goes, relative to each project's folder (<c>bin/Debug/codalus-debug</c>):
+    /// Hot Reload's baseline (M68d).
+    /// </summary>
+    public static string MacCatalystBuildFolder(string? configuration) =>
+        $"bin/{(string.IsNullOrEmpty(configuration) ? "Debug" : configuration)}/{MacCatalystDebugFolder}";
+
+    /// <summary>
+    /// The arguments of <c>dotnet</c> that build and start a CoreCLR Mac Catalyst app held for the Codalus debugger
+    /// (M68d; ADR 0115's findings): <c>dotnet run</c>, whose <c>-e</c> the SDK hands to <c>open --env</c>, waiting for the
+    /// app (<c>-W</c>, a new instance), so the run lasts as long as it does. The build is untrimmed (a Debug build on
+    /// Apple silicon is trimmed, without the <c>netstandard.dll</c> the hook needs) and in folders of its own (an
+    /// untrimmed build over a trimmed one fails), so the app of the user's own builds stays as it was. The hook and the
+    /// folder it reports in are in the app's container (<paramref name="hook"/>, <paramref name="waitFolder"/>), which a
+    /// sandboxed app can read, as the SDK does for <c>dotnet watch</c>.
+    /// </summary>
+    public static IReadOnlyList<string> MacCatalystDebugArguments(string projectPath, string framework, string? configuration, string hook, string waitFolder)
+    {
+        var config = string.IsNullOrEmpty(configuration) ? "Debug" : configuration;
+        var arguments = new List<string> { "run", "--project", projectPath, "-f", framework };
+        if (!string.IsNullOrEmpty(configuration))
+        {
+            arguments.Add("-c");
+            arguments.Add(configuration);
+        }
+
+        arguments.AddRange([
+            "-p:MtouchLink=None",
+            $"-p:IntermediateOutputPath=obj/{config}/{MacCatalystDebugFolder}/",
+            $"-p:OutputPath={MacCatalystBuildFolder(configuration)}/",
+            "-p:OpenNewInstance=true",
+            "-p:OpenWaitForExit=true",
+            "-e", HeldLaunch.StartupHooksVariable + "=" + hook,
+            "-e", HeldLaunch.WaitVariable + "=" + waitFolder,
+            "-e", InAppDebugger.ModifiableAssembliesVariable + "=debug",
+        ]);
+        return arguments;
+    }
+
+    /// <summary>
+    /// The folder of a Mac Catalyst app's container where F5 puts the hook (<c>~/Library/Containers/&lt;bundle
+    /// id&gt;/Data/tmp</c>): a sandboxed app reads only its container, and the SDK makes it for <c>dotnet watch</c> too.
+    /// </summary>
+    public static string MacCatalystContainerTemp(string home, string bundleId) =>
+        Path.Combine(home, "Library", "Containers", bundleId, "Data", "tmp");
 
     /// <summary>
     /// The arguments of <c>dotnet</c> that build, deploy and start a CoreCLR app on a running Android device or emulator,
@@ -348,10 +407,11 @@ public static class MobileTargets
     /// debugger's startup hook (<paramref name="hook"/>) and <paramref name="waitFolder"/> as its
     /// <c>CODALUS_DEBUG_WAIT</c>, where the hook reports the process and waits for the Codalus debugger. The iOS SDK's
     /// <c>Run</c> target takes mlaunch's arguments as a <c>;</c>-separated property, which MSBuild's command line reads
-    /// whole only in quotes.
+    /// whole only in quotes. The app's modules take edits (Apply Code Changes, M68d): the debugger attaches after they
+    /// loaded, so only <c>DOTNET_MODIFIABLE_ASSEMBLIES</c>, read as they load, makes them.
     /// </summary>
     public static IReadOnlyList<string> CoreClrDebugArguments(string hook, string waitFolder) =>
-        [$"-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS={hook};--setenv=CODALUS_DEBUG_WAIT={waitFolder}\""];
+        [$"-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS={hook};--setenv=CODALUS_DEBUG_WAIT={waitFolder};--setenv={InAppDebugger.ModifiableAssembliesVariable}=debug\""];
 
     /// <summary>
     /// The arguments of <c>dotnet</c> that install the Android SDK (and a JDK when none is found) through the Android

@@ -92,7 +92,7 @@ public sealed class MobileTests : IDisposable
     }
 
     [Fact]
-    public void A_CoreClr_app_is_debugged_in_a_simulator_on_an_iphone_and_on_a_running_android_device_and_nowhere_else_yet()
+    public void A_CoreClr_app_is_debugged_in_a_simulator_on_an_iphone_on_a_running_android_device_and_on_mac_catalyst()
     {
         // ADR 0115: .NET 11's mobile workloads set UseMonoRuntime to false; the Mono debugger would wait for a runtime
         // that never connects.
@@ -104,7 +104,7 @@ public sealed class MobileTests : IDisposable
         var simulator = new MobileDevice("8A1F", "iPhone 16", MobilePlatform.iOS, MobileDeviceKind.Simulator, true);
         Assert.True(MobileTargets.DebugsCoreClr("net11.0-ios", simulator));
         Assert.True(MobileTargets.DebugsCoreClr("net11.0-ios", new MobileDevice("0000", "Phone", MobilePlatform.iOS, MobileDeviceKind.Device, true))); // the in-app debugger, ADR 0117
-        Assert.False(MobileTargets.DebugsCoreClr("net11.0-maccatalyst", null));
+        Assert.True(MobileTargets.DebugsCoreClr("net11.0-maccatalyst", null)); // F5's own build (M68d)
 
         // ADR 0116: on Android the debugger runs on the device, so it has to be up (F5 starts an emulator first).
         Assert.True(MobileTargets.DebugsCoreClr("net11.0-android", new MobileDevice("emulator-5554", "Pixel 8", MobilePlatform.Android, MobileDeviceKind.Emulator, true)));
@@ -113,8 +113,80 @@ public sealed class MobileTests : IDisposable
 
         // One property, in quotes: MSBuild's command line would otherwise read the second argument as a property.
         Assert.Equal(
-            ["-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS=/tmp/d/Hook.dll;--setenv=CODALUS_DEBUG_WAIT=/tmp/d/wait\""],
+            ["-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_STARTUP_HOOKS=/tmp/d/Hook.dll;--setenv=CODALUS_DEBUG_WAIT=/tmp/d/wait;--setenv=DOTNET_MODIFIABLE_ASSEMBLIES=debug\""],
             MobileTargets.CoreClrDebugArguments("/tmp/d/Hook.dll", "/tmp/d/wait"));
+    }
+
+    [Fact]
+    public void F5_on_mac_catalyst_runs_an_untrimmed_build_of_its_own_with_the_hook_in_the_apps_container()
+    {
+        // M68d (ADR 0115's findings): a trimmed Debug build has no netstandard.dll for the hook, a sandboxed app reads
+        // only its container, and an untrimmed build over a trimmed one fails.
+        var project = Project(Path.Combine(_dir, "App", "App.csproj"), maui: true, "net11.0-maccatalyst");
+        var hook = Path.Combine(_dir, "ide", "Codalus.Debugging.StartupHook.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllText(hook, "hook");
+        var home = Path.Combine(_dir, "home");
+        var service = new MobileService(PlatformKind.MacOS, new AndroidToolchain(PlatformKind.MacOS, _ => null, _dir), (_, _, _, _) => Task.FromResult((1, "unexpected")), (_, _, _) => false);
+
+        var (run, wait, folder) = service.MacCatalystDebugPlan("dotnet", project, "net11.0-maccatalyst", null, hook, "com.contoso.app", home);
+
+        var container = Path.Combine(home, "Library", "Containers", "com.contoso.app", "Data", "tmp");
+        Assert.Equal(container, Path.GetDirectoryName(folder));
+        Assert.Equal(Path.Combine(folder, "wait"), wait);
+        Assert.True(Directory.Exists(wait));
+        var copy = Path.Combine(folder, "Codalus.Debugging.StartupHook.dll");
+        Assert.Equal("hook", File.ReadAllText(copy));
+        Assert.Equal(
+            [
+                "run", "--project", project.Path, "-f", "net11.0-maccatalyst",
+                "-p:MtouchLink=None",
+                "-p:IntermediateOutputPath=obj/Debug/codalus-debug/",
+                "-p:OutputPath=bin/Debug/codalus-debug/",
+                "-p:OpenNewInstance=true",
+                "-p:OpenWaitForExit=true",
+                "-e", "DOTNET_STARTUP_HOOKS=" + copy,
+                "-e", "CODALUS_DEBUG_WAIT=" + wait,
+                "-e", "DOTNET_MODIFIABLE_ASSEMBLIES=debug",
+            ],
+            run.ArgumentList);
+        Assert.Equal(Path.Combine(_dir, "App"), run.WorkingDirectory);
+        Assert.Contains("-c Release", string.Join(' ', MobileTargets.MacCatalystDebugArguments(project.Path, "net11.0-maccatalyst", "Release", copy, wait)), StringComparison.Ordinal);
+        Assert.Equal("bin/Release/codalus-debug", MobileTargets.MacCatalystBuildFolder("Release"));
+    }
+
+    [Fact]
+    public async Task Start_with_Hot_Reload_on_a_device_is_dotnet_watch_with_the_device_from_the_NET_11_SDK_on()
+    {
+        // M68d: dotnet watch --device builds, deploys and starts the app, and applies each saved edit.
+        var asked = new List<(string Program, string Arguments, string? Directory)>();
+        var service = new MobileService(PlatformKind.MacOS, new AndroidToolchain(PlatformKind.MacOS, _ => null, _dir), (program, arguments, directory, _) =>
+        {
+            asked.Add((program, string.Join(' ', arguments), directory));
+            return Task.FromResult((0, "11.0.101\n"));
+        }, (_, _, _) => false);
+        var runs = new Build.RunService(null!, new Output.OutputService(), _ => { });
+        var project = Project(Path.Combine(_dir, "App", "App.csproj"), maui: true, "net11.0-android", "net11.0-ios", "net11.0-maccatalyst");
+
+        var emulator = new MobileDevice("emulator-5554", "Pixel 8", MobilePlatform.Android, MobileDeviceKind.Emulator, true);
+        var plan = service.WatchPlan(runs, "dotnet", project, "net11.0-android", emulator, "Debug");
+        Assert.Equal($"watch run --project \"{project.Path}\" --no-launch-profile --non-interactive --framework net11.0-android --device \"emulator-5554\"", plan.Arguments);
+        Assert.Null(plan.ArgumentList);
+        Assert.Equal(Path.Combine(_dir, "App"), plan.WorkingDirectory);
+        Assert.Equal("true", plan.Environment["DOTNET_WATCH_RESTART_ON_RUDE_EDIT"]);
+
+        var phone = new MobileDevice("00008110-001", "Phone", MobilePlatform.iOS, MobileDeviceKind.Device, true);
+        Assert.EndsWith("--framework net11.0-ios --device \"00008110-001\"", service.WatchPlan(runs, "dotnet", project, "net11.0-ios", phone, null).Arguments, StringComparison.Ordinal);
+        // Mac Catalyst runs on this Mac: no device.
+        Assert.EndsWith("--framework net11.0-maccatalyst", service.WatchPlan(runs, "dotnet", project, "net11.0-maccatalyst", null, null).Arguments, StringComparison.Ordinal);
+
+        // The SDK of the project's folder (its global.json picks it): the .NET 10 SDK's dotnet watch has no --device.
+        Assert.Equal("11.0.101", await service.SdkVersionAsync("dotnet", Path.Combine(_dir, "App"), CancellationToken.None));
+        Assert.Equal(("dotnet", "--version", Path.Combine(_dir, "App")), asked.Single());
+        Assert.Null(MobileService.WatchOnDeviceUnsupportedReason("11.0.101", "App"));
+        Assert.Null(MobileService.WatchOnDeviceUnsupportedReason("11.0.100-rc.2.25502.107", "App"));
+        Assert.Null(MobileService.WatchOnDeviceUnsupportedReason(null, "App")); // unknown: dotnet watch says what it can't do
+        Assert.Contains("10.0.401", MobileService.WatchOnDeviceUnsupportedReason("10.0.401", "App"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -140,9 +212,12 @@ public sealed class MobileTests : IDisposable
                 "-p:CustomAfterMicrosoftCommonTargets=" + targets,
                 "-p:CodalusInAppDebuggerFramework=" + framework,
                 "-p:MlaunchAdditionalArgumentsProperty=\"--setenv=DOTNET_ENABLE_PROFILING=1;--setenv=DOTNET_PROFILER=" + Codalus.Debugging.InAppDebugger.ProfilerClassId
-                    + ";--setenv=DOTNET_PROFILER_PATH=@executable_path/Frameworks/CodalusDebugger.framework/CodalusDebugger;--setenv=CODALUS_DEBUG_PORT=50123\"",
+                    + ";--setenv=DOTNET_PROFILER_PATH=@executable_path/Frameworks/CodalusDebugger.framework/CodalusDebugger;--setenv=CODALUS_DEBUG_PORT=50123;--setenv=DOTNET_MODIFIABLE_ASSEMBLIES=debug\"",
             ],
             IosDeviceDebugging.RunArguments(framework, targets, 50123, configuration: null));
+        // Hot Reload's baseline is that build (M68d): the app's and the projects' it references, each in its own folder.
+        Assert.Equal("bin/Debug/codalus-device", IosDeviceDebugging.BuildFolder(null));
+        Assert.Equal("-p:OutputPath=bin/Release/codalus-device/", IosDeviceDebugging.RunArguments(framework, targets, 1, "Release")[1]);
         Assert.StartsWith("-p:IntermediateOutputPath=obj/Release/", IosDeviceDebugging.RunArguments(framework, targets, 1, "Release")[0], StringComparison.Ordinal);
 
         var service = new MobileService(PlatformKind.MacOS, new AndroidToolchain(PlatformKind.MacOS, _ => null, _dir), (_, _, _, _) => Task.FromResult((1, "unexpected")), (_, _, _) => false);
@@ -239,7 +314,7 @@ public sealed class MobileTests : IDisposable
         var plan = service.AndroidCoreClrDebugPlan("dotnet", project, "net11.0-android", emulator, "Debug", "/ide/Codalus.Debugging.StartupHook.dll", wait);
         Assert.Equal(
             ["run", "--project", project.Path, "-f", "net11.0-android", "-c", "Debug", "--device", "emulator-5554", "-p:AndroidSdkDirectory=/sdk",
-             "-e", "DOTNET_STARTUP_HOOKS=/ide/Codalus.Debugging.StartupHook.dll", "-e", "CODALUS_DEBUG_WAIT=" + wait, "-e", "CODALUS_DEBUG_WAIT_CREATE=1", "-e", "CODALUS_DEBUG_WAIT_SECONDS=900"],
+             "-e", "DOTNET_STARTUP_HOOKS=/ide/Codalus.Debugging.StartupHook.dll", "-e", "CODALUS_DEBUG_WAIT=" + wait, "-e", "CODALUS_DEBUG_WAIT_CREATE=1", "-e", "CODALUS_DEBUG_WAIT_SECONDS=900", "-e", "DOTNET_MODIFIABLE_ASSEMBLIES=debug"],
             plan.ArgumentList);
 
         // The debugger starts as the app's user, with the app's temporary folder (its runtime's pipes are there).
@@ -442,6 +517,17 @@ public sealed class MobileTests : IDisposable
         // Where the in-app debugger is reached (ADR 0117): the tunnel's address, while the tunnel is up.
         Assert.Equal("fdb0:1:2::1", phones[0].TunnelAddress);
         Assert.Null(phones[1].TunnelAddress);
+
+        // A device this Mac reaches over Wi-Fi only is listed, and marked (M68d); a cabled one isn't.
+        var wireless = MobileDevices.ParseAppleDevices("""
+            {"result":{"devices":[
+              {"identifier":"W","deviceProperties":{"name":"Desk iPad","osVersionNumber":"26.1"},"hardwareProperties":{"udid":"00008112-003","platform":"iOS","reality":"physical"},"connectionProperties":{"pairingState":"paired","transportType":"localNetwork","tunnelIPAddress":"fdb0:5:6::1","tunnelState":"connected"}},
+              {"identifier":"C","deviceProperties":{"name":"Test iPhone","osVersionNumber":"26.1"},"hardwareProperties":{"udid":"00008140-004","platform":"iOS","reality":"physical"},"connectionProperties":{"pairingState":"paired","transportType":"wired","tunnelState":"disconnected"}}]}}
+            """);
+        Assert.Equal([true, false], wireless.Select(d => d.IsWireless));
+        Assert.Equal("Desk iPad (iOS 26.1, device, Wi-Fi)", wireless[0].Label);
+        Assert.Equal("Test iPhone (iOS 26.1, device)", wireless[1].Label);
+        Assert.True(MobileTargets.DebugsCoreClr("net11.0-ios", wireless[0]));
     }
 
     [Fact]

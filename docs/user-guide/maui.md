@@ -1,6 +1,6 @@
 # .NET MAUI: devices, emulators and XAML
 
-Codalus IDE builds and runs .NET MAUI apps on Android devices and emulators on Windows, Linux and macOS, on iOS simulators, iPhones and iPads and this Mac (Mac Catalyst) on macOS, and on this PC ("Windows Machine", MAUI's Windows target) on Windows. From Windows and Linux, a [paired Mac](#paired-machines) runs and debugs iOS apps on its simulators, iPhones and iPads, and a paired machine's Android devices are listed with your own.
+Codalus IDE builds and runs .NET MAUI apps on Android devices and emulators on Windows, Linux and macOS, on iOS simulators, iPhones and iPads and this Mac (Mac Catalyst) on macOS, and on this PC ("Windows Machine", MAUI's Windows target) on Windows. From Windows and Linux, a [paired Mac](#paired-machines) runs and debugs iOS apps on its simulators, iPhones and iPads and Mac Catalyst apps on it, and a paired machine's Android devices are listed with your own.
 
 ## What you need
 
@@ -9,7 +9,7 @@ Codalus IDE builds and runs .NET MAUI apps on Android devices and emulators on W
 | Any MAUI project | The MAUI workload for each platform: `maui-android`, `maui-ios`, `maui-maccatalyst`, `maui-windows` (`dotnet workload install maui-android`, or `maui` for all of them) |
 | Windows | Windows 10 version 1809 or later. Packaged (MSIX) apps also need Developer Mode |
 | Android | The Android SDK and a JDK (17 or later). To run on an emulator, also the SDK's emulator and a virtual device |
-| iOS and Mac Catalyst | A Mac with the Xcode version the workload asks for: this one, or for iOS a [paired Mac](#paired-machines) |
+| iOS and Mac Catalyst | A Mac with the Xcode version the workload asks for: this one, or a [paired Mac](#paired-machines) |
 
 You don't have to install these yourself:
 - **Workloads:** when a project needs a workload that isn't installed, Codalus IDE offers **Install Workloads**. That runs `dotnet workload restore` for the project in the terminal. On macOS and Linux, when the .NET SDK is in a folder only an administrator can change (`/usr/local/share/dotnet`, a distribution's package), the command runs with `sudo`, which asks for your password there; on Windows the SDK's installer asks for permission itself. Installing a single workload from Help → Check Environment does the same.
@@ -27,8 +27,8 @@ Help → Check Environment lists each workload the solution needs, the Android S
 
 When the startup project is a MAUI app, the toolbar shows the **device** it runs on next to it, platform first: **Android: Pixel 9 Pro API 36**, **iOS: iPhone 17**. Its tooltip names the framework **Start** builds (`net10.0-android`). Click it to choose where the app runs. The list is grouped by platform, each group headed by the platform and its framework (**Android (net10.0-android)**, **iOS (net10.0-ios)**), the current platform first:
 - **Android:** connected phones and tablets (with USB debugging on), running emulators, and the virtual devices you've created. A virtual device that isn't running starts when you run the app on it.
-- **iOS** (on a Mac, or a [paired Mac](#paired-machines)): simulators and connected iPhones and iPads.
-- **This Mac:** Mac Catalyst.
+- **iOS** (on a Mac, or a [paired Mac](#paired-machines)): simulators and connected iPhones and iPads. One the Mac reaches over Wi-Fi only (paired over the network in Xcode, no cable) says so: **device, Wi-Fi**. It runs and is debugged as a cabled one.
+- **This Mac** (and a paired Mac): Mac Catalyst.
 - **Windows Machine** (on Windows): the Windows target, as a desktop app. On Windows it's where runs go until you choose another device. On Linux and macOS a project that targets Windows lists it as Windows only: running it from there comes later.
 
 Choosing a device of another platform switches the project to that platform's framework (`net10.0-android`, `net10.0-ios`…). Each solution remembers its choices.
@@ -39,6 +39,8 @@ A device that can't be used yet says why:
 - **unauthorized:** allow USB debugging on the phone when it asks;
 - **offline:** reconnect it, or wait for the emulator to finish starting;
 - an iPhone that isn't paired with this Mac.
+
+An iPhone or iPad over Wi-Fi is reached through the tunnel the Mac keeps to it. When the tunnel doesn't answer, the message says to keep the device unlocked, awake and on the Mac's network, or to connect it with a cable.
 
 ## Debugging on a device
 
@@ -60,8 +62,13 @@ A device that can't be used yet says why:
 - **In an iOS simulator, `F5` debugs the app with the Codalus debugger,** the one that debugs every other .NET program, with everything in [Debugging](debugging.md): conditional breakpoints, hit counts and logpoints, calls and operators in Watch, changing values, Set Next Statement. The app waits at its start until the debugger has attached, so breakpoints in its first page stop too. The Debug Console says "Waiting for the app to start…" while it builds and deploys. It needs Xcode's command line tools, and a Debug build (a Release build doesn't wait for the debugger).
 - **On an Android device or emulator, `F5` debugs the app with the Codalus debugger too,** which runs on the device, as your app's user. Codalus IDE downloads it from your version's release the first time, after a question (about 15 MB; [Components](settings.md#components)), copies it there (about 45 MB, once per version of Codalus IDE) and into the app after each install, so the first `F5` on a device takes a little longer. The app waits at its start, as in a simulator, so breakpoints in its first page stop. It needs a running 64-bit device or emulator (arm64 or x86_64; `F5` starts a stopped emulator first), the project's `ApplicationId`, and a Debug build, which Android lets the debugger reach (`run-as`). A Release build doesn't wait: `F5` says so. `F5` tells Android the app is being debugged (`am set-debug-app`), so Android doesn't close it as not responding while it waits for the debugger or is stopped at a breakpoint. A copy of the app that's still running from an earlier run doesn't count as this run's start: the install ends it.
 - **On an iPhone or iPad, `F5` debugs the app with the Codalus debugger too,** which goes into the app: iOS doesn't let an app start another program. `F5` builds the app with the debugger in it (downloaded from your version's release the first time, after a question; about 12 MB more, in build folders of its own: `obj/Debug/codalus-device/` and `bin/Debug/codalus-device/`, so the app your own builds and `Ctrl+F5` make stays as it was, and nothing is added to your project), installs it and launches it. The app waits at its start, for up to 12 seconds, until the debugger has set your breakpoints, so breakpoints in its first page stop. Codalus IDE reaches it over the cable, through the connection Xcode keeps to the device. It needs a paired device with Developer Mode on, a Debug build signed for it (your team in Xcode), and Codalus IDE for macOS or a [paired Mac](#paired-machines). The first `F5` after a `Ctrl+F5` builds the app again, and the other way round.
-- **On Mac Catalyst** a CoreCLR app can't be debugged yet: `F5` says so at once. Set `<UseMonoRuntime>true</UseMonoRuntime>` in the project to debug it on Mono, as Microsoft's release notes suggest, or run it with `Ctrl+F5`.
-- Hot Reload and Edit and Continue aren't available in these sessions yet, and neither are x64 simulator apps on Apple silicon, iPhones and iPads paired over Wi-Fi only, 32-bit Android devices, or apps in an Android work profile.
+- **On Mac Catalyst, `F5` debugs the app with the Codalus debugger too,** in a build of its own: untrimmed, in `obj/Debug/codalus-debug/` and `bin/Debug/codalus-debug/`, so your own builds and `Ctrl+F5` stay as they were. The app starts as a new instance and waits at its start until the debugger has attached, as in a simulator. The debugger's hook is copied into the app's container (`~/Library/Containers/<ApplicationId>/Data/tmp/`), where a sandboxed app can read it, so the project needs its `ApplicationId`.
+- **Hot Reload and Edit and Continue** work in these sessions as in any program the Codalus debugger debugs ([Hot Reload while debugging](debugging.md#hot-reload-while-debugging)): save a file, or **Apply Code Changes** (`Alt+F10`), and the app runs the new code; the method you're stopped in goes on in it. On an iPhone or iPad and on Mac Catalyst the edits are compared with `F5`'s own build. Codalus IDE starts the app with `DOTNET_MODIFIABLE_ASSEMBLIES=debug`, which the runtime needs for them.
+- x64 simulator apps on Apple silicon, 32-bit Android devices and apps in an Android work profile can't be debugged yet.
+
+### Hot Reload on a device
+
+**Start with Hot Reload** (without debugging) on an Android device or emulator, an iOS simulator, an iPhone or iPad, or Mac Catalyst runs `dotnet watch --device <device>`, which builds, deploys and starts the app on it and applies each file you save, Mono and .NET 11 apps alike. Its output is in the Run channel, and the status bar and an edit that can't be applied (the app restarts) behave as [on the desktop](web.md#hot-reload). It needs the .NET 11 SDK (`dotnet watch --device` came with it; the app can target an older .NET): with an older SDK it says so at once, and `Ctrl+F5` runs the app without Hot Reload.
 
 ## Paired machines
 
@@ -79,6 +86,10 @@ The machine needs what running there needs: the .NET SDK and the MAUI workloads,
 3. With `F5`, **debugs it with the Codalus debugger**, which runs on the paired machine (copied there once per version of Codalus IDE): a .NET 11 app on CoreCLR in an iOS simulator, on an iPhone or iPad (its port reached through the paired Mac's connection to the device), or on an Android device or emulator, everything [.NET 11 apps](#net-11-apps) have. Breakpoints are set in your files here, and the debugger's paths come back to them.
 
 A Mono app (.NET 10 and older) runs on a paired machine's device with `Ctrl+F5`; `F5` says it can't be debugged there yet.
+
+**A paired Mac's Mac Catalyst** is listed with its devices, and runs and debugs there as on this machine, the debugger's hook in the app's container under that Mac's home.
+
+**Start with Hot Reload** on a paired machine's device runs `dotnet watch --device` there, on the copy, with that machine's SDK (the .NET 11 SDK, as here). Each file you save here is copied to it, and applies there. Under the debugger (`F5`) on a paired machine, edits don't apply yet: the app was built there, so **Apply Code Changes** says to use Start with Hot Reload instead.
 
 ## Running on Windows
 
@@ -198,8 +209,8 @@ With the MAUI workload installed, File → New Project lists **.NET MAUI App**, 
 
 ## Not available yet
 
-- Debugging Mono apps on iPhones and iPads and on a paired machine's devices, and debugging .NET 11 apps on CoreCLR on Mac Catalyst.
-- On a [paired machine](#paired-machines): Mac Catalyst, Hot Reload and Edit and Continue, iPhones and iPads paired with the Mac over Wi-Fi only, the Device Log, the Archive Manager and the Android and iOS tools; a remote Windows machine; and an emulator started there keeps running only while Codalus IDE is connected.
+- Debugging Mono apps on iPhones and iPads and on a paired machine's devices, and Hot Reload while debugging a Mono app (Start with Hot Reload applies its edits).
+- On a [paired machine](#paired-machines): Hot Reload and Edit and Continue while debugging (Start with Hot Reload applies edits there), the Device Log, the Archive Manager and the Android and iOS tools; a remote Windows machine; and an emulator started there keeps running only while Codalus IDE is connected.
 - [Step Back](debugging.md#step-back) in Android, iOS and Mac Catalyst apps: only programs the debugger starts on this machine are recorded.
 - [Library code](debugging.md#library-code) without its source in Android and iOS apps (embedded sources, Source Link and decompiled modules are for programs on this machine).
 - A XAML previewer and XAML Hot Reload for MAUI: no open-source ones exist.

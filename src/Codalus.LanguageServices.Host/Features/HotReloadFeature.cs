@@ -30,6 +30,9 @@ internal sealed class HotReloadFeature(Func<Solution> currentSolution, Func<bool
 
     private sealed record Session(DebuggingSessionId Id, IEditAndContinueService Service, ImmutableDictionary<ProjectId, RunningProjectOptions> Running, Debugger Debugger)
     {
+        /// <summary>The folder of the build the program runs (<see cref="HotReloadStartParams.OutputFolder"/>).</summary>
+        public string? OutputFolder { get; init; }
+
         /// <summary>Whether Roslyn was last told the program is stopped (its break state).</summary>
         public bool InBreakState { get; set; }
 
@@ -88,6 +91,63 @@ internal sealed class HotReloadFeature(Func<Solution> currentSolution, Func<bool
     public void ProjectsChanged() =>
         Interlocked.Exchange(ref _projectsChanged, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
+    /// <summary>
+    /// The solution with each project compiled to its assembly in <paramref name="outputFolder"/> (M68d: the build the
+    /// program runs, in folders of its own), relative to the project's folder, so its baseline is that assembly and its
+    /// PDB. A project with no assembly there keeps its output.
+    /// </summary>
+    internal static Solution WithOutputFolder(Solution solution, string? outputFolder)
+    {
+        if (string.IsNullOrEmpty(outputFolder))
+        {
+            return solution;
+        }
+
+        foreach (var project in solution.Projects.ToList())
+        {
+            if (project.FilePath is not { } path || project.CompilationOutputInfo.AssemblyPath is not { } output
+                || BuiltIn(Path.Combine(Path.GetDirectoryName(path)!, outputFolder), output) is not { } assembly
+                || Paths.Comparer.Equals(assembly, output))
+            {
+                continue;
+            }
+
+            solution = solution.WithProjectCompilationOutputInfo(project.Id, project.CompilationOutputInfo.WithAssemblyPath(assembly));
+        }
+
+        return solution;
+    }
+
+    /// <summary>
+    /// The assembly named as <paramref name="output"/> in <paramref name="folder"/>: in a folder of the same target
+    /// framework (<c>net11.0-ios</c>) when there are several, the newest. Null when there's none.
+    /// </summary>
+    internal static string? BuiltIn(string folder, string output)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return null;
+        }
+
+        var name = Path.GetFileName(output);
+        var framework = Path.GetDirectoryName(output)?.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .LastOrDefault(s => s.StartsWith("net", StringComparison.OrdinalIgnoreCase) && s.Length > 3 && char.IsAsciiDigit(s[3]));
+        try
+        {
+            var candidates = Directory.EnumerateFiles(Path.GetFullPath(folder), name, SearchOption.AllDirectories)
+                .Where(f => Paths.Comparer.Equals(Path.GetFileName(f), name) && File.Exists(Path.ChangeExtension(f, ".pdb")))
+                .ToList();
+            return candidates
+                .OrderByDescending(f => framework is not null && f.Split(Path.DirectorySeparatorChar).Contains(framework, StringComparer.OrdinalIgnoreCase))
+                .ThenByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     public async Task<bool> StartAsync(HotReloadStartParams parameters, CancellationToken cancellationToken)
     {
         End(parameters.Session);
@@ -106,7 +166,7 @@ internal sealed class HotReloadFeature(Func<Solution> currentSolution, Func<bool
             await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var solution = currentSolution();
+        var solution = WithOutputFolder(currentSolution(), parameters.OutputFolder);
         // The projects the debugged programs run; Roslyn counts the projects they reference with them. A rude edit in
         // another project asks no program to restart (it comes back in NotRunning). No projects named (an attach, an
         // AppHost's programs): every project of the solution counts as running.
@@ -126,7 +186,7 @@ internal sealed class HotReloadFeature(Func<Solution> currentSolution, Func<bool
         var id = service.StartDebuggingSession(solution, debugger, new StartTexts(solution), reportDiagnostics: false);
         lock (_sessions)
         {
-            _sessions[parameters.Session] = new Session(id, service, running, debugger) { Baseline = solution };
+            _sessions[parameters.Session] = new Session(id, service, running, debugger) { Baseline = solution, OutputFolder = parameters.OutputFolder };
         }
 
         return true;
@@ -149,7 +209,7 @@ internal sealed class HotReloadFeature(Func<Solution> currentSolution, Func<bool
             session.Service.BreakStateOrCapabilitiesChanged(session.Id, inBreakState: session.InBreakState);
         }
 
-        var solution = currentSolution();
+        var solution = WithOutputFolder(currentSolution(), session.OutputFolder);
         var results = await session.Service.EmitSolutionUpdateAsync(session.Id, solution, session.Running,
             (_, _, _) => ValueTask.FromResult(ImmutableArray<ActiveStatementSpan>.Empty), cancellationToken).ConfigureAwait(false);
         // Roslyn commits an update with no changes that matter at once, and holds the others until they're committed.

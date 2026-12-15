@@ -142,6 +142,13 @@ public static class IosDeviceDebugging
     }
 
     /// <summary>
+    /// Where F5's build for a device goes, relative to each project's folder (<c>bin/Debug/codalus-device</c>): the
+    /// projects the app references build there too, as the property is global. Hot Reload's baseline (M68d).
+    /// </summary>
+    public static string BuildFolder(string? configuration) =>
+        $"bin/{(string.IsNullOrEmpty(configuration) ? "Debug" : configuration)}/{OutputFolder}";
+
+    /// <summary>
     /// The arguments F5 adds to the device's run (<see cref="MobileTargets.RunArguments"/>): the build's own folders,
     /// the targets file and the framework, and the app's environment for the in-app debugger through mlaunch's
     /// <c>--setenv</c> (one <c>;</c>-separated property, in quotes so MSBuild's command line reads it whole).
@@ -154,7 +161,7 @@ public static class IosDeviceDebugging
         return
         [
             $"-p:IntermediateOutputPath=obj/{config}/{OutputFolder}/",
-            $"-p:OutputPath=bin/{config}/{OutputFolder}/",
+            $"-p:OutputPath={BuildFolder(configuration)}/",
             "-p:CustomAfterMicrosoftCommonTargets=" + targets,
             "-p:CodalusInAppDebuggerFramework=" + framework,
             $"-p:MlaunchAdditionalArgumentsProperty=\"{environment}\"",

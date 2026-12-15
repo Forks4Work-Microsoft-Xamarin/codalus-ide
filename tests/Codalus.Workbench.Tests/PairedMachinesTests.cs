@@ -83,6 +83,23 @@ public sealed class PairedMachinesTests : IDisposable
             """);
     }
 
+    /// <summary>
+    /// The paired machine's one phone. The stand-in server runs on this machine, so on a Mac the machine also lists
+    /// itself for Mac Catalyst (M68d), tagged with the machine and named for the platform (macOS CI, run 49417654063).
+    /// </summary>
+    private static MobileDevice OnlyPhone(IReadOnlyList<MobileDevice> devices)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var mac = Assert.Single(devices, d => d.Platform == MobilePlatform.MacCatalyst);
+            Assert.Equal((MobileTargets.ThisMacId, MobileDeviceKind.ThisMac, "local", "Mac Catalyst"), (mac.Id, mac.Kind, mac.Machine, mac.Name));
+            Assert.Equal("local|" + MobileTargets.ThisMacId, mac.SelectionKey);
+            devices = [.. devices.Where(d => d != mac)];
+        }
+
+        return Assert.Single(devices);
+    }
+
     [Fact]
     public async Task A_paired_machines_devices_are_listed_with_this_machines_tagged_with_it()
     {
@@ -95,7 +112,7 @@ public sealed class PairedMachinesTests : IDisposable
 
         var devices = await paired.DevicesAsync(Ct);
         Assert.True(machine.Problem is null, machine.Problem);
-        var phone = Assert.Single(devices);
+        var phone = OnlyPhone(devices);
         Assert.Equal(("0a1b2c3d", MobilePlatform.Android, "local", machine.Name), (phone.Id, phone.Platform, phone.Machine, phone.MachineName));
         Assert.Equal("local|0a1b2c3d", phone.SelectionKey);
         Assert.Contains(machine.Name, phone.Label, StringComparison.Ordinal);
@@ -108,10 +125,11 @@ public sealed class PairedMachinesTests : IDisposable
             PairedDevices = paired.DevicesAsync,
         };
         var listed = await here.RefreshAsync(Ct);
-        Assert.Equal("local|0a1b2c3d", Assert.Single(listed).SelectionKey);
-        here.Select(listed[0]);
+        var listedPhone = OnlyPhone(listed);
+        Assert.Equal("local|0a1b2c3d", listedPhone.SelectionKey);
+        here.Select(listedPhone);
         Assert.Equal("local|0a1b2c3d", here.Selections[nameof(MobilePlatform.Android)]);
-        Assert.Equal(listed[0], here.DeviceFor(MobilePlatform.Android));
+        Assert.Equal(listedPhone, here.DeviceFor(MobilePlatform.Android));
     }
 
     [Fact]
@@ -212,7 +230,7 @@ public sealed class PairedMachinesTests : IDisposable
         var machine = await paired.PairAsync("local", null, Ct);
         var listed = await paired.DevicesAsync(Ct);
         Assert.True(machine.Problem is null, machine.Problem);
-        var phone = Assert.Single(listed);
+        var phone = OnlyPhone(listed);
         var info = new Codalus.Projects.Protocol.ProjectInfo(project, "Contoso.App", Codalus.Projects.Protocol.ProjectStates.Loaded, null, ["net10.0-android"], "Exe", [], [], [], true) { UsesMaui = true };
         var run = await machine.PrepareRunAsync(info, solution, Setup.EnvironmentCheck.RunProcessAsync, null, Ct);
         Assert.Equal(3, run.Copied.Sent);
@@ -245,6 +263,64 @@ public sealed class PairedMachinesTests : IDisposable
         var map = run.Paths.SourceMap();
         Assert.Equal(Path.Combine(Path.GetDirectoryName(project)!, "MainPage.cs"), map.ToLocal(Path.GetDirectoryName(remoteProject) + "/MainPage.cs"));
         Assert.Equal(Path.GetDirectoryName(remoteProject) + "/MainPage.cs", map.ToRemote(Path.Combine(Path.GetDirectoryName(project)!, "MainPage.cs")));
+    }
+
+    [Fact]
+    public async Task Start_with_Hot_Reload_on_a_paired_device_watches_the_copy_there_and_a_saved_file_goes_to_it()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The stand-in machine's dotnet, adb and xcrun are shell scripts.");
+        StandInTools();
+
+        // That machine's dotnet: its SDK's version, and dotnet watch saying where it runs, with what, then watching.
+        Script(Path.Combine(_bin, "dotnet"), """
+            if [ "$1" = --version ]; then echo 11.0.101; exit 0; fi
+            echo "cwd=$PWD"
+            for a in "$@"; do echo "arg=$a"; done
+            echo "dotnet watch : Waiting for changes"
+            exit 0
+            """);
+        var solution = Path.Combine(_root, "Contoso");
+        var project = Path.Combine(solution, "src", "Contoso.App", "Contoso.App.csproj");
+        var page = Path.Combine(Path.GetDirectoryName(project)!, "MainPage.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(project)!);
+        File.WriteAllText(Path.Combine(solution, "Contoso.slnx"), "<Solution />");
+        File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        File.WriteAllText(page, "class MainPage {}");
+
+        await using var paired = new PairedMachines(null, ConnectAsync);
+        var machine = await paired.PairAsync("local", null, Ct);
+        var phone = OnlyPhone(await paired.DevicesAsync(Ct));
+        var info = new Codalus.Projects.Protocol.ProjectInfo(project, "Contoso.App", Codalus.Projects.Protocol.ProjectStates.Loaded, null, ["net11.0-android"], "Exe", [], [], [], true) { UsesMaui = true };
+        var run = await machine.PrepareRunAsync(info, solution, Setup.EnvironmentCheck.RunProcessAsync, null, Ct);
+        var remoteProject = run.Paths.ToRemote(project);
+        Assert.Equal("11.0.101", await run.Service.SdkVersionAsync(Path.Combine(_bin, "dotnet"), Path.GetDirectoryName(remoteProject)!, Ct));
+
+        var output = new Output.OutputService();
+        using var runs = new Build.RunService(null!, output, _ => { });
+        var plan = run.WatchPlan(runs, "net11.0-android", phone with { Machine = null, MachineName = null }, "Debug") with { FileName = Path.Combine(_bin, "dotnet") };
+        var program = await runs.StartPlanOnAsync(project, "Contoso.App", plan, run.Launcher, machine.Name, Ct, hotReload: true);
+        var session = Assert.IsType<Build.HotReloadSession>(program.HotReload);
+        await program.Exited.WaitAsync(TimeSpan.FromMinutes(1), Ct);
+        await WaitUntilAsync(() => !runs.Running.Contains(program));
+        var text = program.Channel!.GetText();
+        Assert.Contains("cwd=" + Path.GetDirectoryName(remoteProject), text, StringComparison.Ordinal);
+        Assert.Contains("arg=watch", text, StringComparison.Ordinal);
+        Assert.Contains("arg=" + remoteProject, text, StringComparison.Ordinal);
+        Assert.Contains("arg=--device", text, StringComparison.Ordinal);
+        Assert.Contains("arg=0a1b2c3d", text, StringComparison.Ordinal);
+        Assert.Contains("arg=--non-interactive", text, StringComparison.Ordinal);
+        Assert.True(session.Started.IsCompleted, text); // its output fed the run's Hot Reload session
+
+        // A file saved here goes to the copy, where dotnet watch sees it; build output and files outside the copy don't.
+        File.WriteAllText(page, "class MainPage { int _count; }");
+        Assert.True(await run.SendAsync(page, Ct));
+        Assert.Equal("class MainPage { int _count; }", File.ReadAllText(run.Paths.ToRemote(page)));
+        var built = Path.Combine(Path.GetDirectoryName(project)!, "obj", "x.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(built)!);
+        File.WriteAllText(built, "//");
+        Assert.False(await run.SendAsync(built, Ct));
+        Assert.False(File.Exists(run.Paths.ToRemote(built)));
+        Assert.False(await run.SendAsync(Path.Combine(_root, "elsewhere.cs"), Ct));
     }
 
     [Fact]

@@ -729,13 +729,18 @@ public sealed partial class ShellHost
         program is { HasExited: false } ? program.StopAsync() : Task.CompletedTask;
 
     /// <summary>
-    /// On exit: a collection in progress is abandoned (its folder keeps what was written), and the program it launched
-    /// stops as Stop Collection stops it: left running, it outlived the IDE (re-parented to launchd or init). A program
+    /// On exit: a collection in progress is abandoned (its folder keeps what was written), an agent's heap baseline is
+    /// deleted, and the program it launched stops as Stop Collection stops it: left running, it outlived the IDE (re-parented to launchd or init). A program
     /// run with Run or Ctrl+F5 isn't one of these.
     /// </summary>
     private async Task DisposeProfilingAsync()
     {
         var program = StopProfiledProgramAsync(Interlocked.Exchange(ref _profiledProgram, null));
+        if (Interlocked.Exchange(ref _agentHeapBaseline, null) is { } baseline)
+        {
+            await baseline.DisposeAsync().ConfigureAwait(false); // memory_snapshot's moves and its folder (M69b)
+        }
+
         DiagnosticTools.Dispose();
         CountersWindow.Dispose();
         await Profiling.DisposeAsync().ConfigureAwait(false);

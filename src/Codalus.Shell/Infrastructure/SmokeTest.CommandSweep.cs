@@ -2158,18 +2158,25 @@ internal sealed partial class SmokeTest
             return null;
         }
 
-        /// <summary>The UI thread's processor time so far, in ms (Windows, Linux, macOS; null when it can't be read).</summary>
-        private double? UiThreadCpuMilliseconds()
+        /// <summary>
+        /// The UI thread's processor time so far, in ms, and the part of it spent in the kernel (Windows, Linux, macOS; null
+        /// when it can't be read). The Intel Mac's sweep stalled About and New Folder from the palette for 1984 and 1422 ms
+        /// with the UI thread running 866 and 674 ms of them, its run state <c>R</c>, while every native sample had it in the
+        /// run loop's <c>mach_msg</c> wait (run 49586618813): the kernel's share tells time spent in that wait, or the
+        /// kernel handing it a message, from time running the app's own code between samples.
+        /// </summary>
+        private (double Total, double Kernel)? UiThreadCpuMilliseconds()
         {
             if (MachThread() is { } mach)
             {
-                return ((mach.UserSeconds + mach.SystemSeconds) * 1000.0) + ((mach.UserMicroseconds + mach.SystemMicroseconds) / 1000.0);
+                var kernel = (mach.SystemSeconds * 1000.0) + (mach.SystemMicroseconds / 1000.0);
+                return ((mach.UserSeconds * 1000.0) + (mach.UserMicroseconds / 1000.0) + kernel, kernel);
             }
 
             if (OperatingSystem.IsWindows())
             {
                 return Volatile.Read(ref _uiThread) is not 0 and var thread && GetThreadTimes(thread, out _, out _, out var kernel, out var user)
-                    ? (kernel + user) / 10_000.0
+                    ? ((kernel + user) / 10_000.0, kernel / 10_000.0)
                     : null;
             }
 
@@ -2180,7 +2187,8 @@ internal sealed partial class SmokeTest
                     // utime and stime, the 14th and 15th fields, in clock ticks (USER_HZ, 100 on Linux).
                     var stat = File.ReadAllText($"/proc/self/task/{id}/stat");
                     var fields = stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
-                    return (long.Parse(fields[11], CultureInfo.InvariantCulture) + long.Parse(fields[12], CultureInfo.InvariantCulture)) * 10.0;
+                    var system = long.Parse(fields[12], CultureInfo.InvariantCulture) * 10.0;
+                    return ((long.Parse(fields[11], CultureInfo.InvariantCulture) * 10.0) + system, system);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or IndexOutOfRangeException or ArgumentOutOfRangeException)
                 {
@@ -2662,7 +2670,7 @@ internal sealed partial class SmokeTest
                         _maxStack = stack;
                         _maxThreads = threads;
                         _maxCpu = cpuBefore is { } a && cpuAfter is { } b
-                            ? $"the UI thread ran {b - a:0} ms of it"
+                            ? $"the UI thread ran {b.Total - a.Total:0} ms of it ({b.Kernel - a.Kernel:0} ms in the kernel)"
                               + (machineBefore is { } m && machineAfter is { } n && n.Total > m.Total ? $", the machine's cores were {100.0 * (n.Busy - m.Busy) / (n.Total - m.Total):0}% busy" : string.Empty)
                               + (faultsBefore is { } f && faultsAfter is { } g ? (OperatingSystem.IsWindows() ? $", {g - f} page fault(s) in the process" : $", {g - f} major page fault(s) on the UI thread") : string.Empty)
                               + (busiest is null ? string.Empty : "; the busiest processes: " + busiest)

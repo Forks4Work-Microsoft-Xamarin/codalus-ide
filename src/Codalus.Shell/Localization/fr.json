@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} objets accessibles depuis une racine, {1}",
   "msg.profilingHeap.analyzing": "Calcul des tailles retenues et de l'arbre des dominateurs…",
   "msg.profilingHeap.comparedByMatching": "objets appariés par type, taille et référents, car {0}",
-  "msg.profilingHeap.comparedThroughMoves": "chaque objet suivi à travers les {0:N0} garbage collections entre eux",
+  "msg.profilingHeap.comparedThroughMoves": "chaque objet suivi à travers les garbage collections entre eux ({0:N0})",
   "msg.profilingHeap.comparisonSummary": "Instantané {0} : {1:N0} objets, {2}. Depuis l'instantané {3} : {4:N0} créés et toujours en vie ({5}), {6:N0} libérés ({7}), {8:N0} conservés ; {9}.",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1} : maintient {2} en vie ({3:P0} du tas), {4} lui-même",
   "msg.profilingHeap.dumpCouldNotBeRead": "Impossible de lire le tas du dump complet : {0}",

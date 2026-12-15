@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} objetos acessíveis a partir de uma raiz, {1}",
   "msg.profilingHeap.analyzing": "Calculando os tamanhos retidos e a árvore de dominadores…",
   "msg.profilingHeap.comparedByMatching": "objetos pareados por tipo, tamanho e referenciadores, pois {0}",
-  "msg.profilingHeap.comparedThroughMoves": "cada objeto acompanhado pelas {0:N0} coletas de lixo entre eles",
+  "msg.profilingHeap.comparedThroughMoves": "cada objeto acompanhado pelas coletas de lixo entre eles ({0:N0})",
   "msg.profilingHeap.comparisonSummary": "Instantâneo {0}: {1:N0} objetos, {2}. Desde o instantâneo {3}: {4:N0} criados e ainda vivos ({5}), {6:N0} liberados ({7}), {8:N0} mantidos; {9}.",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}: mantém {2} vivos ({3:P0} do heap), {4} próprio",
   "msg.profilingHeap.dumpCouldNotBeRead": "Não foi possível ler o heap do despejo completo: {0}",

@@ -186,7 +186,7 @@ public sealed partial class ShellHost
         sb.Append(CultureInfo.InvariantCulture, $"Heap of {target.Name} compared with the baseline taken {minutes:0.#} minutes ago, each after a full garbage collection: {later.Summary.Objects} objects, {HeapBytes(later.Summary.Bytes)} now.").AppendLine();
         sb.Append(CultureInfo.InvariantCulture, $"Since the baseline: {compared.Created} objects created and still alive ({HeapBytes(compared.CreatedBytes)}), {compared.Freed} freed ({HeapBytes(compared.FreedBytes)}), {compared.Kept} kept ({HeapBytes(compared.KeptBytes)}).").AppendLine();
         sb.AppendLine(compared.Method == "moves"
-            ? $"Each object was followed through the garbage collector's moves ({compared.Gcs} collections between the snapshots), so these are the same objects, not lookalikes."
+            ? $"Each object was followed through the garbage collector's moves (garbage collections between the snapshots: {compared.Gcs}), so these are the same objects, not lookalikes."
             : $"The objects were matched by type, size and referrers, because {compared.Reason}: a match is a likely pairing, not proof that it's the same object.");
 
         var types = await later.TypesAsync(earlier, null, 0, top, cancellationToken).ConfigureAwait(true);

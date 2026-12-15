@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} objetos accesibles desde una raíz, {1}",
   "msg.profilingHeap.analyzing": "Calculando los tamaños retenidos y el árbol de dominadores…",
   "msg.profilingHeap.comparedByMatching": "objetos emparejados por tipo, tamaño y referentes, ya que {0}",
-  "msg.profilingHeap.comparedThroughMoves": "cada objeto seguido a través de las {0:N0} recolecciones de elementos no utilizados entre ellas",
+  "msg.profilingHeap.comparedThroughMoves": "cada objeto seguido a través de las recolecciones de elementos no utilizados entre ellas ({0:N0})",
   "msg.profilingHeap.comparisonSummary": "Instantánea {0}: {1:N0} objetos, {2}. Desde la instantánea {3}: {4:N0} creados y aún activos ({5}), {6:N0} liberados ({7}), {8:N0} conservados; {9}.",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}: mantiene activos {2} ({3:P0} del montón), {4} propio",
   "msg.profilingHeap.dumpCouldNotBeRead": "No se pudo leer el montón del volcado completo: {0}",

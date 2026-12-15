@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} oggetti raggiungibili da una radice, {1}",
   "msg.profilingHeap.analyzing": "Calcolo delle dimensioni trattenute e dell'albero dei dominatori…",
   "msg.profilingHeap.comparedByMatching": "oggetti abbinati per tipo, dimensione e referenti, poiché {0}",
-  "msg.profilingHeap.comparedThroughMoves": "ogni oggetto seguito attraverso le {0:N0} garbage collection tra di essi",
+  "msg.profilingHeap.comparedThroughMoves": "ogni oggetto seguito attraverso le garbage collection tra di essi ({0:N0})",
   "msg.profilingHeap.comparisonSummary": "Snapshot {0}: {1:N0} oggetti, {2}. Dallo snapshot {3}: {4:N0} creati e ancora attivi ({5}), {6:N0} liberati ({7}), {8:N0} mantenuti; {9}.",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}: mantiene attivi {2} ({3:P0} dell'heap), {4} di per sé",
   "msg.profilingHeap.dumpCouldNotBeRead": "Impossibile leggere l'heap del dump completo: {0}",

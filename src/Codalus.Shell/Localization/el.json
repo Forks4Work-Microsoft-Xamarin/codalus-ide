@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} αντικείμενα προσβάσιμα από ρίζα, {1}",
   "msg.profilingHeap.analyzing": "Υπολογισμός διατηρούμενων μεγεθών και του δέντρου κυριαρχίας…",
   "msg.profilingHeap.comparedByMatching": "αντικείμενα αντιστοιχισμένα κατά τύπο, μέγεθος και αναφορείς, επειδή {0}",
-  "msg.profilingHeap.comparedThroughMoves": "κάθε αντικείμενο ακολουθήθηκε μέσα από τις {0:N0} συλλογές απορριμμάτων ανάμεσά τους",
+  "msg.profilingHeap.comparedThroughMoves": "κάθε αντικείμενο ακολουθήθηκε μέσα από τις συλλογές απορριμμάτων ανάμεσά τους ({0:N0})",
   "msg.profilingHeap.comparisonSummary": "Στιγμιότυπο {0}: {1:N0} αντικείμενα, {2}. Από το στιγμιότυπο {3}: {4:N0} δημιουργήθηκαν και είναι ακόμη ζωντανά ({5}), {6:N0} ελευθερώθηκαν ({7}), {8:N0} παρέμειναν· {9}.",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}: κρατά ζωντανά {2} ({3:P0} του σωρού), το ίδιο {4}",
   "msg.profilingHeap.dumpCouldNotBeRead": "Δεν ήταν δυνατή η ανάγνωση του σωρού του πλήρους dump: {0}",

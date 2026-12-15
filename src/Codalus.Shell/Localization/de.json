@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} Objekte von einem Stamm erreichbar, {1}",
   "msg.profilingHeap.analyzing": "Beibehaltene Größen und Dominatorbaum werden berechnet…",
   "msg.profilingHeap.comparedByMatching": "Objekte nach Typ, Größe und Verweisen zugeordnet, da {0}",
-  "msg.profilingHeap.comparedThroughMoves": "jedes Objekt durch die {0:N0} Garbage Collections dazwischen verfolgt",
+  "msg.profilingHeap.comparedThroughMoves": "jedes Objekt durch die Garbage Collections dazwischen verfolgt ({0:N0})",
   "msg.profilingHeap.comparisonSummary": "Momentaufnahme {0}: {1:N0} Objekte, {2}. Seit Momentaufnahme {3}: {4:N0} erstellt und noch aktiv ({5}), {6:N0} freigegeben ({7}), {8:N0} beibehalten; {9}.",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}: hält {2} am Leben ({3:P0} des Heaps), selbst {4}",
   "msg.profilingHeap.dumpCouldNotBeRead": "Der Heap des vollständigen Dumps konnte nicht gelesen werden: {0}",

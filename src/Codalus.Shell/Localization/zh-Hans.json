@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "{0:N0} 个对象可从根访问，{1}",
   "msg.profilingHeap.analyzing": "正在计算保留大小和支配树…",
   "msg.profilingHeap.comparedByMatching": "按类型、大小和引用方匹配的对象，因为{0}",
-  "msg.profilingHeap.comparedThroughMoves": "每个对象都跟踪了两者之间的 {0:N0} 次垃圾回收",
+  "msg.profilingHeap.comparedThroughMoves": "每个对象都跟踪了两者之间的垃圾回收 ({0:N0} 次)",
   "msg.profilingHeap.comparisonSummary": "快照 {0}：{1:N0} 个对象，{2}。自快照 {3} 以来：{4:N0} 个已创建且仍存活 ({5})，{6:N0} 个已释放 ({7})，{8:N0} 个保留；{9}。",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}：使 {2} 保持活动（占堆的 {3:P0}），自身 {4}",
   "msg.profilingHeap.dumpCouldNotBeRead": "无法读取完整转储的堆：{0}",

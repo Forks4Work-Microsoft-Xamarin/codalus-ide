@@ -523,7 +523,7 @@ public sealed partial class ProfilingReportViewModel
     private static string ComparisonSummary(HeapSnapshotRow row, HeapSnapshotRow baseline, HeapTypesResult types, HeapComparisonResult compared)
     {
         var how = compared.Method == "moves"
-            ? Localizer.Format("msg.profilingHeap.comparedThroughMoves", "each object followed through the {0:N0} garbage collections between them", compared.Gcs)
+            ? Localizer.Format("msg.profilingHeap.comparedThroughMoves", "each object followed through the garbage collections between them ({0:N0})", compared.Gcs)
             : Localizer.Format("msg.profilingHeap.comparedByMatching", "objects matched by type, size and referrers, as {0}", compared.Reason ?? string.Empty);
         return Localizer.Format(
             "msg.profilingHeap.comparisonSummary",

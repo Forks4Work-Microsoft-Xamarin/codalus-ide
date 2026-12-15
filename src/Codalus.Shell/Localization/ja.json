@@ -5970,7 +5970,7 @@
   "msg.profilingHeap.analyzed": "ルートから到達可能なオブジェクト {0:N0} 個、{1}",
   "msg.profilingHeap.analyzing": "保持サイズとドミネーター ツリーを計算しています…",
   "msg.profilingHeap.comparedByMatching": "オブジェクトを型、サイズ、参照元で照合 (理由: {0})",
-  "msg.profilingHeap.comparedThroughMoves": "各オブジェクトを間の {0:N0} 回のガベージ コレクションを通じて追跡",
+  "msg.profilingHeap.comparedThroughMoves": "各オブジェクトを間のガベージ コレクションを通じて追跡 ({0:N0} 回)",
   "msg.profilingHeap.comparisonSummary": "スナップショット {0}: オブジェクト {1:N0} 個、{2}。スナップショット {3} 以降: 作成されてまだ存続 {4:N0} 個 ({5})、解放 {6:N0} 個 ({7})、維持 {8:N0} 個。{9}。",
   "msg.profilingHeap.dominatorAccessibleName": "{0} {1}: {2} を存続 (ヒープの {3:P0})、自身は {4}",
   "msg.profilingHeap.dumpCouldNotBeRead": "完全なダンプのヒープを読み取れませんでした: {0}",

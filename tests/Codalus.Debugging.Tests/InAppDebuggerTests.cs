@@ -23,6 +23,19 @@ public sealed class InAppDebuggerTests
         return ((IPEndPoint)probe.LocalEndpoint).Port;
     }
 
+    /// <summary>
+    /// A port nothing serves for as long as the socket is kept: bound, so no other process or test takes it, and not
+    /// listening, so a connection is refused. A port freed by <see cref="FreePort"/> could be served again by the time a
+    /// wait tried it: a wait on it connected (macOS CI, run 49520623560, at a load of 37).
+    /// </summary>
+    private static Socket ClosedPort(out int port)
+    {
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        port = ((IPEndPoint)socket.LocalEndPoint!).Port;
+        return socket;
+    }
+
     [Fact]
     public async Task The_ide_connects_once_the_app_serves_and_launches_in_its_process_with_the_sources_here()
     {
@@ -81,8 +94,9 @@ public sealed class InAppDebuggerTests
         Assert.Contains("the device has no tunnel address", error.Message, StringComparison.Ordinal);
 
         using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        using var closed = ClosedPort(out var port);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            InAppConnection.ConnectAsync(_ => Task.FromResult<string?>("127.0.0.1"), FreePort(), TimeSpan.FromMilliseconds(20), TimeSpan.FromMinutes(1), stop.Token));
+            InAppConnection.ConnectAsync(_ => Task.FromResult<string?>("127.0.0.1"), port, TimeSpan.FromMilliseconds(20), TimeSpan.FromMinutes(1), stop.Token));
     }
 
     [Fact]
@@ -90,12 +104,13 @@ public sealed class InAppDebuggerTests
     {
         // A try refused as the wait was stopped escaped as that try's SocketException ("Connection refused"), not as the stop
         // (Linux CI, the 1.1.0 release run 46218004754). Stopped at every point of a try, over many waits on a closed port.
+        using var closed = ClosedPort(out var port);
         for (var i = 0; i < 200; i++)
         {
             using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(i % 25));
             var error = await Record.ExceptionAsync(() =>
-                InAppConnection.ConnectAsync(_ => Task.FromResult<string?>("127.0.0.1"), FreePort(), TimeSpan.FromMilliseconds(1), TimeSpan.FromMinutes(1), stop.Token));
-            Assert.True(error is OperationCanceledException, $"Wait {i}, stopped after {i % 25} ms, ended with {error?.GetType().Name}: {error?.Message}");
+                InAppConnection.ConnectAsync(_ => Task.FromResult<string?>("127.0.0.1"), port, TimeSpan.FromMilliseconds(1), TimeSpan.FromMinutes(1), stop.Token));
+            Assert.True(error is OperationCanceledException, $"Wait {i}, stopped after {i % 25} ms, ended with {(error is null ? "a connection (something served the port)" : error.GetType().Name + ": " + error.Message)}");
         }
     }
 

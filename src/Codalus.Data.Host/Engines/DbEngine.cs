@@ -23,6 +23,7 @@ internal abstract class DbEngine
         DataEngines.Redshift => new RedshiftEngine(),
         DataEngines.Snowflake => new SnowflakeEngine(),
         DataEngines.Cassandra => new CassandraEngine(),
+        DataEngines.MongoDb => new MongoEngine(),
         _ => throw new ArgumentException($"Unknown database engine '{engine}'."),
     };
 
@@ -45,6 +46,15 @@ internal abstract class DbEngine
     }
 
     public abstract string Quote(string identifier);
+
+    /// <summary>Every row of a table, for an export.</summary>
+    public virtual string SelectAll(DbTableRef table) => "SELECT * FROM " + Qualified(table);
+
+    /// <summary>
+    /// A document engine's insert of one object of an imported JSON file as it is (its nested values, its types), or
+    /// null where a row is its columns' values.
+    /// </summary>
+    public virtual string? InsertDocument(DbTableRef table, string json) => null;
 
     public string Qualified(DbTableRef table) => table.Schema is { Length: > 0 } schema ? Quote(schema) + "." + Quote(table.Name) : Quote(table.Name);
 
@@ -85,6 +95,28 @@ internal abstract class DbEngine
     /// shows them before they run (D62).
     /// </summary>
     public virtual bool Transactional => true;
+
+    /// <summary>
+    /// Whether this connection's commits run in one transaction: <see cref="Transactional"/>, unless it depends on the
+    /// server (MongoDB has transactions on a replica set or a sharded cluster only).
+    /// </summary>
+    public virtual bool IsTransactional(DbConnection connection) => Transactional;
+
+    /// <summary>
+    /// Whether a page's columns are its reader's rather than the table's shape (MongoDB's are its documents' fields);
+    /// then a reader that is an <see cref="IDocumentReader"/> also gives each row's document.
+    /// </summary>
+    public virtual bool ColumnsFromPage => false;
+
+    /// <summary>
+    /// A commit's statements when the engine writes its own (MongoDB's shell statements, each with its values in its
+    /// text); null for the SQL ones <see cref="DataServer"/> builds.
+    /// </summary>
+    public virtual Task<List<DataServer.Statement>?> CommitStatementsAsync(DbConnection connection, CommitParams parameters, CancellationToken cancellationToken) =>
+        Task.FromResult<List<DataServer.Statement>?>(null);
+
+    /// <summary>An import's row as a statement with its values in its text, when the engine writes its own; null for SQL's <c>INSERT</c>.</summary>
+    public virtual string? InsertText(DbTableRef table, IReadOnlyList<KeyValuePair<string, string?>> values) => null;
 
     /// <summary>Why a table's rows can't be edited on this engine whatever its keys, or null (ClickHouse: keys don't identify rows).</summary>
     public virtual string? EditsUnsupported => null;

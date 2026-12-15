@@ -33,6 +33,8 @@
     <PackageReference Include="ClickHouse.Driver" />
     <PackageReference Include="Snowflake.Data" />
     <PackageReference Include="CassandraCSharpDriver" />
+    <PackageReference Include="MongoDB.Driver" />
+    <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
   </ItemGroup>
 

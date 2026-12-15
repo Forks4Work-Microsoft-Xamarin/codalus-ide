@@ -43,6 +43,8 @@ public static class DataEngines
     public const string Redshift = "redshift";
     public const string Snowflake = "snowflake";
     public const string Cassandra = "cassandra";
+    public const string MongoDb = "mongodb";
+    public const string Redis = "redis";
 }
 
 /// <summary>Kinds of schema objects.</summary>
@@ -131,9 +133,9 @@ public sealed record ReadParams(string Id, string? Database, DbTableRef Table, i
 
 /// <summary>
 /// <see cref="KeyColumns"/> identify rows for edits; a table without a primary key is <see cref="ReadOnly"/>, with the
-/// reason.
+/// reason. <see cref="Documents"/>: each row's whole document as the MongoDB shell writes it (MongoDB's pages only).
 /// </summary>
-public sealed record ReadResult(ResultColumn[] Columns, string?[][] Rows, string[] KeyColumns, bool ReadOnly, string? ReadOnlyReason, double ElapsedMilliseconds);
+public sealed record ReadResult(ResultColumn[] Columns, string?[][] Rows, string[] KeyColumns, bool ReadOnly, string? ReadOnlyReason, double ElapsedMilliseconds, string[]? Documents = null);
 
 /// <summary>A result column: its name, the database's type name and whether it accepts NULL (when known).</summary>
 public sealed record ResultColumn(string Name, string Type, bool? Nullable = null);
@@ -145,8 +147,9 @@ public sealed record CountResult(long Count);
 /// <summary>
 /// An edit: <c>insert</c> (<see cref="Values"/>), <c>update</c> (<see cref="Key"/> and the changed <see cref="Values"/>)
 /// or <c>delete</c> (<see cref="Key"/>). Values are strings converted to the columns' types; null is NULL.
+/// <see cref="Document"/>: a MongoDB document edited as JSON, which replaces the stored one (or is inserted).
 /// </summary>
-public sealed record RowChange(string Kind, Dictionary<string, string?>? Key = null, Dictionary<string, string?>? Values = null);
+public sealed record RowChange(string Kind, Dictionary<string, string?>? Key = null, Dictionary<string, string?>? Values = null, string? Document = null);
 
 public static class RowChangeKinds
 {

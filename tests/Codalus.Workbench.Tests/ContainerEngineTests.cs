@@ -367,6 +367,150 @@ public sealed class ContainerEngineTests : IAsyncLifetime
             new Abilities(Identity: false, ForeignKeys: false, UniqueIndexes: false, ActualPlan: false, Plans: false, Sorted: false, Views: false, Sizes: false, NotNull: false, DeclaredOrder: false, Ping: "SELECT count(*) FROM system.local"));
     }
 
+    [Fact]
+    public async Task MongoDb()
+    {
+        // One server: no transactions, so a commit shows its statements first and applies them one by one (D62).
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/mongo:8.0", 27017, []);
+        var connectionString = $"mongodb://127.0.0.1:{server.Port}/shop";
+        await server.WaitAsync(_data, DataEngines.MongoDb, connectionString);
+        await _data.SaveAsync(new DataConnection("db", "db", DataEngines.MongoDb, connectionString), null, Timeout());
+        var created = await _data.ExecuteAsync(new ExecuteParams("db", """
+            db.categories.insertMany([{ _id: 1, name: "Tea" }, { _id: 2, name: "Coffee" }])
+            db.products.insertMany([
+              { _id: 1, name: "Chai", category_id: 1, price: 18, tags: ["spiced"] },
+              { _id: 2, name: "Earl Grey", category_id: 1, price: 9.5 },
+              { _id: 3, name: "Espresso", category_id: 2, price: 3, origin: { country: "IT" } }])
+            db.products.createIndex({ name: 1 }, { unique: true })
+            db.createCollection("cheap", { viewOn: "products", pipeline: [{ $match: { price: { $lt: 10 } } }] })
+            """), Timeout());
+        Assert.DoesNotContain(created.Messages, m => m.Kind == "error");
+
+        // The explorer: collections with their sampled fields, _id as the key, indexes, and views.
+        var info = await _data.SchemaAsync("db", null, refresh: true, Timeout());
+        var products = info.Objects.Single(o => o is { Name: "products", Kind: DbObjectKinds.Table });
+        Assert.Equal(["_id", "name", "category_id", "price", "tags", "origin"], products.Columns.Select(c => c.Name));
+        Assert.True(products.Columns[0].IsKey);
+        Assert.Equal("mixed", products.Columns.Single(c => c.Name == "price").Type);
+        Assert.Contains(products.Indexes, i => i is { IsUnique: true, Columns: ["name"] });
+        Assert.Contains(info.Objects, o => o is { Name: "cheap", Kind: DbObjectKinds.View });
+        Assert.Contains("shop", (await _data.DatabasesAsync("db", Timeout())).Databases);
+
+        // A page: its documents' fields as columns, each document as JSON beside it, and a filter in the shell's JSON.
+        var table = new DbTableRef(null, "products");
+        var page = await _data.ReadAsync(new ReadParams("db", null, table, 1, 2, OrderBy: "_id"), Timeout());
+        Assert.Equal(["_id"], page.KeyColumns);
+        Assert.Equal(["2", "3"], page.Rows.Select(r => r[0]!));
+        Assert.Equal(2, page.Documents!.Length);
+        Assert.Contains("\"IT\"", page.Documents[1], StringComparison.Ordinal);
+        Assert.Contains(page.Columns, c => c.Name == "origin");
+        var cheap = await _data.ReadAsync(new ReadParams("db", null, table, 0, 10, Filter: "{ price: { $lt: 10 } }"), Timeout());
+        Assert.Equal(2, cheap.Rows.Length);
+        Assert.Equal(2, (await _data.CountAsync(new CountParams("db", null, table, "{ price: { $lt: 10 } }"), Timeout())).Count);
+
+        // Edits: a cell keeps its field's type (a fraction in a whole number's field makes it a double), a document
+        // edited as JSON replaces it, and the statements are shown first.
+        RowChange[] changes =
+        [
+            new RowChange(RowChangeKinds.Update, new() { ["_id"] = "1" }, new() { ["price"] = "19.25", ["name"] = "Masala Chai" }),
+            new RowChange(RowChangeKinds.Insert, Values: new() { ["_id"] = "4", ["name"] = "Sencha", ["category_id"] = "1", ["price"] = null }),
+            new RowChange(RowChangeKinds.Update, new() { ["_id"] = "3" }, Document: """{ _id: 3, name: "Ristretto", category_id: 2, price: NumberDecimal("2.50") }"""),
+            new RowChange(RowChangeKinds.Delete, new() { ["_id"] = "2" }),
+        ];
+        var preview = await _data.CommitPreviewAsync(new CommitParams("db", null, table, changes), Timeout());
+        Assert.False(preview.Transactional);
+        Assert.Equal(4, preview.Statements.Length);
+        Assert.Contains("updateOne({ \"_id\" : 1 }, { \"$set\" : { \"price\" : 19.25, \"name\" : \"Masala Chai\" } })", preview.Statements[0], StringComparison.Ordinal);
+        Assert.Contains("insertOne(", preview.Statements[1], StringComparison.Ordinal);
+        Assert.Contains("replaceOne(", preview.Statements[2], StringComparison.Ordinal);
+        Assert.Contains("deleteOne(", preview.Statements[3], StringComparison.Ordinal);
+        Assert.Equal(4, (await _data.CommitAsync(new CommitParams("db", null, table, changes), Timeout())).Affected);
+
+        var stored = await _data.ExecuteAsync(new ExecuteParams("db", "db.products.find({}, { _id: 1, name: 1, price: 1, category_id: 1 }).sort({ _id: 1 })"), Timeout());
+        var rows = stored.ResultSets[0].Rows;
+        Assert.Equal(["1", "3", "4"], rows.Select(r => r[0]!));
+        Assert.Equal("19.25", rows[0][Array.FindIndex(stored.ResultSets[0].Columns, c => c.Name == "price")]);
+        Assert.Equal("Ristretto", rows[1][Array.FindIndex(stored.ResultSets[0].Columns, c => c.Name == "name")]);
+        var types = await _data.ExecuteAsync(new ExecuteParams("db", """db.products.aggregate([{ $sort: { _id: 1 } }, { $project: { p: { $type: "$price" }, c: { $type: "$category_id" } } }])"""), Timeout());
+        Assert.Equal(["double", "decimal", "null"], types.ResultSets[0].Rows.Select(r => r[1]!));
+        Assert.Equal("int", types.ResultSets[0].Rows[2][2]);
+
+        // A document that can't be written is the server's error, in the messages.
+        var duplicate = await _data.ExecuteAsync(new ExecuteParams("db", """db.products.insertOne({ _id: 9, name: "Sencha" })""", Session: "s"), Timeout());
+        Assert.Contains(duplicate.Messages, m => m.Kind == "error" && m.Text.Contains("duplicate key", StringComparison.OrdinalIgnoreCase));
+        var refused = await _data.ExecuteAsync(new ExecuteParams("db", "products.find()", Session: "s"), Timeout());
+        Assert.Contains(refused.Messages, m => m.Kind == "error" && m.Text.Contains("JavaScript", StringComparison.Ordinal));
+
+        // Plans: the winning plan, and the documents each stage returned.
+        var query = """db.products.find({ name: "Sencha" })""";
+        var estimated = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Estimated), Timeout());
+        // MongoDB 8 finds a document by a unique key's value in one stage of its own (EXPRESS_IXSCAN).
+        Assert.Contains(Flatten(estimated.Plan!.Roots), n => n.Operation.EndsWith("IXSCAN", StringComparison.Ordinal) && n.Detail!.Contains("name_1", StringComparison.Ordinal));
+        var actual = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Actual), Timeout());
+        Assert.True(actual.Plan!.Actual);
+        Assert.Contains(Flatten(actual.Plan.Roots), n => n.ActualRows == 1);
+        Assert.Contains("executionStats", actual.Plan.Raw, StringComparison.Ordinal);
+
+        // Cancel a slow query in the server ($where runs its JavaScript there, a minute a document).
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var watch = Stopwatch.StartNew();
+        var run = _data.ExecuteAsync(new ExecuteParams("db", """db.products.find({ $where: "sleep(60000) || true" })""", Session: "slow"), cancellation.Token);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"Cancel took {watch.Elapsed}.");
+        Assert.Equal("1", (await _data.ExecuteAsync(new ExecuteParams("db", "db.runCommand({ ping: 1 })"), Timeout())).ResultSets[0].Rows[0][0]);
+
+        // Export and import: JSON documents, and CSV rows read back as the shell's JSON where they are JSON.
+        var csv = Path.Combine(_root, "mongo.csv");
+        Assert.Equal(3, (await _data.ExportAsync(new ExportParams("db", null, "csv", csv, table), Timeout())).Rows);
+        var copy = new DbTableRef(null, "copy");
+        Assert.Equal(3, (await _data.ImportAsync(new ImportParams("db", null, copy, "csv", csv), Timeout())).Rows);
+        Assert.Equal(3, (await _data.CountAsync(new CountParams("db", null, copy), Timeout())).Count);
+        var json = Path.Combine(_root, "mongo.json");
+        Assert.Equal(3, (await _data.ExportAsync(new ExportParams("db", null, "json", json, table), Timeout())).Rows);
+        Assert.Contains("\"$numberDecimal\"", File.ReadAllText(json), StringComparison.Ordinal);
+        var again = new DbTableRef(null, "again");
+        Assert.Equal(3, (await _data.ImportAsync(new ImportParams("db", null, again, "json", json), Timeout())).Rows);
+        var kept = await _data.ExecuteAsync(new ExecuteParams("db", """db.again.aggregate([{ $match: { _id: 3 } }, { $project: { p: { $type: "$price" } } }])"""), Timeout());
+        Assert.Equal("decimal", kept.ResultSets[0].Rows[0][1]);
+    }
+
+    [Fact]
+    public async Task MongoDb_replica_set_commits_in_a_transaction()
+    {
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/mongo:8.0", 27017, [], ["--replSet", "rs0", "--bind_ip_all"]);
+        var connectionString = $"mongodb://127.0.0.1:{server.Port}/shop?directConnection=true";
+        await server.WaitAsync(_data, DataEngines.MongoDb, connectionString);
+        await _data.SaveAsync(new DataConnection("db", "db", DataEngines.MongoDb, connectionString), null, Timeout());
+        var initiated = await _data.ExecuteAsync(new ExecuteParams("db", """db.adminCommand({ replSetInitiate: { _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] } })"""), Timeout());
+        Assert.DoesNotContain(initiated.Messages, m => m.Kind == "error");
+        var watch = Stopwatch.StartNew();
+        while ((await _data.ExecuteAsync(new ExecuteParams("db", "db.runCommand({ hello: 1 })"), Timeout())) is var hello
+               && hello.ResultSets[0].Rows[0][Array.FindIndex(hello.ResultSets[0].Columns, c => c.Name == "isWritablePrimary")] != "true")
+        {
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), "The replica set never elected its primary.");
+            await Task.Delay(500, TestContext.Current.CancellationToken);
+        }
+
+        await _data.ExecuteAsync(new ExecuteParams("db", """db.products.insertMany([{ _id: 1, name: "Chai", price: 18 }, { _id: 2, name: "Earl Grey", price: 9.5 }])"""), Timeout());
+        var table = new DbTableRef(null, "products");
+        RowChange[] changes =
+        [
+            new RowChange(RowChangeKinds.Update, new() { ["_id"] = "1" }, new() { ["price"] = "20" }),
+            new RowChange(RowChangeKinds.Insert, Values: new() { ["_id"] = "2", ["name"] = "Again" }),
+        ];
+
+        // In a transaction: nothing to confirm first, and a change that fails takes the others back with it.
+        Assert.True((await _data.CommitPreviewAsync(new CommitParams("db", null, table, changes), Timeout())).Transactional);
+        await Assert.ThrowsAnyAsync<Exception>(() => _data.CommitAsync(new CommitParams("db", null, table, changes), Timeout()));
+        var after = await _data.ExecuteAsync(new ExecuteParams("db", "db.products.findOne({ _id: 1 })"), Timeout());
+        Assert.Equal("18", after.ResultSets[0].Rows[0][Array.FindIndex(after.ResultSets[0].Columns, c => c.Name == "price")]);
+
+        Assert.Equal(1, (await _data.CommitAsync(new CommitParams("db", null, table, [changes[0]]), Timeout())).Affected);
+        Assert.Equal(1, (await _data.CountAsync(new CountParams("db", null, table, "{ price: 20 }"), Timeout())).Count);
+    }
+
     private Task ExerciseMySqlAsync(string connectionString) => ExerciseAsync(DataEngines.MySql, connectionString, """
         CREATE TABLE categories (id int PRIMARY KEY, name varchar(50) NOT NULL);
         CREATE TABLE products (id int AUTO_INCREMENT PRIMARY KEY, name varchar(100) NOT NULL, category_id int NOT NULL, price decimal(10,2), UNIQUE KEY ix_products_name (name), CONSTRAINT fk_category FOREIGN KEY (category_id) REFERENCES categories (id));

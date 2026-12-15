@@ -36,6 +36,12 @@ internal static partial class BuiltIns
             Description = "The most memory the diagnostics host may use for a heap's retained sizes and dominator tree before the Memory tab asks first. 0: a quarter of this machine's memory.",
             Minimum = 0,
         },
+        SettingDescriptor.Create(ShellHost.RecordObjectMovesSetting, "true", SettingType.Boolean, ContributionSource.Shell) with
+        {
+            Title = "Record Object Moves for Comparing Snapshots",
+            Category = "Debugging",
+            Description = "While Memory Usage collects, record where each garbage collection moves the objects it keeps, so that two snapshots compare object by object: which objects were created, freed or kept. It makes each collection a little longer. Off: snapshots are compared by matching objects of the same type, size and referrers.",
+        },
     ];
 
     public static IEnumerable<ToolWindowDescriptor> ProfilingToolWindows()

@@ -90,7 +90,7 @@ public sealed class IdeToolsRuntimeShellTests
 
         f.Shell.Trust.Trust(Path.GetDirectoryName(folder)!);
         await f.Shell.OpenSolutionAsync(Path.Combine(folder, "Diagnostics.slnx"));
-        await ShellFixture.PumpUntil(() => f.Shell.Solutions.Projects.Count == 6 && f.Shell.Solutions.Progress is { Completed: true }, seconds: 300);
+        await ShellFixture.PumpUntil(() => f.Shell.Solutions.Projects.Count == 7 && f.Shell.Solutions.Progress is { Completed: true }, seconds: 300);
         f.Shell.SetStartupProject(Path.Combine(folder, "CpuBound", "CpuBound.csproj"));
         Assert.Equal("No profile is collecting: profile_start first.", (await CallAsync(f, "profile_stop")).Text);
 
@@ -125,6 +125,19 @@ public sealed class IdeToolsRuntimeShellTests
         AssertIn("The types that keep the most alive", heap.Text); // retained sizes (M69)
         AssertIn("The single objects that keep the most alive", heap.Text);
         AssertIn("    path: ", heap.Text);
+        AssertIn("This snapshot is the baseline for memory_compare: the garbage collector's moves are recorded", heap.Text);
+
+        // The same program a moment later, compared object by object (M69b): the orders it added since are new, followed
+        // through the GC's moves, and something older keeps them.
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        var compared = await CallAsync(f, "memory_compare");
+        Assert.False(compared.IsError, compared.Text);
+        Assert.StartsWith("Heap of Leaky compared with the baseline taken ", compared.Text, StringComparison.Ordinal);
+        AssertIn("Each object was followed through the garbage collector's moves", compared.Text);
+        Assert.Matches(@"[1-9]\d* new \(.*\)\s+\d+ freed \(.*\)\s+\d+ now  Order", compared.Text);
+        AssertIn("What keeps the ", compared.Text);
+        AssertIn("The new snapshot is the baseline for the next memory_compare", compared.Text);
+        Assert.True((await CallAsync(f, "memory_compare", """{"service":"idle"}""")).IsError); // no such service, so no baseline either
 
         // Attached to the program that runs, stopped by the agent.
         var attach = await CallAsync(f, "profile_start");

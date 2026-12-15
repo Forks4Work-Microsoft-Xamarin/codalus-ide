@@ -72,7 +72,7 @@ public static class IdeTools
         "desktop_app_controls and desktop_app_input read its windows and controls and click, type, press keys and scroll " +
         "in it (offScreen on run_project or debug_start keeps its windows out of the user's way). Change code through the IDE where it can:rename_symbol, get_code_actions and " +
         "apply_code_action, format_document and replace_in_files (each change one undo step in the IDE); apply_code_changes " +
-        "for Hot Reload; profile_start, profile_stop and memory_snapshot for performance; git_* for status, diffs, history, " +
+        "for Hot Reload; profile_start, profile_stop, memory_snapshot and memory_compare for performance and leaks; git_* for status, diffs, history, " +
         "commits and conflicts (never a push); list_packages, add_package and the *_migrations tools for NuGet and EF Core; " +
         "list_services and service_* for compose services and Aspire resources. Check your own changes before you say they are done: get_diagnostics and build after an " +
         "edit, run_tests for the tests that cover it, and when the change shows in a running app (a page, a window, its " +

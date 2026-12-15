@@ -164,11 +164,23 @@ public sealed record HeapTypeRow(HeapType Type)
 
     public string? SizeDiff => Type.BytesDelta is { } delta ? (delta >= 0 ? "+" : "-") + DumpHeapRow.Bytes(Math.Abs(delta)) : null;
 
+    /// <summary>Compared with the baseline object by object (M69b): its objects created since and still alive.</summary>
+    public string? Created => Type.Created is { } created
+        ? Localizer.Format("msg.profilingToolViewModels.heapTypeCreated", "{0:N0} new", created)
+        : null;
+
+    /// <summary>The baseline's objects of the type freed since.</summary>
+    public string? Freed => Type.Freed is { } freed
+        ? Localizer.Format("msg.profilingToolViewModels.heapTypeFreed", "{0:N0} freed", freed)
+        : null;
+
     public string AccessibleName => CountDiff is null
         ? Retained is { } retained
             ? Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleNameRetained", "{0}: {1} objects, {2}, keeping {3} alive", Name, Count, Size, retained)
             : Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleName", "{0}: {1} objects, {2}", Name, Count, Size)
-        : Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleNameDiff", "{0}: {1} objects, {2}, {3} objects and {4} since the baseline", Name, Count, Size, CountDiff, SizeDiff);
+        : Type.Created is { } created
+            ? Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleNameCompared", "{0}: {1} objects, {2}; since the baseline {3:N0} created ({4}) and {5:N0} freed ({6})", Name, Count, Size, created, DumpHeapRow.Bytes(Type.CreatedBytes ?? 0), Type.Freed ?? 0, DumpHeapRow.Bytes(Type.FreedBytes ?? 0))
+            : Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleNameDiff", "{0}: {1} objects, {2}, {3} objects and {4} since the baseline", Name, Count, Size, CountDiff, SizeDiff);
 }
 
 /// <summary>A referrer in the paths to roots tree: a type holding the objects (expandable) or a root.</summary>
@@ -936,6 +948,12 @@ public sealed partial class ProfilingReportViewModel
             if (SetField(ref _selectedBaseline, value) && _selectedSnapshot is not null)
             {
                 OnPropertyChanged(nameof(HasBaseline));
+                OnPropertyChanged(nameof(CanShowHolders));
+                if (value?.Snapshot is null && ShowHolders)
+                {
+                    ShowTypes = true;
+                }
+
                 _ = LoadHeapTypesAsync();
             }
         }
@@ -1026,13 +1044,18 @@ public sealed partial class ProfilingReportViewModel
         Baselines.Add(new HeapBaselineChoice(null, Localizer.Get("msg.profilingToolViewModels.noBaseline", "No baseline (types by size)")));
         foreach (var snapshot in Snapshots.Where(s => s != _selectedSnapshot))
         {
-            Baselines.Add(new HeapBaselineChoice(snapshot, Localizer.Format("msg.profilingToolViewModels.comparedWithSnapshot", "Compared with snapshot {0} (growth)", snapshot.Number.ToString(CultureInfo.CurrentCulture))));
+            Baselines.Add(new HeapBaselineChoice(snapshot, Localizer.Format("msg.profilingToolViewModels.comparedWithSnapshotObjects", "Compared with snapshot {0} (objects created and freed)", snapshot.Number.ToString(CultureInfo.CurrentCulture))));
         }
 
         // A later snapshot is compared with the one before it by default: the leak hunt.
         _selectedBaseline = _selectedSnapshot is { Number: > 1 } current ? Baselines.FirstOrDefault(b => b.Snapshot?.Number == current.Number - 1) ?? Baselines[0] : Baselines[0];
         OnPropertyChanged(nameof(SelectedBaseline));
         OnPropertyChanged(nameof(HasBaseline));
+        OnPropertyChanged(nameof(CanShowHolders));
+        if (_selectedBaseline?.Snapshot is null && ShowHolders)
+        {
+            ShowTypes = true;
+        }
     }
 
     public async Task LoadHeapTypesAsync()
@@ -1046,6 +1069,12 @@ public sealed partial class ProfilingReportViewModel
         {
             var baseline = _selectedBaseline?.Snapshot;
             var byRetained = baseline is null && _sortByRetained && row.Snapshot.Analyzed;
+            var compared = baseline is null ? null : await CompareAsync(row, baseline).ConfigureAwait(true);
+            if (!ReferenceEquals(row, _selectedSnapshot) || !ReferenceEquals(baseline, _selectedBaseline?.Snapshot))
+            {
+                return; // another snapshot or baseline picked meanwhile: its own load shows it
+            }
+
             var result = await row.Snapshot.TypesAsync(baseline?.Snapshot, _heapSearch.Length == 0 ? null : _heapSearch, 0, Page, byRetained, _refresh.Token).ConfigureAwait(true);
             // The selected type stays selected, with its referrers, objects and paths, when the list is read again:
             // the analysis reads it again with retained sizes when it ends, and the rendered list's selection, dropped
@@ -1073,7 +1102,9 @@ public sealed partial class ProfilingReportViewModel
 
             HeapSummary = baseline is null
                 ? Localizer.Format("msg.profilingToolViewModels.heapSummary", "Snapshot {0}: {1:N0} objects, {2}", row.Number, result.Objects, DumpHeapRow.Bytes(result.Bytes))
-                : Localizer.Format("msg.profilingToolViewModels.heapSummaryChanges", "Snapshot {0}: {1:N0} objects, {2}; changes since snapshot {3}, the most growth first", row.Number, result.Objects, DumpHeapRow.Bytes(result.Bytes), baseline.Number);
+                : compared is null
+                    ? Localizer.Format("msg.profilingToolViewModels.heapSummaryChanges", "Snapshot {0}: {1:N0} objects, {2}; changes since snapshot {3}, the most growth first", row.Number, result.Objects, DumpHeapRow.Bytes(result.Bytes), baseline.Number)
+                    : ComparisonSummary(row, baseline, result, compared);
             if (kept is not null)
             {
                 _selectedHeapType = kept; // the same type: its referrers stand, and its objects and paths once listed

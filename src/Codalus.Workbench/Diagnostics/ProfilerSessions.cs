@@ -92,6 +92,15 @@ public sealed record ProfilerSession(
     [JsonIgnore]
     public string? DumpPath => Dump is null ? null : Path.Combine(Folder, Dump);
 
+    /// <summary>
+    /// The recording of the GC's moves while Memory Usage collected (M69b, <c>moves.nettrace</c>): two of the
+    /// session's snapshots compare object by object through it. Kept only with two snapshots or more.
+    /// </summary>
+    public string? Moves { get; init; }
+
+    [JsonIgnore]
+    public string? MovesPath => Moves is null ? null : Path.Combine(Folder, Moves);
+
     [JsonIgnore]
     public string Description =>
         string.Create(CultureInfo.CurrentCulture, $"{StartedAt.LocalDateTime:g} · {DurationSeconds:0.#} s · {string.Join(", ", Tools.Select(ProfilerTools.Title))}");

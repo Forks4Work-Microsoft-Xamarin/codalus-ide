@@ -78,7 +78,7 @@ public sealed class DataService : IAsyncDisposable
     private readonly SecretStorage _secrets;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ConcurrentDictionary<string, string> _sessionPasswords = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, (string Engine, string ConnectionString)> _connected = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Engine, string ConnectionString, string? Library)> _connected = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Id, string? Database), SchemaResult> _schemas = new();
     private readonly List<DataConnection> _connections;
     private List<DataConnection> _discovered = [];
@@ -298,6 +298,16 @@ public sealed class DataService : IAsyncDisposable
 
     // ------------------------------------------------------------------ connecting
 
+    /// <summary>
+    /// The native library an engine needs that the host doesn't carry, as a path, or null where the host has it: DuckDB's
+    /// engine, a part packages download on first use (ADR 0119, ADR 0130). The shell asks before it downloads; a declined
+    /// download leaves it null, and the host says the engine is missing.
+    /// </summary>
+    public Func<string, CancellationToken, Task<string?>>? Library { get; set; }
+
+    private async Task<string?> LibraryAsync(string engine, CancellationToken cancellationToken) =>
+        DatabaseEngines.NeedsLibrary(engine) && Library is { } library ? await library(engine, cancellationToken).ConfigureAwait(false) : null;
+
     /// <summary>Opens the connection in the host (testing it); the server's version and the database.</summary>
     public async Task<ConnectResult> ConnectAsync(DataConnection connection, CancellationToken cancellationToken)
     {
@@ -310,8 +320,9 @@ public sealed class DataService : IAsyncDisposable
 
         try
         {
-            var result = await host.InvokeAsync(DataMethods.Connect, new ConnectParams(connection.Id, connection.Engine, connectionString), Json.ConnectParams, Json.ConnectResult, cancellationToken).ConfigureAwait(false);
-            _connected[connection.Id] = (connection.Engine, connectionString);
+            var native = await LibraryAsync(connection.Engine, cancellationToken).ConfigureAwait(false);
+            var result = await host.InvokeAsync(DataMethods.Connect, new ConnectParams(connection.Id, connection.Engine, connectionString, native), Json.ConnectParams, Json.ConnectResult, cancellationToken).ConfigureAwait(false);
+            _connected[connection.Id] = (connection.Engine, connectionString, native);
             Changed?.Invoke(this, EventArgs.Empty);
             return result;
         }
@@ -377,16 +388,17 @@ public sealed class DataService : IAsyncDisposable
     public async Task<TestResult> TestAsync(string engine, string connectionString, CancellationToken cancellationToken, DataTunnel? tunnel = null)
     {
         var host = await ConnectionToHostAsync(cancellationToken).ConfigureAwait(false);
+        var native = await LibraryAsync(engine, cancellationToken).ConfigureAwait(false);
         if (tunnel is null)
         {
-            return await host.InvokeAsync(DataMethods.Test, new TestParams(engine, connectionString), Json.TestParams, Json.TestResult, cancellationToken).ConfigureAwait(false);
+            return await host.InvokeAsync(DataMethods.Test, new TestParams(engine, connectionString, native), Json.TestParams, Json.TestResult, cancellationToken).ConfigureAwait(false);
         }
 
         var id = TestTunnelPrefix + Guid.NewGuid().ToString("N");
         try
         {
             var through = await ThroughTunnelAsync(id, engine, connectionString, tunnel, cancellationToken).ConfigureAwait(false);
-            return await host.InvokeAsync(DataMethods.Test, new TestParams(engine, through), Json.TestParams, Json.TestResult, cancellationToken).ConfigureAwait(false);
+            return await host.InvokeAsync(DataMethods.Test, new TestParams(engine, through, native), Json.TestParams, Json.TestResult, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -423,6 +435,10 @@ public sealed class DataService : IAsyncDisposable
 
     public Task<CommitResult> CommitAsync(CommitParams parameters, CancellationToken cancellationToken) =>
         RequestAsync(parameters.Id, DataMethods.Commit, parameters, Json.CommitParams, Json.CommitResult, cancellationToken);
+
+    /// <summary>The statements a commit would run, values inlined, and whether they run in one transaction (D62).</summary>
+    public Task<CommitPreviewResult> CommitPreviewAsync(CommitParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.CommitPreview, parameters, Json.CommitParams, Json.CommitPreviewResult, cancellationToken);
 
     public Task<TransferResult> ExportAsync(ExportParams parameters, CancellationToken cancellationToken) =>
         RequestAsync(parameters.Id, DataMethods.Export, parameters, Json.ExportParams, Json.TransferResult, cancellationToken);
@@ -552,11 +568,11 @@ public sealed class DataService : IAsyncDisposable
             return;
         }
 
-        foreach (var (id, (engine, connectionString)) in _connected.ToArray())
+        foreach (var (id, (engine, connectionString, native)) in _connected.ToArray())
         {
             try
             {
-                await connection.InvokeAsync(DataMethods.Connect, new ConnectParams(id, engine, connectionString), Json.ConnectParams, Json.ConnectResult, cancellationToken).ConfigureAwait(false);
+                await connection.InvokeAsync(DataMethods.Connect, new ConnectParams(id, engine, connectionString, native), Json.ConnectParams, Json.ConnectResult, cancellationToken).ConfigureAwait(false);
             }
             catch (JsonRpcRemoteException)
             {

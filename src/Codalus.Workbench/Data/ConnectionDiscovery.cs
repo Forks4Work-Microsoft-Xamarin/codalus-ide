@@ -10,8 +10,13 @@ public static class DatabaseEngines
     public const string PostgreSql = "postgresql";
     public const string Sqlite = "sqlite";
     public const string MySql = "mysql";
+    public const string DuckDb = "duckdb";
+    public const string ClickHouse = "clickhouse";
+    public const string Redshift = "redshift";
+    public const string Snowflake = "snowflake";
+    public const string Cassandra = "cassandra";
 
-    public static IReadOnlyList<string> All { get; } = [SqlServer, PostgreSql, MySql, Sqlite];
+    public static IReadOnlyList<string> All { get; } = [SqlServer, PostgreSql, MySql, Sqlite, DuckDb, ClickHouse, Redshift, Snowflake, Cassandra];
 
     public static string DisplayName(string? engine) => engine switch
     {
@@ -19,8 +24,24 @@ public static class DatabaseEngines
         PostgreSql => "PostgreSQL",
         Sqlite => "SQLite",
         MySql => "MySQL/MariaDB",
+        DuckDb => "DuckDB",
+        ClickHouse => "ClickHouse",
+        Redshift => "Amazon Redshift",
+        Snowflake => "Snowflake",
+        Cassandra => "Apache Cassandra",
         _ => "Unknown",
     };
+
+    /// <summary>Engines whose databases are files on this machine (no server, no tunnel).</summary>
+    public static bool IsFile(string? engine) => engine is Sqlite or DuckDb;
+
+    /// <summary>Engines whose native library a package downloads on first use instead of carrying it (DuckDB's, ADR 0130).</summary>
+    public static bool NeedsLibrary(string? engine) => engine is DuckDb;
+
+    /// <summary>
+    /// Engines whose commits run without a transaction: the statements are shown first, and apply one by one (D62).
+    /// </summary>
+    public static bool Transactional(string? engine) => engine is not Cassandra;
 
     /// <summary>The engine of an EF Core provider package (<c>Microsoft.EntityFrameworkCore.Sqlite</c> → sqlite).</summary>
     public static string? FromEfProvider(string? provider) => provider switch
@@ -51,6 +72,31 @@ public static class DatabaseEngines
         var keys = Parse(connectionString);
         string? Value(params string[] names) => names.Select(n => keys.GetValueOrDefault(n)).FirstOrDefault(v => v is not null);
         var source = Value("data source", "datasource", "filename");
+        if (source is not null && (source.EndsWith(".duckdb", StringComparison.OrdinalIgnoreCase) || source.EndsWith(".ddb", StringComparison.OrdinalIgnoreCase)))
+        {
+            return DuckDb;
+        }
+
+        if (keys.ContainsKey("account"))
+        {
+            return Snowflake;
+        }
+
+        if (keys.ContainsKey("contact points") || keys.ContainsKey("contactpoints") || keys.ContainsKey("keyspace"))
+        {
+            return Cassandra;
+        }
+
+        if (Value("host", "server") is { } server && server.Contains(".redshift", StringComparison.OrdinalIgnoreCase) || Value("port") == "5439")
+        {
+            return Redshift;
+        }
+
+        if (Value("port") is "8123" or "8443" || keys.ContainsKey("protocol") && keys.ContainsKey("host"))
+        {
+            return ClickHouse;
+        }
+
         if (source is not null && (source.EndsWith(".db", StringComparison.OrdinalIgnoreCase) || source.EndsWith(".sqlite", StringComparison.OrdinalIgnoreCase)
             || source.EndsWith(".sqlite3", StringComparison.OrdinalIgnoreCase) || source.Equals(":memory:", StringComparison.OrdinalIgnoreCase) || keys.ContainsKey("filename")))
         {

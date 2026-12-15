@@ -52,7 +52,17 @@ internal sealed class SqliteEngine : DbEngine
             types);
     }
 
+    /// <summary>Pooled SQLite connections keep the file open: release it (the user may move or delete it).</summary>
+    public override Task ReleaseAsync(string connectionString)
+    {
+        SqliteConnection.ClearAllPools();
+        return Task.CompletedTask;
+    }
+
     public override string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    public override async Task<bool> IsViewAsync(DbConnection connection, DbTableRef table, CancellationToken cancellationToken) =>
+        Text(await RowsAsync(connection, "SELECT type FROM sqlite_schema WHERE name = @n", cancellationToken, ("@n", table.Name)).ConfigureAwait(false) is [var row, ..] ? row[0] : null) == "view";
 
     public override async Task<DatabasesResult> DatabasesAsync(DbConnection connection, CancellationToken cancellationToken)
     {

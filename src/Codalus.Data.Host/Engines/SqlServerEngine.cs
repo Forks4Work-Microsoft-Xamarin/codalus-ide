@@ -26,6 +26,18 @@ internal sealed partial class SqlServerEngine : DbEngine
 
     public override string Quote(string identifier) => "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";
 
+    public override string? DefaultSchema => "dbo";
+
+    protected override string EmptySelect(DbTableRef table) => "SELECT TOP (0) * FROM " + Qualified(table);
+
+    public override string Literal(object? value) => value switch
+    {
+        bool b => b ? "1" : "0",
+        byte[] bytes => "0x" + Convert.ToHexString(bytes),
+        string text => "N'" + text.Replace("'", "''", StringComparison.Ordinal) + "'",
+        _ => base.Literal(value),
+    };
+
     public override string Page(DbTableRef table, string? filter, IReadOnlyList<string> order, bool descending, int offset, int count)
     {
         var sql = new StringBuilder("SELECT * FROM ").Append(Qualified(table));

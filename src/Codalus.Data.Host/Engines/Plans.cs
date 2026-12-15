@@ -220,6 +220,139 @@ internal static class Plans
         return Children(0);
     }
 
+    // ------------------------------------------------------------------ DuckDB EXPLAIN (FORMAT JSON), and with ANALYZE
+
+    /// <summary>
+    /// DuckDB's JSON plan: an array of operators (<c>name</c>, <c>extra_info</c>, <c>children</c>); with ANALYZE, a
+    /// profile whose operators have <c>operator_name</c>, <c>operator_cardinality</c> and <c>operator_timing</c>.
+    /// </summary>
+    public static PlanNode[] DuckDb(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        // EXPLAIN prints an array of operators; EXPLAIN ANALYZE an object whose "operator" (or older "children") holds
+        // the query's wrappers (RESULT_COLLECTOR, EXECUTE, EXPLAIN_ANALYZE) above the plan.
+        var operators = root.ValueKind == JsonValueKind.Array ? root.EnumerateArray().ToList()
+            : root.TryGetProperty("operator", out var top) || root.TryGetProperty("children", out top) ? top.EnumerateArray().ToList() : [];
+        while (operators.Count == 1 && s_duckDbWrappers.Contains(String(operators[0], "name") ?? String(operators[0], "operator_type") ?? string.Empty)
+            && operators[0].TryGetProperty("children", out var inner) && inner.ValueKind == JsonValueKind.Array)
+        {
+            operators = [.. inner.EnumerateArray()];
+        }
+
+        return [.. operators.Select(DuckDbNode)];
+    }
+
+    private static readonly HashSet<string> s_duckDbWrappers = ["RESULT_COLLECTOR", "EXECUTE", "EXPLAIN_ANALYZE", "QUERY"];
+
+    private static PlanNode DuckDbNode(JsonElement node)
+    {
+        var name = String(node, "name") ?? String(node, "operator_name") ?? String(node, "operator_type") ?? "Operator";
+        var extra = node.TryGetProperty("extra_info", out var info) && info.ValueKind == JsonValueKind.Object ? info : default;
+        var details = extra.ValueKind == JsonValueKind.Object
+            ? extra.EnumerateObject().Where(p => p.Name != "Estimated Cardinality").Select(p => p.Name + ": " + (p.Value.ValueKind == JsonValueKind.Array ? string.Join(", ", p.Value.EnumerateArray().Select(v => v.ToString())) : p.Value.ToString())).ToList()
+            : [];
+        var children = node.TryGetProperty("children", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().Select(DuckDbNode).ToArray() : [];
+        return new PlanNode(name.Trim(), details.Count == 0 ? null : Shorten(string.Join(" · ", details)), Number(extra, "Estimated Cardinality"), Number(node, "operator_cardinality") ?? Number(node, "intermediate_rows"), null, null, children);
+    }
+
+    // ------------------------------------------------------------------ ClickHouse EXPLAIN json = 1
+
+    /// <summary>ClickHouse's JSON plan: <c>[{"Plan": {"Node Type", "Description", "Plans"}}]</c>.</summary>
+    public static PlanNode[] ClickHouse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        PlanNode Node(JsonElement plan)
+        {
+            var children = plan.TryGetProperty("Plans", out var plans) ? plans.EnumerateArray().Select(Node).ToArray() : [];
+            var details = new[]
+            {
+                String(plan, "Description"),
+                plan.TryGetProperty("Indexes", out var indexes) ? string.Join(", ", indexes.EnumerateArray().Select(i => (String(i, "Type") ?? "index") + (Number(i, "Selected Granules") is { } g ? $" {g:0}/{Number(i, "Initial Granules") ?? g:0} granules" : string.Empty))) : null,
+            }.Where(d => d is { Length: > 0 });
+            var detail = string.Join(" · ", details);
+            return new PlanNode(String(plan, "Node Type") ?? "Step", detail.Length == 0 ? null : Shorten(detail), null, null, null, null, children);
+        }
+
+        return [.. document.RootElement.EnumerateArray().Where(e => e.TryGetProperty("Plan", out _)).Select(e => Node(e.GetProperty("Plan")))];
+    }
+
+    // ------------------------------------------------------------------ PostgreSQL's text EXPLAIN (Redshift)
+
+    /// <summary>
+    /// The text plan PostgreSQL's forks print (Redshift has no JSON one): an operator per line, children after
+    /// <c>-&gt;</c> and indented, <c>(cost=a..b rows=n width=w)</c>, and with ANALYZE <c>(actual time=… rows=n loops=l)</c>.
+    /// </summary>
+    public static PlanNode[] PostgresText(string text)
+    {
+        var lines = text.Replace("\r", string.Empty, StringComparison.Ordinal).Split('\n')
+            .Where(l => l.Trim().Length > 0)
+            .Select(l => (Depth: l.Length - l.TrimStart().Length + (l.TrimStart().StartsWith("->", StringComparison.Ordinal) ? 2 : 0), Text: l.TrimStart().StartsWith("->", StringComparison.Ordinal) ? l.TrimStart()[2..].Trim() : l.Trim()))
+            .ToList();
+        var index = 0;
+        List<PlanNode> Level(int depth)
+        {
+            var nodes = new List<PlanNode>();
+            while (index < lines.Count && lines[index].Depth >= depth)
+            {
+                var (lineDepth, line) = lines[index++];
+                var details = new List<string>();
+                while (index < lines.Count && lines[index].Depth > lineDepth && !lines[index].Text.Contains("(cost=", StringComparison.Ordinal))
+                {
+                    details.Add(lines[index++].Text);
+                }
+
+                var children = index < lines.Count && lines[index].Depth > lineDepth ? Level(lines[index].Depth) : [];
+                var paren = line.IndexOf("  (cost=", StringComparison.Ordinal);
+                var operation = paren > 0 ? line[..paren].Trim() : line;
+                var total = Match(line, @"cost=[\d.]+\.\.([\d.]+)", 0);
+                var loops = Match(line, @"loops=([\d.]+)", 0) ?? 1;
+                var actual = Match(line, @"\(actual [^)]*rows=([\d.]+)", 0) is { } rows ? rows * loops : (double?)null;
+                nodes.Add(new PlanNode(operation, details.Count == 0 ? null : Shorten(string.Join(" · ", details)), Match(line, @"\(cost=[^)]*rows=([\d.]+)", 0), actual, total, null, [.. children]));
+            }
+
+            return nodes;
+        }
+
+        return [.. Level(0)];
+    }
+
+    // ------------------------------------------------------------------ Snowflake EXPLAIN USING JSON
+
+    /// <summary>
+    /// Snowflake's JSON plan: <c>Operations</c>, a list per statement of operators (<c>id</c>, <c>operation</c>,
+    /// <c>expressions</c>, <c>objects</c>, <c>parentOperators</c>), which become a tree by their parents.
+    /// </summary>
+    public static PlanNode[] Snowflake(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("Operations", out var operations))
+        {
+            return [];
+        }
+
+        var roots = new List<PlanNode>();
+        foreach (var statement in operations.EnumerateArray())
+        {
+            var all = statement.EnumerateArray().Select(o => (
+                Id: Number(o, "id") ?? -1,
+                Parents: o.TryGetProperty("parentOperators", out var parents) ? parents.EnumerateArray().Select(p => p.GetDouble()).ToArray()
+                    : Number(o, "parent") is { } parent ? [parent] : [],
+                Operation: String(o, "operation") ?? "Operation",
+                Detail: string.Join(" · ", new[]
+                {
+                    o.TryGetProperty("objects", out var objects) ? string.Join(", ", objects.EnumerateArray().Select(v => v.ToString())) : null,
+                    o.TryGetProperty("expressions", out var expressions) ? string.Join(", ", expressions.EnumerateArray().Select(v => v.ToString())) : null,
+                    Number(o, "partitionsAssigned") is { } assigned ? $"partitions {assigned:0}/{Number(o, "partitionsTotal") ?? assigned:0}" : null,
+                }.Where(d => d is { Length: > 0 })))).ToList();
+            PlanNode Node((double Id, double[] Parents, string Operation, string Detail) o) =>
+                new(o.Operation, o.Detail.Length == 0 ? null : Shorten(o.Detail), null, null, null, null, [.. all.Where(c => c.Parents.Contains(o.Id)).Select(Node)]);
+            roots.AddRange(all.Where(o => o.Parents.Length == 0).Select(Node));
+        }
+
+        return [.. roots];
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private static double? Percent(double? own, double? total) => own is { } o && total is > 0 ? Math.Round(100 * o / total.Value, 1) : null;

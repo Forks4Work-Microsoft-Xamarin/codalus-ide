@@ -24,6 +24,7 @@ public static class DataMethods
     public const string Read = "data/read";
     public const string Count = "data/count";
     public const string Commit = "data/commit";
+    public const string CommitPreview = "data/commitPreview";
     public const string Execute = "data/execute";
     public const string CloseSession = "data/closeSession";
     public const string Export = "data/export";
@@ -37,6 +38,11 @@ public static class DataEngines
     public const string PostgreSql = "postgresql";
     public const string Sqlite = "sqlite";
     public const string MySql = "mysql";
+    public const string DuckDb = "duckdb";
+    public const string ClickHouse = "clickhouse";
+    public const string Redshift = "redshift";
+    public const string Snowflake = "snowflake";
+    public const string Cassandra = "cassandra";
 }
 
 /// <summary>Kinds of schema objects.</summary>
@@ -79,14 +85,18 @@ public sealed record DataInitializeParams(int ProcessId, string ProtocolVersion)
 
 public sealed record DataInitializeResult(string Name, string Version, string ProtocolVersion, string[] Engines);
 
-public sealed record ConnectParams(string Id, string Engine, string ConnectionString);
+/// <summary>
+/// <see cref="Library"/>: the engine's native library when the host doesn't carry it (DuckDB's, a part downloaded on
+/// first use, ADR 0119); null where it's next to the host.
+/// </summary>
+public sealed record ConnectParams(string Id, string Engine, string ConnectionString, string? Library = null);
 
 /// <summary>The server's version and the database the connection opens.</summary>
 public sealed record ConnectResult(string ServerVersion, string? Database, string? DefaultSchema);
 
 public sealed record ConnectionIdParams(string Id);
 
-public sealed record TestParams(string Engine, string ConnectionString);
+public sealed record TestParams(string Engine, string ConnectionString, string? Library = null);
 
 public sealed record TestResult(bool Succeeded, string? ServerVersion, string? Error);
 
@@ -151,6 +161,12 @@ public sealed record CommitParams(string Id, string? Database, DbTableRef Table,
 public sealed record CommitResult(int Affected);
 
 /// <summary>
+/// The statements a commit would run, as text with the values inlined, and whether they run in one transaction. An engine
+/// without transactions (Cassandra) applies them one by one, and a failure leaves the earlier ones applied.
+/// </summary>
+public sealed record CommitPreviewResult(string[] Statements, bool Transactional);
+
+/// <summary>
 /// Runs a batch (SQL Server: separated by <c>GO</c> lines). <see cref="Session"/> keeps a connection for a query editor
 /// (temporary tables and <c>SET</c> options last between runs), until <c>data/closeSession</c>.
 /// </summary>
@@ -202,6 +218,7 @@ public sealed record DataEmpty;
 [JsonSerializable(typeof(CountResult))]
 [JsonSerializable(typeof(CommitParams))]
 [JsonSerializable(typeof(CommitResult))]
+[JsonSerializable(typeof(CommitPreviewResult))]
 [JsonSerializable(typeof(ExecuteParams))]
 [JsonSerializable(typeof(ExecuteResult))]
 [JsonSerializable(typeof(SessionParams))]

@@ -88,12 +88,24 @@ public sealed class DataHostTests : IAsyncLifetime
         Assert.True((await _data.ReadAsync(new ReadParams("inventory", null, new DbTableRef(null, "ProductsInStock"), 0, 10), Timeout())).ReadOnly);
 
         // Update, insert and delete in one transaction; NULL is kept apart from an empty string.
-        var result = await _data.CommitAsync(new CommitParams("inventory", null, table,
+        RowChange[] changes =
         [
             new RowChange(RowChangeKinds.Update, new() { ["ProductId"] = "1" }, new() { ["Name"] = "Masala Chai", ["SupplierId"] = null }),
             new RowChange(RowChangeKinds.Insert, Values: new() { ["Name"] = "Ikura", ["Sku"] = "SEA-001", ["CategoryId"] = "3", ["UnitPrice"] = "31.5" }),
             new RowChange(RowChangeKinds.Delete, new() { ["ProductId"] = "5" }),
-        ]), Timeout());
+        ];
+
+        // The preview shows the same statements with their values as literals, and changes nothing.
+        var preview = await _data.CommitPreviewAsync(new CommitParams("inventory", null, table, changes), Timeout());
+        Assert.True(preview.Transactional);
+        Assert.Equal(3, preview.Statements.Length);
+        Assert.Contains("'Masala Chai'", preview.Statements[0], StringComparison.Ordinal);
+        Assert.Contains("NULL", preview.Statements[0], StringComparison.Ordinal);
+        Assert.Contains("31.5", preview.Statements[1], StringComparison.Ordinal);
+        Assert.StartsWith("DELETE FROM", preview.Statements[2], StringComparison.Ordinal);
+        Assert.Equal("Chai", (await _data.ReadAsync(new ReadParams("inventory", null, table, 0, 1), Timeout())).Rows[0][1]);
+
+        var result = await _data.CommitAsync(new CommitParams("inventory", null, table, changes), Timeout());
         Assert.Equal(3, result.Affected);
         var after = await _data.ReadAsync(new ReadParams("inventory", null, table, 0, 10), Timeout());
         Assert.Equal("Masala Chai", after.Rows[0][1]);

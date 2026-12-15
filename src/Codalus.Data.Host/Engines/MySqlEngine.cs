@@ -22,6 +22,9 @@ internal sealed class MySqlEngine : DbEngine
 
     public override string Quote(string identifier) => "`" + identifier.Replace("`", "``", StringComparison.Ordinal) + "`";
 
+    public override async Task<bool> IsViewAsync(DbConnection connection, DbTableRef table, CancellationToken cancellationToken) =>
+        Text(await RowsAsync(connection, "SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @n", cancellationToken, ("@n", table.Name)).ConfigureAwait(false) is [var row, ..] ? row[0] : null) == "VIEW";
+
     public override IDisposable? Listen(DbConnection connection, Action<QueryMessage> message)
     {
         var mysql = (MySqlConnection)connection;

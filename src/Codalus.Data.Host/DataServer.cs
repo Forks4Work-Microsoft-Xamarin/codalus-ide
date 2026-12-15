@@ -31,7 +31,7 @@ internal sealed class DataServer : IAsyncDisposable
             "codalus-datahost",
             typeof(DataServer).Assembly.GetName().Version?.ToString(3) ?? "0.0.0",
             DataMethods.ProtocolVersion,
-            [DataEngines.SqlServer, DataEngines.PostgreSql, DataEngines.MySql, DataEngines.Sqlite])));
+            [DataEngines.SqlServer, DataEngines.PostgreSql, DataEngines.MySql, DataEngines.Sqlite, DataEngines.DuckDb, DataEngines.ClickHouse, DataEngines.Redshift, DataEngines.Snowflake, DataEngines.Cassandra])));
         _connection.OnRequest(DataMethods.Connect, json.ConnectParams, json.ConnectResult, (p, ct) => Guard(() => ConnectAsync(p, ct)));
         _connection.OnRequest(DataMethods.Disconnect, json.ConnectionIdParams, json.DataEmpty, (p, _) => Guard(() => DisconnectAsync(p.Id)));
         _connection.OnRequest(DataMethods.Test, json.TestParams, json.TestResult, (p, ct) => Task.Run(() => TestAsync(p, ct), ct));
@@ -40,6 +40,7 @@ internal sealed class DataServer : IAsyncDisposable
         _connection.OnRequest(DataMethods.Read, json.ReadParams, json.ReadResult, (p, ct) => Guard(() => ReadAsync(p, ct)));
         _connection.OnRequest(DataMethods.Count, json.CountParams, json.CountResult, (p, ct) => Guard(() => CountAsync(p, ct)));
         _connection.OnRequest(DataMethods.Commit, json.CommitParams, json.CommitResult, (p, ct) => Guard(() => CommitAsync(p, ct)));
+        _connection.OnRequest(DataMethods.CommitPreview, json.CommitParams, json.CommitPreviewResult, (p, ct) => Guard(() => CommitPreviewAsync(p, ct)));
         _connection.OnRequest(DataMethods.Execute, json.ExecuteParams, json.ExecuteResult, (p, ct) => Guard(() => ExecuteAsync(p, ct)));
         _connection.OnRequest(DataMethods.CloseSession, json.SessionParams, json.DataEmpty, (p, _) => Guard(() => CloseSessionAsync(p.Id, p.Session)));
         _connection.OnRequest(DataMethods.Export, json.ExportParams, json.TransferResult, (p, ct) => Guard(() => Transfer.ExportAsync(this, p, ct)));
@@ -71,23 +72,32 @@ internal sealed class DataServer : IAsyncDisposable
         {
             throw new JsonRpcHandlerException(DataErrorCodes.NotSupported, ex.Message);
         }
+        catch (DllNotFoundException ex)
+        {
+            throw new JsonRpcHandlerException(DataErrorCodes.DatabaseError, MissingLibrary(ex));
+        }
     }
 
     // ------------------------------------------------------------------ connections
 
+    private static string MissingLibrary(DllNotFoundException ex) =>
+        ex.Message.Contains("duckdb", StringComparison.OrdinalIgnoreCase)
+            ? "DuckDB's engine isn't installed: it's downloaded the first time a DuckDB database is opened, once you agree (Tools > Components)."
+            : ex.Message;
+
     private async Task<ConnectResult> ConnectAsync(ConnectParams parameters, CancellationToken cancellationToken)
     {
+        NativeLibraries.Use(parameters.Engine, parameters.Library);
         var engine = DbEngine.For(parameters.Engine);
         await using var connection = await engine.OpenAsync(parameters.ConnectionString, null, cancellationToken).ConfigureAwait(false);
         await DisconnectAsync(parameters.Id).ConfigureAwait(false);
         _connections[parameters.Id] = (engine, parameters.ConnectionString);
-        var schema = engine is SqlServerEngine ? "dbo" : engine is PostgresEngine ? "public" : null;
-        return new ConnectResult(connection.ServerVersion, connection.Database is { Length: > 0 } database ? database : null, schema);
+        return new ConnectResult(await engine.VersionAsync(connection, cancellationToken).ConfigureAwait(false), connection.Database is { Length: > 0 } database ? database : null, engine.DefaultSchema);
     }
 
     private async Task<DataEmpty> DisconnectAsync(string id)
     {
-        var sqlite = _connections.TryRemove(id, out var removed) && removed.Engine is SqliteEngine;
+        var released = _connections.TryRemove(id, out var removed) ? removed : default;
 
         foreach (var key in _sessions.Keys.Where(k => k.Id == id).ToList())
         {
@@ -97,10 +107,9 @@ internal sealed class DataServer : IAsyncDisposable
             }
         }
 
-        if (sqlite)
+        if (released.Engine is { } engine && !_connections.Values.Any(c => c.Engine.Id == engine.Id && c.ConnectionString == released.ConnectionString))
         {
-            // Pooled SQLite connections keep the file open: release it (the user may move or delete it).
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            await engine.ReleaseAsync(released.ConnectionString).ConfigureAwait(false);
         }
 
         return new DataEmpty();
@@ -110,13 +119,14 @@ internal sealed class DataServer : IAsyncDisposable
     {
         try
         {
+            NativeLibraries.Use(parameters.Engine, parameters.Library);
             var engine = DbEngine.For(parameters.Engine);
             await using var connection = await engine.OpenAsync(parameters.ConnectionString, null, cancellationToken).ConfigureAwait(false);
-            return new TestResult(true, connection.ServerVersion, null);
+            return new TestResult(true, await engine.VersionAsync(connection, cancellationToken).ConfigureAwait(false), null);
         }
-        catch (Exception ex) when (ex is DbException or ArgumentException or InvalidOperationException or IOException or System.Net.Sockets.SocketException or TimeoutException)
+        catch (Exception ex) when (ex is DbException or ArgumentException or InvalidOperationException or IOException or System.Net.Sockets.SocketException or TimeoutException or DllNotFoundException or System.Net.Http.HttpRequestException or NotSupportedException)
         {
-            return new TestResult(false, null, ex.Message);
+            return new TestResult(false, null, ex is DllNotFoundException missing ? MissingLibrary(missing) : ex.Message);
         }
     }
 
@@ -153,44 +163,23 @@ internal sealed class DataServer : IAsyncDisposable
         var rows = new List<string?[]>();
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
+            var skip = engine.PageSkip(Math.Max(0, parameters.Offset));
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
+                if (skip-- > 0)
+                {
+                    continue;
+                }
+
                 rows.Add(Row(reader, columns.Length));
             }
         }
 
-        var view = await IsViewAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
-        var readOnly = view || keys.Length == 0;
-        return new ReadResult(columns, [.. rows], keys, readOnly, view ? "Views are read-only here." : keys.Length == 0 ? "The table has no primary key, so its rows can't be identified for edits." : null, watch.Elapsed.TotalMilliseconds);
-    }
-
-    private static async Task<bool> IsViewAsync(DbEngine engine, DbConnection connection, DbTableRef table, CancellationToken cancellationToken)
-    {
-        await using var command = connection.CreateCommand();
-        if (engine is SqliteEngine)
-        {
-            command.CommandText = "SELECT type FROM sqlite_schema WHERE name = @n";
-        }
-        else
-        {
-            command.CommandText = engine is MySqlEngine
-                ? "SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @n"
-                : "SELECT TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = @n" + (table.Schema is { Length: > 0 } ? " AND TABLE_SCHEMA = @s" : string.Empty);
-            if (table.Schema is { Length: > 0 } schema && engine is not MySqlEngine)
-            {
-                var s = command.CreateParameter();
-                s.ParameterName = "@s";
-                s.Value = schema;
-                command.Parameters.Add(s);
-            }
-        }
-
-        var n = command.CreateParameter();
-        n.ParameterName = "@n";
-        n.Value = table.Name;
-        command.Parameters.Add(n);
-        var type = Convert.ToString(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
-        return type is "view" or "VIEW";
+        var view = await engine.IsViewAsync(connection, parameters.Table, cancellationToken).ConfigureAwait(false);
+        var reason = view ? "Views are read-only here."
+            : engine.EditsUnsupported is { } unsupported ? unsupported
+            : keys.Length == 0 ? "The table has no primary key, so its rows can't be identified for edits." : null;
+        return new ReadResult(columns, [.. rows], keys, reason is not null, reason, watch.Elapsed.TotalMilliseconds);
     }
 
     public static string?[] Row(DbDataReader reader, int count)
@@ -209,35 +198,109 @@ internal sealed class DataServer : IAsyncDisposable
         var engine = Registered(parameters.Id).Engine;
         await using var connection = await OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM " + engine.Qualified(parameters.Table) + (parameters.Filter is { Length: > 0 } filter ? " WHERE " + filter : string.Empty);
+        command.CommandText = engine.Count(parameters.Table, parameters.Filter);
         return new CountResult(Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture));
     }
 
-    /// <summary>Applies the changes in one transaction; an update or delete that matches no row undoes them all.</summary>
+    /// <summary>
+    /// Applies the changes in one transaction; an update or delete that matches no row undoes them all. On an engine
+    /// without transactions they apply one by one, and one that matches no row stops the rest (the earlier ones stay).
+    /// </summary>
     private async Task<CommitResult> CommitAsync(CommitParams parameters, CancellationToken cancellationToken)
     {
         var engine = Registered(parameters.Id).Engine;
         await using var connection = await OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (_, keys, types) = await ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var statements = Statements(engine, parameters, keys, types);
+        await using var transaction = engine.Transactional ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
         var affected = 0;
-        foreach (var change in parameters.Changes)
+        foreach (var statement in statements)
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            var index = 0;
-            string Add(string column, string? value)
+            command.CommandText = statement.Text;
+            foreach (var (name, value) in statement.Parameters)
             {
                 var parameter = command.CreateParameter();
-                parameter.ParameterName = engine.Parameter("p" + index++.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                parameter.Value = Values.Parse(value, types.GetValueOrDefault(column) ?? typeof(string));
+                parameter.ParameterName = name;
+                parameter.Value = value;
                 command.Parameters.Add(parameter);
-                return parameter.ParameterName;
+            }
+
+            var count = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (count == 0 && statement.Kind == RowChangeKinds.Insert && !engine.Transactional)
+            {
+                throw new JsonRpcHandlerException(DataErrorCodes.Conflict, $"A row with the same key exists already, so the insert didn't replace it. The {affected} changes before it were saved and the rest weren't: refresh and edit again.");
+            }
+
+            if (statement.Kind != RowChangeKinds.Insert && count == 0)
+            {
+                if (transaction is not null)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    throw new JsonRpcHandlerException(DataErrorCodes.Conflict, "A row was changed or deleted by someone else since it was read. Nothing was saved: refresh and edit again.");
+                }
+
+                throw new JsonRpcHandlerException(DataErrorCodes.Conflict, $"A row was deleted by someone else since it was read. The {affected} changes before it were saved and the rest weren't: refresh and edit again.");
+            }
+
+            affected += Math.Max(count, 0);
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return new CommitResult(affected);
+    }
+
+    /// <summary>The statements a commit would run, with their values inlined (D62: shown before an engine without transactions runs them).</summary>
+    private async Task<CommitPreviewResult> CommitPreviewAsync(CommitParams parameters, CancellationToken cancellationToken)
+    {
+        var engine = Registered(parameters.Id).Engine;
+        await using var connection = await OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
+        var (_, keys, types) = await ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
+        return new CommitPreviewResult([.. Statements(engine, parameters, keys, types).Select(s => s.Inline(engine))], engine.Transactional);
+    }
+
+    /// <summary>A commit's statement: its text with placeholders, and their values in order.</summary>
+    internal sealed record Statement(string Kind, string Text, List<(string Name, object Value)> Parameters, List<string> Placeholders)
+    {
+        /// <summary>The text with each placeholder replaced by its value as a literal.</summary>
+        public string Inline(DbEngine engine)
+        {
+            var text = new System.Text.StringBuilder();
+            var at = 0;
+            for (var i = 0; i < Placeholders.Count; i++)
+            {
+                var found = Text.IndexOf(Placeholders[i], at, StringComparison.Ordinal);
+                text.Append(Text, at, found - at).Append(engine.Literal(Parameters[i].Value));
+                at = found + Placeholders[i].Length;
+            }
+
+            return text.Append(Text, at, Text.Length - at).ToString();
+        }
+    }
+
+    internal static List<Statement> Statements(DbEngine engine, CommitParams parameters, IReadOnlyList<string> keys, Dictionary<string, Type> types)
+    {
+        var statements = new List<Statement>();
+        foreach (var change in parameters.Changes)
+        {
+            var values = new List<(string Name, object Value)>();
+            var placeholders = new List<string>();
+            string Add(string column, string? value)
+            {
+                var placeholder = engine.Parameter(values.Count);
+                values.Add((engine.ParameterName(values.Count), Values.Parse(value, types.GetValueOrDefault(column) ?? typeof(string))));
+                placeholders.Add(placeholder);
+                return placeholder;
             }
 
             string Where()
             {
-                if (keys.Length == 0 || change.Key is null)
+                if (keys.Count == 0 || change.Key is null)
                 {
                     throw new NotSupportedException("The table has no primary key, so its rows can't be identified for edits.");
                 }
@@ -247,39 +310,30 @@ internal sealed class DataServer : IAsyncDisposable
                     : engine.Quote(k) + " IS NULL"));
             }
 
+            string text;
             switch (change.Kind)
             {
                 case RowChangeKinds.Insert:
-                    var values = change.Values ?? [];
-                    command.CommandText = values.Count == 0
-                        ? $"INSERT INTO {engine.Qualified(parameters.Table)} DEFAULT VALUES"
-                        : $"INSERT INTO {engine.Qualified(parameters.Table)} ({string.Join(", ", values.Keys.Select(engine.Quote))}) VALUES ({string.Join(", ", values.Select(v => Add(v.Key, v.Value)))})";
+                    var inserted = change.Values ?? [];
+                    text = engine.Insert(parameters.Table, [.. inserted.Keys], [.. inserted.Select(v => Add(v.Key, v.Value))]);
                     break;
                 case RowChangeKinds.Update when change.Values is { Count: > 0 } updated:
                     var set = string.Join(", ", updated.Select(v => engine.Quote(v.Key) + " = " + Add(v.Key, v.Value)));
-                    command.CommandText = $"UPDATE {engine.Qualified(parameters.Table)} SET {set} WHERE {Where()}";
+                    text = engine.Update(parameters.Table, set, Where());
                     break;
                 case RowChangeKinds.Update:
                     continue;
                 case RowChangeKinds.Delete:
-                    command.CommandText = $"DELETE FROM {engine.Qualified(parameters.Table)} WHERE {Where()}";
+                    text = engine.Delete(parameters.Table, Where());
                     break;
                 default:
                     throw new ArgumentException($"Unknown change '{change.Kind}'.");
             }
 
-            var count = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            if (change.Kind != RowChangeKinds.Insert && count == 0)
-            {
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                throw new JsonRpcHandlerException(DataErrorCodes.Conflict, "A row was changed or deleted by someone else since it was read. Nothing was saved: refresh and edit again.");
-            }
-
-            affected += count;
+            statements.Add(new Statement(change.Kind, text, values, placeholders));
         }
 
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new CommitResult(affected);
+        return statements;
     }
 
     // ------------------------------------------------------------------ queries

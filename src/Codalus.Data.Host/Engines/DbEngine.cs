@@ -18,6 +18,11 @@ internal abstract class DbEngine
         DataEngines.SqlServer => new SqlServerEngine(),
         DataEngines.PostgreSql => new PostgresEngine(),
         DataEngines.MySql => new MySqlEngine(),
+        DataEngines.DuckDb => new DuckDbEngine(),
+        DataEngines.ClickHouse => new ClickHouseEngine(),
+        DataEngines.Redshift => new RedshiftEngine(),
+        DataEngines.Snowflake => new SnowflakeEngine(),
+        DataEngines.Cassandra => new CassandraEngine(),
         _ => throw new ArgumentException($"Unknown database engine '{engine}'."),
     };
 
@@ -60,8 +65,71 @@ internal abstract class DbEngine
         return sql.Append(" LIMIT ").Append(count).Append(" OFFSET ").Append(offset).ToString();
     }
 
-    /// <summary>The parameter placeholder for a name (<c>@p0</c>).</summary>
-    public virtual string Parameter(string name) => "@" + name;
+    /// <summary>The placeholder of a statement's <paramref name="index"/>th parameter, counted from 0 in the text's order (<c>@p0</c>).</summary>
+    public virtual string Parameter(int index) => "@p" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The <see cref="DbParameter.ParameterName"/> of the <paramref name="index"/>th parameter.</summary>
+    public virtual string ParameterName(int index) => Parameter(index);
+
+    /// <summary>The schema a connection starts in, when the engine has schemas (<c>dbo</c>, <c>public</c>).</summary>
+    public virtual string? DefaultSchema => null;
+
+    /// <summary>
+    /// Whether a commit's statements run in one transaction. Without (Cassandra), they apply one by one and the shell
+    /// shows them before they run (D62).
+    /// </summary>
+    public virtual bool Transactional => true;
+
+    /// <summary>Why a table's rows can't be edited on this engine whatever its keys, or null (ClickHouse: keys don't identify rows).</summary>
+    public virtual string? EditsUnsupported => null;
+
+    /// <summary>The <c>COUNT(*)</c> of a table, with the filter.</summary>
+    public virtual string Count(DbTableRef table, string? filter) =>
+        "SELECT COUNT(*) FROM " + Qualified(table) + (filter is { Length: > 0 } ? " WHERE " + filter : string.Empty);
+
+    /// <summary>An insert's statement (Cassandra adds <c>IF NOT EXISTS</c>: its inserts would replace a row with the same key).</summary>
+    public virtual string Insert(DbTableRef table, IReadOnlyList<string> columns, IReadOnlyList<string> values) =>
+        columns.Count == 0
+            ? $"INSERT INTO {Qualified(table)} DEFAULT VALUES"
+            : $"INSERT INTO {Qualified(table)} ({string.Join(", ", columns.Select(Quote))}) VALUES ({string.Join(", ", values)})";
+
+    /// <summary>
+    /// Rows a page's reader skips before the page: 0 where the query has an <c>OFFSET</c>; the offset where the engine
+    /// has none (Cassandra reads from the start and drops them).
+    /// </summary>
+    public virtual int PageSkip(int offset) => 0;
+
+    /// <summary>Lets go of what the engine keeps for a connection string once it's disconnected (pooled connections, clusters).</summary>
+    public virtual Task ReleaseAsync(string connectionString) => Task.CompletedTask;
+
+    /// <summary>The server's version, for the connection's tooltip and the test result.</summary>
+    public virtual Task<string> VersionAsync(DbConnection connection, CancellationToken cancellationToken) => Task.FromResult(connection.ServerVersion);
+
+    /// <summary>An update's or a delete's statement (Cassandra adds <c>IF EXISTS</c>, so a row gone since it was read is a conflict).</summary>
+    public virtual string Update(DbTableRef table, string set, string where) => $"UPDATE {Qualified(table)} SET {set} WHERE {where}";
+
+    /// <inheritdoc cref="Update"/>
+    public virtual string Delete(DbTableRef table, string where) => $"DELETE FROM {Qualified(table)} WHERE {where}";
+
+    /// <summary>A value as a literal of the engine's SQL, for a commit's preview.</summary>
+    public virtual string Literal(object? value) => value switch
+    {
+        null or DBNull => "NULL",
+        bool b => b ? "TRUE" : "FALSE",
+        byte[] bytes => "X'" + Convert.ToHexString(bytes) + "'",
+        string text => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'",
+        sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal => Values.Format(value)!,
+        _ => "'" + (Values.Format(value) ?? string.Empty).Replace("'", "''", StringComparison.Ordinal) + "'",
+    };
+
+    /// <summary>Whether <paramref name="table"/> is a view (its rows are read-only).</summary>
+    public virtual async Task<bool> IsViewAsync(DbConnection connection, DbTableRef table, CancellationToken cancellationToken)
+    {
+        var sql = "SELECT TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = " + Parameter(0) + (table.Schema is { Length: > 0 } ? " AND TABLE_SCHEMA = " + Parameter(1) : string.Empty);
+        var parameters = table.Schema is { Length: > 0 } schema ? new[] { (ParameterName(0), (object)table.Name), (ParameterName(1), schema) } : [(ParameterName(0), table.Name)];
+        var rows = await RowsAsync(connection, sql, cancellationToken, parameters).ConfigureAwait(false);
+        return rows.Count > 0 && Text(rows[0][0]).Contains("VIEW", StringComparison.OrdinalIgnoreCase);
+    }
 
     public abstract Task<DatabasesResult> DatabasesAsync(DbConnection connection, CancellationToken cancellationToken);
 
@@ -79,13 +147,19 @@ internal abstract class DbEngine
     /// <summary>The table's columns, key columns and .NET types, from an empty <c>SELECT</c> with key information.</summary>
     public virtual async Task<(ResultColumn[] Columns, string[] Keys, Dictionary<string, Type> Types)> ShapeAsync(DbConnection connection, DbTableRef table, CancellationToken cancellationToken)
     {
-        await using var command = connection.CreateCommand();
-        command.CommandText = this is SqlServerEngine ? "SELECT TOP (0) * FROM " + Qualified(table) : "SELECT * FROM " + Qualified(table) + " LIMIT 0";
-        await using var reader = await command.ExecuteReaderAsync(System.Data.CommandBehavior.KeyInfo | System.Data.CommandBehavior.SchemaOnly, cancellationToken).ConfigureAwait(false);
         var columns = new List<ResultColumn>();
         var keys = new List<string>();
         var types = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
-        var schema = await reader.GetColumnSchemaAsync(cancellationToken).ConfigureAwait(false);
+        System.Collections.ObjectModel.ReadOnlyCollection<System.Data.Common.DbColumn> schema;
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = EmptySelect(table);
+            var behavior = ReaderKnowsKeys ? System.Data.CommandBehavior.KeyInfo | System.Data.CommandBehavior.SchemaOnly : System.Data.CommandBehavior.SchemaOnly;
+            await using var reader = await command.ExecuteReaderAsync(behavior, cancellationToken).ConfigureAwait(false);
+            schema = await reader.GetColumnSchemaAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        // The reader is closed first: KeysAsync runs its own query on the same connection.
         foreach (var column in schema)
         {
             columns.Add(new ResultColumn(column.ColumnName, column.DataTypeName ?? column.DataType?.Name ?? "?", column.AllowDBNull));
@@ -96,8 +170,22 @@ internal abstract class DbEngine
             }
         }
 
+        if (keys.Count == 0)
+        {
+            keys.AddRange(await KeysAsync(connection, table, cancellationToken).ConfigureAwait(false));
+        }
+
         return ([.. columns], [.. keys], types);
     }
+
+    /// <summary>Whether the provider's reader reports key columns (<c>KeyInfo</c>); else <see cref="KeysAsync"/> does.</summary>
+    protected virtual bool ReaderKnowsKeys => true;
+
+    /// <summary>A query that returns the table's columns and no rows.</summary>
+    protected virtual string EmptySelect(DbTableRef table) => "SELECT * FROM " + Qualified(table) + " LIMIT 0";
+
+    /// <summary>The primary key's columns from the catalog, for providers whose readers don't report keys.</summary>
+    protected virtual Task<string[]> KeysAsync(DbConnection connection, DbTableRef table, CancellationToken cancellationToken) => Task.FromResult<string[]>([]);
 
     /// <summary>The .NET type a column's values are converted to before they are sent (edits and imports).</summary>
     public virtual Type ValueType(System.Data.Common.DbColumn column) => column.DataType ?? typeof(string);

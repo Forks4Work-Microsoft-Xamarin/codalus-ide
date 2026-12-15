@@ -29,6 +29,10 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="DuckDB.NET.Data.Full" />
+    <PackageReference Include="ClickHouse.Driver" />
+    <PackageReference Include="Snowflake.Data" />
+    <PackageReference Include="CassandraCSharpDriver" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
   </ItemGroup>
 
@@ -44,4 +48,5 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Codalus.Workbench.Tests" />
   </ItemGroup>
+  <Import Project="..\..\eng\duckdb-native.targets" />
 </Project>

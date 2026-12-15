@@ -299,6 +299,17 @@ public sealed class DataHostTests : IAsyncLifetime
         Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.DuckDb, "Data Source=shop.duckdb")));
         Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.Cassandra, "Contact Points=db")));
         Assert.True(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.ClickHouse, "Host=db;Username=app")));
+
+        // A URL's password is in its user part (MongoDB, Redis), escaped; Redis's password-only URL keeps its user, "default".
+        Assert.Equal(("mongodb://app@mongo.internal/shop?authSource=admin", "p@ss:word"), DataService.SplitPassword("mongodb://app:p%40ss%3Aword@mongo.internal/shop?authSource=admin"));
+        Assert.Equal("mongodb://app:p%40ss%3Aword@mongo.internal/shop", DataService.WithPassword("mongodb://app@mongo.internal/shop", "p@ss:word"));
+        Assert.Equal(("redis://default@cache.internal:6379/0", "secret"), DataService.SplitPassword("redis://:secret@cache.internal:6379/0"));
+        Assert.Equal(("mongodb://mongo.internal/shop", null), DataService.SplitPassword("mongodb://mongo.internal/shop"));
+        Assert.True(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.MongoDb, "mongodb://app@mongo.internal/shop")));
+        Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.MongoDb, "mongodb://mongo.internal/shop")));
+        Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.MongoDb, "mongodb://CN=app@mongo.internal/?authMechanism=MONGODB-X509")));
+        Assert.True(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.Redis, "redis://default@cache.internal")));
+        Assert.True(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.Redis, "Host=cache.internal;User=default")));
     }
 
     [Fact]

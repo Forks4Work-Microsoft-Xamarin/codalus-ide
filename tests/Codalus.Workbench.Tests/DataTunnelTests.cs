@@ -118,6 +118,23 @@ public sealed class DataTunnelTests : IAsyncLifetime
         Assert.Equal("127.0.0.1", cassandra["contact points"]);
         Assert.Equal("20126", cassandra["port"]);
         Assert.Equal("shop", cassandra["keyspace"]);
+
+        // A MongoDB URL's server, its user and options kept, talks to the one server at the tunnel's end.
+        Assert.Equal(new DatabaseEndpoint("mongo.internal", 27018), DatabaseEndpoints.Read(DatabaseEngines.MongoDb, "mongodb://app@mongo.internal:27018/shop?authSource=admin"));
+        Assert.Equal(new DatabaseEndpoint("mongo.internal", 27017), DatabaseEndpoints.Read(DatabaseEngines.MongoDb, "mongodb://mongo.internal"));
+        Assert.Equal("mongodb://app@127.0.0.1:20127/shop?authSource=admin&directConnection=true",
+            DatabaseEndpoints.Through(DatabaseEngines.MongoDb, "mongodb://app@mongo.internal:27018/shop?authSource=admin", 20127, new DatabaseEndpoint("mongo.internal", 27018)));
+        Assert.Equal("mongodb://127.0.0.1:20127/?directConnection=true", DatabaseEndpoints.Through(DatabaseEngines.MongoDb, "mongodb://mongo.internal", 20127, new DatabaseEndpoint("mongo.internal", 27017)));
+        Assert.Contains("DNS", Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.MongoDb, "mongodb+srv://cluster0.example.net/shop")).Message, StringComparison.Ordinal);
+        Assert.Throws<DataTunnelException>(() => DatabaseEndpoints.Read(DatabaseEngines.MongoDb, "mongodb://a.internal,b.internal/shop?replicaSet=rs0"));
+
+        // Redis: the form's keywords, or a URL.
+        Assert.Equal(new DatabaseEndpoint("cache.internal", 6379), DatabaseEndpoints.Read(DatabaseEngines.Redis, "Host=cache.internal;User=default"));
+        var redis = Keys(DatabaseEndpoints.Through(DatabaseEngines.Redis, "Host=cache.internal;Port=6380;Database=2", 20128, new DatabaseEndpoint("cache.internal", 6380)));
+        Assert.Equal("127.0.0.1", redis["host"]);
+        Assert.Equal("20128", redis["port"]);
+        Assert.Equal("2", redis["database"]);
+        Assert.Equal("rediss://default@127.0.0.1:20128/2", DatabaseEndpoints.Through(DatabaseEngines.Redis, "rediss://default@cache.internal:6380/2", 20128, new DatabaseEndpoint("cache.internal", 6380)));
     }
 
     [Fact]

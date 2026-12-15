@@ -511,6 +511,119 @@ public sealed class ContainerEngineTests : IAsyncLifetime
         Assert.Equal(1, (await _data.CountAsync(new CountParams("db", null, table, "{ price: 20 }"), Timeout())).Count);
     }
 
+    [Fact]
+    public async Task Redis()
+    {
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/redis:7.4-alpine", 6379, [], ["redis-server", "--requirepass", Password]);
+        var connectionString = $"Host=127.0.0.1;Port={server.Port};User=default;Password={Password}";
+        await server.WaitAsync(_data, DataEngines.Redis, connectionString);
+        await _data.SaveAsync(new DataConnection("db", "db", DataEngines.Redis, connectionString), null, Timeout());
+        Assert.DoesNotContain(Password, _data.Find("db")!.ConnectionString, StringComparison.Ordinal);
+        var created = await _data.ExecuteAsync(new ExecuteParams("db", """
+            # a key of each type
+            SET greeting "hello world"
+            HSET user:1 name Ada lang en
+            RPUSH queue a b c
+            SADD tags red blue
+            ZADD scores 1 ann 2 bob
+            XADD events * kind login
+            SET temp x EX 100
+            """), Timeout());
+        Assert.DoesNotContain(created.Messages, m => m.Kind == "error");
+
+        // The databases, with their keys.
+        var databases = await _data.DatabasesAsync("db", Timeout());
+        Assert.Equal(16, databases.Databases.Length);
+        Assert.Equal("db0", databases.Databases[0]);
+        Assert.Equal(7, databases.Counts![0]);
+
+        // Keys a page at a time, with their types and times to live.
+        var users = await _data.KeysAsync(new KeysParams("db", null, "user:*", "0"), Timeout());
+        var all = new List<KeyInfo>(users.Keys);
+        Assert.Contains(all, k => k is { Key: "user:1", Type: KeyTypes.Hash, Ttl: null });
+        all.Clear();
+        var cursor = "0";
+        do
+        {
+            var page = await _data.KeysAsync(new KeysParams("db", null, "*", cursor, Count: 2), Timeout());
+            all.AddRange(page.Keys);
+            cursor = page.Cursor;
+        }
+        while (cursor != "0");
+        Assert.Equal(["events", "greeting", "queue", "scores", "tags", "temp", "user:1"], all.Select(k => k.Key).Distinct().Order(StringComparer.Ordinal));
+        Assert.InRange(all.First(k => k.Key == "temp").Ttl!.Value, 90, 100);
+
+        // Values by type.
+        async Task<KeyValueResult> Value(string key) => await _data.KeyValueAsync(new KeyValueParams("db", null, key), Timeout());
+        Assert.Equal("hello world", (await Value("greeting")).Text);
+        Assert.Equal([("lang", "en"), ("name", "Ada")], (await Value("user:1")).Entries!.Select(e => (e.Field, e.Value)));
+        Assert.Equal(["a", "b", "c"], (await Value("queue")).Entries!.Select(e => e.Value));
+        Assert.Equal([("ann", 1.0), ("bob", 2.0)], (await Value("scores")).Entries!.Select(e => (e.Value, e.Score!.Value)));
+        var events = await Value("events");
+        Assert.True(events.ReadOnly);
+        Assert.Equal("{\"kind\": \"login\"}", Assert.Single(events.Entries!).Value);
+        Assert.Null((await Value("nothing")).Type);
+
+        // Edits: shown first as the commands they are, then sent in one MULTI/EXEC.
+        KeyEdit[] edits =
+        [
+            new(KeyEditKinds.SetField, "user:1", Field: "name", Value: "Ada Lovelace"),
+            new(KeyEditKinds.RemoveIndex, "queue", Index: 1, Value: "b"),
+            new(KeyEditKinds.AddMember, "scores", Value: "cat", Score: 3),
+            new(KeyEditKinds.RemoveMember, "tags", Value: "red", Type: KeyTypes.Set),
+            new(KeyEditKinds.SetString, "greeting", Value: "hi"),
+            new(KeyEditKinds.Expire, "greeting", Ttl: 60),
+            new(KeyEditKinds.Rename, "temp", NewKey: "temp2"),
+            new(KeyEditKinds.Create, "new:1", Field: "f", Value: "v", Type: KeyTypes.Hash),
+        ];
+        var preview = await _data.KeyCommitPreviewAsync(new KeyCommitParams("db", null, edits), Timeout());
+        Assert.Equal("HSET user:1 name \"Ada Lovelace\"", preview.Commands[0]);
+        Assert.StartsWith("LSET queue 1 __codalus_removed__", preview.Commands[1], StringComparison.Ordinal);
+        Assert.StartsWith("LREM queue 1 __codalus_removed__", preview.Commands[2], StringComparison.Ordinal);
+        Assert.Equal("SET greeting hi KEEPTTL", preview.Commands[5]);
+        Assert.Equal(8, (await _data.KeyCommitAsync(new KeyCommitParams("db", null, edits), Timeout())).Applied);
+        Assert.Equal("Ada Lovelace", (await Value("user:1")).Entries!.Single(e => e.Field == "name").Value);
+        Assert.Equal(["a", "c"], (await Value("queue")).Entries!.Select(e => e.Value));
+        Assert.Equal(["ann", "bob", "cat"], (await Value("scores")).Entries!.Select(e => e.Value));
+        Assert.Equal(["blue"], (await Value("tags")).Entries!.Select(e => e.Value));
+        var greeting = await Value("greeting");
+        Assert.Equal("hi", greeting.Text);
+        Assert.InRange(greeting.Ttl!.Value, 50, 60);
+        Assert.Null((await Value("temp")).Type);
+        Assert.Equal("x", (await Value("temp2")).Text);
+        Assert.Equal(KeyTypes.Hash, (await Value("new:1")).Type);
+
+        // A command that fails doesn't take back the others (Redis has no rollback): the error says which.
+        KeyEdit[] partly = [new(KeyEditKinds.SetIndex, "queue", Index: 99, Value: "z"), new(KeyEditKinds.Append, "queue", Value: "d")];
+        var failed = await Assert.ThrowsAsync<JsonRpcRemoteException>(() => _data.KeyCommitAsync(new KeyCommitParams("db", null, partly), Timeout()));
+        Assert.Contains("LSET queue 99 z", failed.Message, StringComparison.Ordinal);
+        Assert.Equal(["a", "c", "d"], (await Value("queue")).Entries!.Select(e => e.Value));
+
+        // The query editor: a command a line, replies as rows.
+        var hash = await _data.ExecuteAsync(new ExecuteParams("db", "HGETALL user:1", Session: "s"), Timeout());
+        Assert.Equal(["field", "value"], hash.ResultSets[0].Columns.Select(c => c.Name));
+        Assert.Contains(hash.ResultSets[0].Rows, r => r[0] == "name" && r[1] == "Ada Lovelace");
+        var scan = await _data.ExecuteAsync(new ExecuteParams("db", "SCAN 0 MATCH user:* COUNT 100", Session: "s"), Timeout());
+        Assert.Equal(["value", "next cursor"], scan.ResultSets[0].Columns.Select(c => c.Name));
+        Assert.Null((await _data.ExecuteAsync(new ExecuteParams("db", "GET nothing", Session: "s"), Timeout())).ResultSets[0].Rows[0][0]);
+        var wrong = await _data.ExecuteAsync(new ExecuteParams("db", "LPUSH greeting x", Session: "s"), Timeout());
+        Assert.Contains(wrong.Messages, m => m.Kind == "error" && m.Text.Contains("WRONGTYPE", StringComparison.Ordinal));
+        var select = await _data.ExecuteAsync(new ExecuteParams("db", "SELECT 2", Session: "s"), Timeout());
+        Assert.Contains(select.Messages, m => m.Kind == "error" && m.Text.Contains("toolbar", StringComparison.Ordinal));
+        var other = await _data.ExecuteAsync(new ExecuteParams("db", "DBSIZE", Database: "db3", Session: "s3"), Timeout());
+        Assert.Equal("0", other.ResultSets[0].Rows[0][0]);
+
+        // A blocking command, cancelled: its connection ends, and the next command connects again.
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var watch = Stopwatch.StartNew();
+        var run = _data.ExecuteAsync(new ExecuteParams("db", "BLPOP nothing 60", Session: "slow"), cancellation.Token);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"Cancel took {watch.Elapsed}.");
+        Assert.Equal("PONG", (await _data.ExecuteAsync(new ExecuteParams("db", "PING", Session: "slow"), Timeout())).ResultSets[0].Rows[0][0]);
+    }
+
     private Task ExerciseMySqlAsync(string connectionString) => ExerciseAsync(DataEngines.MySql, connectionString, """
         CREATE TABLE categories (id int PRIMARY KEY, name varchar(50) NOT NULL);
         CREATE TABLE products (id int AUTO_INCREMENT PRIMARY KEY, name varchar(100) NOT NULL, category_id int NOT NULL, price decimal(10,2), UNIQUE KEY ix_products_name (name), CONSTRAINT fk_category FOREIGN KEY (category_id) REFERENCES categories (id));

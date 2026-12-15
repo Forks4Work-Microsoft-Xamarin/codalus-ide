@@ -24,6 +24,7 @@ internal abstract class DbEngine
         DataEngines.Snowflake => new SnowflakeEngine(),
         DataEngines.Cassandra => new CassandraEngine(),
         DataEngines.MongoDb => new MongoEngine(),
+        DataEngines.Redis => new RedisEngine(),
         _ => throw new ArgumentException($"Unknown database engine '{engine}'."),
     };
 

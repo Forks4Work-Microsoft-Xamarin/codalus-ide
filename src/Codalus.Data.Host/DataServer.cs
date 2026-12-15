@@ -45,6 +45,10 @@ internal sealed class DataServer : IAsyncDisposable
         _connection.OnRequest(DataMethods.CloseSession, json.SessionParams, json.DataEmpty, (p, _) => Guard(() => CloseSessionAsync(p.Id, p.Session)));
         _connection.OnRequest(DataMethods.Export, json.ExportParams, json.TransferResult, (p, ct) => Guard(() => Transfer.ExportAsync(this, p, ct)));
         _connection.OnRequest(DataMethods.Import, json.ImportParams, json.TransferResult, (p, ct) => Guard(() => Transfer.ImportAsync(this, p, ct)));
+        _connection.OnRequest(DataMethods.Keys, json.KeysParams, json.KeysResult, (p, ct) => Guard(() => WithConnectionAsync(p.Id, p.Database, (_, c) => RedisEngine.KeysAsync(Redis(c), p, ct), ct)));
+        _connection.OnRequest(DataMethods.KeyValue, json.KeyValueParams, json.KeyValueResult, (p, ct) => Guard(() => WithConnectionAsync(p.Id, p.Database, (_, c) => RedisEngine.ValueAsync(Redis(c), p, ct), ct)));
+        _connection.OnRequest(DataMethods.KeyCommit, json.KeyCommitParams, json.KeyCommitResult, (p, ct) => Guard(() => WithConnectionAsync(p.Id, p.Database, (_, c) => RedisEngine.CommitAsync(Redis(c), p, ct), ct)));
+        _connection.OnRequest(DataMethods.KeyCommitPreview, json.KeyCommitParams, json.KeyCommitResult, (p, _) => Guard(() => Task.FromResult(new KeyCommitResult([.. RedisEngine.Commands(p.Edits).Select(RedisCommandLine.Join)], 0))));
         _connection.OnRequest(DataMethods.Shutdown, (_, _) => Task.FromResult<JsonElement?>(null));
         _connection.OnNotification(DataMethods.Exit, json.DataEmpty, _ => _exit.TrySetResult());
     }
@@ -138,6 +142,10 @@ internal sealed class DataServer : IAsyncDisposable
         var (engine, connectionString) = Registered(id);
         return await engine.OpenAsync(connectionString, database, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>A key-value engine's connection: the keys' methods are Redis's only.</summary>
+    private static RedisConnection Redis(DbConnection connection) =>
+        connection as RedisConnection ?? throw new NotSupportedException("Keys are a Redis connection's: this engine has tables.");
 
     private async Task<T> WithConnectionAsync<T>(string id, string? database, Func<DbEngine, DbConnection, Task<T>> action, CancellationToken cancellationToken)
     {

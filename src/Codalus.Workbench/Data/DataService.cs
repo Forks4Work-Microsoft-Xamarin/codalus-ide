@@ -529,6 +529,22 @@ public sealed class DataService : IAsyncDisposable
     public Task<CountResult> CountAsync(CountParams parameters, CancellationToken cancellationToken) =>
         RequestAsync(parameters.Id, DataMethods.Count, parameters, Json.CountParams, Json.CountResult, cancellationToken);
 
+    /// <summary>A page of a Redis database's keys that match a pattern (ADR 0131).</summary>
+    public Task<KeysResult> KeysAsync(KeysParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.Keys, parameters, Json.KeysParams, Json.KeysResult, cancellationToken);
+
+    /// <summary>A Redis key's value, by its type.</summary>
+    public Task<KeyValueResult> KeyValueAsync(KeyValueParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.KeyValue, parameters, Json.KeyValueParams, Json.KeyValueResult, cancellationToken);
+
+    /// <summary>Edits to Redis keys, sent in one MULTI/EXEC.</summary>
+    public Task<KeyCommitResult> KeyCommitAsync(KeyCommitParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.KeyCommit, parameters, Json.KeyCommitParams, Json.KeyCommitResult, cancellationToken);
+
+    /// <summary>The commands <see cref="KeyCommitAsync"/> would send.</summary>
+    public Task<KeyCommitResult> KeyCommitPreviewAsync(KeyCommitParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.KeyCommitPreview, parameters, Json.KeyCommitParams, Json.KeyCommitResult, cancellationToken);
+
     public Task<CommitResult> CommitAsync(CommitParams parameters, CancellationToken cancellationToken) =>
         RequestAsync(parameters.Id, DataMethods.Commit, parameters, Json.CommitParams, Json.CommitResult, cancellationToken);
 

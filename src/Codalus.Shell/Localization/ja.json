@@ -5972,6 +5972,7 @@
   "msg.profilingHeap.objectAccessibleName": "{0} {1}: {2}、{3} を存続",
   "msg.profilingHeap.pathAccessibleName": "{0}: {1}",
   "msg.profilingHeap.pathTitle": "パス {0}: {2} まで {1} ステップ",
+  "msg.profilingHeap.pathTitleOneStep": "パス {0}: {1} まで 1 ステップ",
   "msg.profilingHeap.pathsSummary": "{0} {1}: ルートへの最短パス ({3} 個の参照元のうち {2} 個を経由、各参照元には下のオブジェクトを保持するフィールドを表示)",
   "msg.profilingHeap.pathsSummaryNoFields": "{0} {1}: ルートへの最短パス ({3} 個の参照元のうち {2} 個を経由。ダンプのパスではフィールドも表示されます)",
   "msg.profilingHeap.readingDump": "完全なダンプのヒープを読み取っています…",

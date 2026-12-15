@@ -277,6 +277,7 @@ public sealed partial class ProfilingReportViewModel
     private HeapSnapshotRow? _selectedSnapshot;
     private HeapBaselineChoice? _selectedBaseline;
     private HeapTypeRow? _selectedHeapType;
+    private bool _reloadingHeapTypes;
     private string _heapSearch = string.Empty;
     private string? _heapSummary;
     private string? _threadsSummary;
@@ -945,6 +946,13 @@ public sealed partial class ProfilingReportViewModel
         get => _selectedHeapType;
         set
         {
+            // The list being read again: its control drops the selection with the rows it cleared (a null set); the
+            // reload keeps the type selected itself (LoadHeapTypesAsync).
+            if (_reloadingHeapTypes && value is null)
+            {
+                return;
+            }
+
             if (SetField(ref _selectedHeapType, value))
             {
                 HeapPaths.Clear();
@@ -1039,19 +1047,28 @@ public sealed partial class ProfilingReportViewModel
             var baseline = _selectedBaseline?.Snapshot;
             var byRetained = baseline is null && _sortByRetained && row.Snapshot.Analyzed;
             var result = await row.Snapshot.TypesAsync(baseline?.Snapshot, _heapSearch.Length == 0 ? null : _heapSearch, 0, Page, byRetained, _refresh.Token).ConfigureAwait(true);
-            // The selected type stays selected, with its referrers, when the list is read again: the analysis reads it
-            // again with retained sizes when it ends, which cleared the referrers of a type picked while it ran.
+            // The selected type stays selected, with its referrers, objects and paths, when the list is read again:
+            // the analysis reads it again with retained sizes when it ends, and the rendered list's selection, dropped
+            // with its rows, cleared the referrers of a type picked while it ran (the smoke test's profiler.memory).
             var selected = _selectedHeapType?.Type;
-            HeapTypes.Clear();
             HeapTypeRow? kept = null;
-            foreach (var type in result.Types)
+            _reloadingHeapTypes = true;
+            try
             {
-                var added = new HeapTypeRow(type);
-                HeapTypes.Add(added);
-                if (selected is not null && type.Id == selected.Id && type.Name == selected.Name)
+                HeapTypes.Clear();
+                foreach (var type in result.Types)
                 {
-                    kept = added;
+                    var added = new HeapTypeRow(type);
+                    HeapTypes.Add(added);
+                    if (selected is not null && type.Id == selected.Id && type.Name == selected.Name)
+                    {
+                        kept = added;
+                    }
                 }
+            }
+            finally
+            {
+                _reloadingHeapTypes = false;
             }
 
             HeapSummary = baseline is null
@@ -1059,9 +1076,12 @@ public sealed partial class ProfilingReportViewModel
                 : Localizer.Format("msg.profilingToolViewModels.heapSummaryChanges", "Snapshot {0}: {1:N0} objects, {2}; changes since snapshot {3}, the most growth first", row.Number, result.Objects, DumpHeapRow.Bytes(result.Bytes), baseline.Number);
             if (kept is not null)
             {
-                _selectedHeapType = kept;
+                _selectedHeapType = kept; // the same type: its referrers stand, and its objects and paths once listed
                 OnPropertyChanged(nameof(SelectedHeapType));
-                await LoadHeapObjectsAsync().ConfigureAwait(true);
+                if (HeapObjects.Count == 0 || baseline is not null)
+                {
+                    await LoadHeapObjectsAsync().ConfigureAwait(true); // listed once analyzed, without a baseline
+                }
             }
             else
             {

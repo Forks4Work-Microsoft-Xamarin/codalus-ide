@@ -5972,6 +5972,7 @@
   "msg.profilingHeap.objectAccessibleName": "{0} {1}：{2}，使 {3} 保持活动",
   "msg.profilingHeap.pathAccessibleName": "{0}：{1}",
   "msg.profilingHeap.pathTitle": "路径 {0}：到 {2} 共 {1} 步",
+  "msg.profilingHeap.pathTitleOneStep": "路径 {0}：到 {1} 共 1 步",
   "msg.profilingHeap.pathsSummary": "{0} {1}：到根的最短路径，经过其 {3} 个引用方中的 {2} 个，每个引用方都显示持有下方对象的字段",
   "msg.profilingHeap.pathsSummaryNoFields": "{0} {1}：到根的最短路径，经过其 {3} 个引用方中的 {2} 个（转储的路径还会显示字段）",
   "msg.profilingHeap.readingDump": "正在读取完整转储的堆…",

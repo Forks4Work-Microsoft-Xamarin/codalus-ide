@@ -5972,6 +5972,7 @@
   "msg.profilingHeap.objectAccessibleName": "{0} {1}: {2}, mantém {3} vivos",
   "msg.profilingHeap.pathAccessibleName": "{0}: {1}",
   "msg.profilingHeap.pathTitle": "Caminho {0}: {1} etapas até {2}",
+  "msg.profilingHeap.pathTitleOneStep": "Caminho {0}: 1 etapa até {1}",
   "msg.profilingHeap.pathsSummary": "{0} {1}: seus caminhos mais curtos até as raízes, por {2} de seus {3} referenciadores, cada referenciador com o campo que mantém o objeto abaixo dele",
   "msg.profilingHeap.pathsSummaryNoFields": "{0} {1}: seus caminhos mais curtos até as raízes, por {2} de seus {3} referenciadores (os caminhos de um despejo também nomeiam os campos)",
   "msg.profilingHeap.readingDump": "Lendo o heap do despejo completo…",

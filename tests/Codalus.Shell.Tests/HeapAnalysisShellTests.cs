@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia.Headless.XUnit;
 using Codalus.Shell.ViewModels;
 using Codalus.Workbench.Settings;
@@ -49,6 +50,17 @@ public sealed class HeapAnalysisShellTests
             Assert.All(report.HeapPaths, p => Assert.Equal("↑ " + p.Path.Root, p.Steps[^1]));
             Assert.Contains("a dump's paths also name the fields", report.PathsSummary, StringComparison.Ordinal);
 
+            // The list read again (the analysis does it when it ends, as a search does): the rendered list drops its
+            // selection with its rows, which cleared the referrers of a type picked while the analysis ran (the smoke
+            // test's profiler.memory, 2026-12-15). The type, its referrers, its object and its paths stay.
+            var selectedObject = report.SelectedHeapObject;
+            await report.LoadHeapTypesAsync();
+            Assert.Equal("Order", report.SelectedHeapType?.Name);
+            Assert.Contains(report.SelectedHeapType, report.HeapTypes);
+            Assert.NotEmpty(report.Referrers);
+            Assert.Same(selectedObject, report.SelectedHeapObject);
+            Assert.Equal(2, report.HeapPaths.Count);
+
             // The dominator tree: the event's handlers on top, then what they alone keep alive.
             report.ShowDominators = true;
             Assert.Equal(0, report.PathsRow);
@@ -60,6 +72,13 @@ public sealed class HeapAnalysisShellTests
             await ShellFixture.PumpUntil(() => top.Children.Count > 0 && top.Children[0].Object is not null);
             report.SelectedDominator = top;
             await ShellFixture.PumpUntil(() => report.HeapPaths.Count > 0 && report.HeapPaths[0].Path.Steps[0].Object.Id == top.Object!.Id);
+
+            // A root that holds the object itself is a path of one step through no referrer: the summary counts only
+            // the paths through referrers ("through 3 of its 2 referrers" before, the smoke test's dominator tree).
+            Assert.All(report.HeapPaths, p => Assert.Contains(p.Path.Steps.Count == 1 ? ": 1 step to " : " steps to ", p.Title, StringComparison.Ordinal));
+            var counts = System.Text.RegularExpressions.Regex.Match(report.PathsSummary!, @"through (\d+) of its (\d+) referrers");
+            Assert.True(counts.Success, report.PathsSummary);
+            Assert.InRange(int.Parse(counts.Groups[1].Value, CultureInfo.InvariantCulture), 0, int.Parse(counts.Groups[2].Value, CultureInfo.InvariantCulture));
         }
         finally
         {

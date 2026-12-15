@@ -93,7 +93,9 @@ public sealed class HeapDominatorNodeViewModel : ObservableObject
 /// <summary>One of an object's shortest paths to a root: the object, each referrer up with the field that holds the one below, the root.</summary>
 public sealed record HeapPathRow(int Number, HeapPath Path)
 {
-    public string Title => Localizer.Format("msg.profilingHeap.pathTitle", "Path {0}: {1} steps to {2}", Number, Path.Steps.Count, Path.Root);
+    public string Title => Path.Steps.Count == 1
+        ? Localizer.Format("msg.profilingHeap.pathTitleOneStep", "Path {0}: 1 step to {1}", Number, Path.Root)
+        : Localizer.Format("msg.profilingHeap.pathTitle", "Path {0}: {1} steps to {2}", Number, Path.Steps.Count, Path.Root);
 
     /// <summary>The steps from the object up: each referrer named with the field that holds the object below it (a dump's).</summary>
     public IReadOnlyList<string> Steps =>
@@ -378,11 +380,13 @@ public sealed partial class ProfilingReportViewModel
                 HeapPaths.Add(new HeapPathRow(i + 1, result.Paths[i]));
             }
 
+            // A root may hold the object itself: that path goes through no referrer.
+            var throughReferrers = result.Paths.Count(p => p.Steps.Count > 1);
             PathsSummary = result.Paths.Count == 0
                 ? Localizer.Format("msg.profilingHeap.noPath", "{0} {1} isn't reachable from a root: the next collection frees it.", obj.TypeName, obj.Address)
                 : row.Snapshot.Summary.FieldNames
-                    ? Localizer.Format("msg.profilingHeap.pathsSummary", "{0} {1}: its shortest paths to roots, through {2} of its {3} referrers, each referrer with the field that holds the object below it", obj.TypeName, obj.Address, result.Paths.Count, result.Referrers)
-                    : Localizer.Format("msg.profilingHeap.pathsSummaryNoFields", "{0} {1}: its shortest paths to roots, through {2} of its {3} referrers (a dump's paths also name the fields)", obj.TypeName, obj.Address, result.Paths.Count, result.Referrers);
+                    ? Localizer.Format("msg.profilingHeap.pathsSummary", "{0} {1}: its shortest paths to roots, through {2} of its {3} referrers, each referrer with the field that holds the object below it", obj.TypeName, obj.Address, throughReferrers, result.Referrers)
+                    : Localizer.Format("msg.profilingHeap.pathsSummaryNoFields", "{0} {1}: its shortest paths to roots, through {2} of its {3} referrers (a dump's paths also name the fields)", obj.TypeName, obj.Address, throughReferrers, result.Referrers);
         }
         catch (Exception ex) when (ex is InvalidOperationException or JsonRpcRemoteException or JsonRpcConnectionLostException or OperationCanceledException)
         {

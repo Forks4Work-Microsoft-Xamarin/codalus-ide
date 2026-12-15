@@ -5972,6 +5972,7 @@
   "msg.profilingHeap.objectAccessibleName": "{0} {1}: {2}, keeps {3} alive",
   "msg.profilingHeap.pathAccessibleName": "{0}: {1}",
   "msg.profilingHeap.pathTitle": "Path {0}: {1} steps to {2}",
+  "msg.profilingHeap.pathTitleOneStep": "Path {0}: 1 step to {1}",
   "msg.profilingHeap.pathsSummary": "{0} {1}: its shortest paths to roots, through {2} of its {3} referrers, each referrer with the field that holds the object below it",
   "msg.profilingHeap.pathsSummaryNoFields": "{0} {1}: its shortest paths to roots, through {2} of its {3} referrers (a dump's paths also name the fields)",
   "msg.profilingHeap.readingDump": "Reading the full dump's heap…",

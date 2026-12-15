@@ -5972,6 +5972,7 @@
   "msg.profilingHeap.objectAccessibleName": "{0} {1}: {2}, mantiene attivi {3}",
   "msg.profilingHeap.pathAccessibleName": "{0}: {1}",
   "msg.profilingHeap.pathTitle": "Percorso {0}: {1} passaggi fino a {2}",
+  "msg.profilingHeap.pathTitleOneStep": "Percorso {0}: 1 passaggio fino a {1}",
   "msg.profilingHeap.pathsSummary": "{0} {1}: i suoi percorsi più brevi verso le radici, attraverso {2} dei suoi {3} referenti, ognuno con il campo che contiene l'oggetto sottostante",
   "msg.profilingHeap.pathsSummaryNoFields": "{0} {1}: i suoi percorsi più brevi verso le radici, attraverso {2} dei suoi {3} referenti (i percorsi di un dump indicano anche i campi)",
   "msg.profilingHeap.readingDump": "Lettura dell'heap del dump completo…",

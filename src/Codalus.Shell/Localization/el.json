@@ -5972,6 +5972,7 @@
   "msg.profilingHeap.objectAccessibleName": "{0} {1}: {2}, κρατά ζωντανά {3}",
   "msg.profilingHeap.pathAccessibleName": "{0}: {1}",
   "msg.profilingHeap.pathTitle": "Διαδρομή {0}: {1} βήματα έως {2}",
+  "msg.profilingHeap.pathTitleOneStep": "Διαδρομή {0}: 1 βήμα έως {1}",
   "msg.profilingHeap.pathsSummary": "{0} {1}: οι συντομότερες διαδρομές του προς τις ρίζες, μέσω {2} από τους {3} αναφέροντές του, ο καθένας με το πεδίο που κρατά το αντικείμενο από κάτω",
   "msg.profilingHeap.pathsSummaryNoFields": "{0} {1}: οι συντομότερες διαδρομές του προς τις ρίζες, μέσω {2} από τους {3} αναφέροντές του (οι διαδρομές ενός dump ονομάζουν και τα πεδία)",
   "msg.profilingHeap.readingDump": "Ανάγνωση του σωρού του πλήρους dump…",

@@ -2260,6 +2260,63 @@ internal sealed partial class SmokeTest
 
         private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
+        /// <summary>
+        /// The Intel Mac's full-screen stalls (docs/ci-flakes.md) had the main run loop in <c>kCFRunLoopDefaultMode</c>,
+        /// a common mode, at every sample, the UI thread asleep, and the probe's job not run for a second (run
+        /// 49434897341): either macOS didn't wake the main thread for its dispatch queue, or Avalonia's
+        /// <c>Signaler</c> didn't run the job it was woken for. A block sent straight to the main dispatch queue 100 ms
+        /// into a wait tells them apart: it runs at the next wake whatever Avalonia does. These record which wait's block
+        /// ran last (its probe number, the context) and when.
+        /// </summary>
+        private static long s_mainQueueRanFor;
+        private static long s_mainQueueRanAt;
+
+        [UnmanagedCallersOnly]
+        private static void MainQueueBlockRan(nint probe)
+        {
+            Volatile.Write(ref s_mainQueueRanAt, Stopwatch.GetTimestamp());
+            Volatile.Write(ref s_mainQueueRanFor, probe);
+        }
+
+        private static nint s_mainQueue = -1;
+
+        /// <summary>Sends <see cref="MainQueueBlockRan"/> for <paramref name="probe"/> to the main dispatch queue (macOS); false when it can't.</summary>
+        private static unsafe bool SendToMainQueue(long probe)
+        {
+            if (s_mainQueue == -1)
+            {
+                s_mainQueue = NativeLibrary.TryLoad(LibSystem, out var library) && NativeLibrary.TryGetExport(library, "_dispatch_main_q", out var queue) ? queue : 0;
+            }
+
+            if (s_mainQueue == 0)
+            {
+                return false;
+            }
+
+            dispatch_async_f(s_mainQueue, (nint)probe, &MainQueueBlockRan);
+            return true;
+        }
+
+        /// <summary>What the main dispatch queue's block of a wait did: when it ran, against the probe's answer.</summary>
+        private static string MainQueueReport(long probe, long sentAt, long answeredAt)
+        {
+            if (Volatile.Read(ref s_mainQueueRanFor) != probe)
+            {
+                return "a block sent to the main dispatch queue 100 ms in hadn't run when the probe was answered";
+            }
+
+            var ranAt = Volatile.Read(ref s_mainQueueRanAt);
+            var after = Stopwatch.GetElapsedTime(sentAt, ranAt).TotalMilliseconds;
+            var beforeProbe = answeredAt == 0 ? double.NaN : Stopwatch.GetElapsedTime(ranAt, answeredAt).TotalMilliseconds;
+            return string.Create(CultureInfo.InvariantCulture, $"a block sent to the main dispatch queue 100 ms in ran {after:0} ms later")
+                + (double.IsNaN(beforeProbe) ? string.Empty : string.Create(CultureInfo.InvariantCulture, $", {beforeProbe:0} ms before the probe's job"));
+        }
+
+        private const string LibSystem = "/usr/lib/libSystem.dylib";
+
+        [LibraryImport(LibSystem)]
+        private static unsafe partial void dispatch_async_f(nint queue, nint context, delegate* unmanaged<nint, void> work);
+
         [LibraryImport(CoreFoundation)]
         private static partial nint CFRunLoopGetMain();
 
@@ -2524,6 +2581,8 @@ internal sealed partial class SmokeTest
                 string? stack = null, threads = null;
                 var samples = 0;
                 var macSampled = false;
+                long probeNumber = Volatile.Read(ref _probesSent);
+                long mainQueueSentAt = 0;
                 try
                 {
                     while (!probe.Wait(100))
@@ -2531,6 +2590,11 @@ internal sealed partial class SmokeTest
                         if (_stopped)
                         {
                             return;
+                        }
+
+                        if (samples == 0 && OperatingSystem.IsMacOS() && SendToMainQueue(probeNumber))
+                        {
+                            mainQueueSentAt = Stopwatch.GetTimestamp();
                         }
 
                         jobs ??= new(StringComparer.Ordinal);
@@ -2587,6 +2651,11 @@ internal sealed partial class SmokeTest
                         if (kernel is { Count: > 0 })
                         {
                             _maxJob += "; in the kernel " + string.Join(", ", kernel.OrderByDescending(k => k.Value).Take(3).Select(k => $"{k.Key} {k.Value}×"));
+                        }
+
+                        if (mainQueueSentAt != 0)
+                        {
+                            _maxJob += "; " + MainQueueReport(probeNumber, mainQueueSentAt, Interlocked.Read(ref answered));
                         }
 
                         _maxStack = stack;

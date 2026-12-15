@@ -640,7 +640,8 @@ jobs:
         shell: bash
         run: |
           bash eng/package-components.sh "${{ needs.plan.outputs.version }}" artifacts/components remote-hosts \
-            server-linux-x64 server-linux-arm64 debugger-linux-x64 debugger-linux-arm64 debugger-android-x64 debugger-android-arm64
+            server-linux-x64 server-linux-arm64 debugger-linux-x64 debugger-linux-arm64 debugger-android-x64 debugger-android-arm64 \
+            duckdb-linux-x64 duckdb-linux-arm64 duckdb-osx duckdb-win-x64 duckdb-win-arm64
           (cd artifacts/components && sha256sum codalus-*.tar.gz) > artifacts/components/SHA256SUMS-components.txt
           cat artifacts/components/components.jsonl
       - uses: actions/upload-artifact@v7

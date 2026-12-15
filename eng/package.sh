@@ -101,6 +101,9 @@ names_component() {
     debugger-ios-arm64) [[ "$rid" == osx-* ]] ;;
     debugger-win-x86) [[ "$rid" == win-* ]] ;;
     debugger-win-x64) [ "$rid" = win-arm64 ] ;;
+    # DuckDB's engine for this package's platform only (ADR 0130): macOS has one universal library.
+    duckdb-osx) [[ "$rid" == osx-* ]] ;;
+    duckdb-*) [ "${1#duckdb-}" = "$rid" ] ;;
     *) true ;;
   esac
 }

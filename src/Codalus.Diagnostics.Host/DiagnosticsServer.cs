@@ -88,8 +88,12 @@ internal sealed class DiagnosticsServer : IAsyncDisposable
             _snapshots.TryRemove(p.Snapshot, out _);
             return Task.FromResult(new DiagnosticsEmpty());
         });
-        _connection.OnRequest(DiagnosticsMethods.HeapTypes, json.HeapTypesParams, json.HeapTypesResult, (p, _) => Guard(() => Task.FromResult(Snapshot(p.Snapshot).Types(p.Baseline is { } baseline ? Snapshot(baseline) : null, p.Search, p.Offset, p.Count))));
+        _connection.OnRequest(DiagnosticsMethods.HeapTypes, json.HeapTypesParams, json.HeapTypesResult, (p, _) => Guard(() => Task.FromResult(Snapshot(p.Snapshot).Types(p.Baseline is { } baseline ? Snapshot(baseline) : null, p.Search, p.Offset, p.Count, p.SortByRetained))));
         _connection.OnRequest(DiagnosticsMethods.HeapRoots, json.HeapRootsParams, json.HeapRootsResult, (p, _) => Guard(() => Task.FromResult(Snapshot(p.Snapshot).Referrers(p.Path, p.Offset, p.Count))));
+        _connection.OnRequest(DiagnosticsMethods.HeapAnalyze, json.HeapAnalyzeParams, json.HeapAnalysisResult, (p, ct) => Guard(() => Task.FromResult(Analyze(Snapshot(p.Snapshot), p.MemoryLimit, ct))));
+        _connection.OnRequest(DiagnosticsMethods.HeapDominators, json.HeapDominatorsParams, json.HeapObjectsResult, (p, _) => Guard(() => Task.FromResult(Analyzed(p.Snapshot).Dominators(p.Object, p.Offset, p.Count))));
+        _connection.OnRequest(DiagnosticsMethods.HeapInstances, json.HeapInstancesParams, json.HeapObjectsResult, (p, _) => Guard(() => Task.FromResult(Analyzed(p.Snapshot).Instances(p.Type, p.Offset, p.Count))));
+        _connection.OnRequest(DiagnosticsMethods.HeapPaths, json.HeapPathsParams, json.HeapPathsResult, (p, _) => Guard(() => Task.FromResult(Snapshot(p.Snapshot).Paths(p.Object, p.Count))));
         _connection.OnRequest(DiagnosticsMethods.CpuFiles, json.CpuFilesParams, json.CpuFilesResult, (p, ct) => Guard(async () =>
         {
             var trace = Trace(p.Trace);
@@ -126,6 +130,26 @@ internal sealed class DiagnosticsServer : IAsyncDisposable
     private HeapGraph Snapshot(string id) =>
         _snapshots.TryGetValue(id, out var snapshot) ? snapshot : throw new JsonRpcHandlerException(DiagnosticsErrorCodes.UnknownTrace, "The snapshot isn't open. Open it again.");
 
+    /// <summary>A snapshot whose dominator tree is computed, for the views that need it.</summary>
+    private HeapGraph Analyzed(string id) =>
+        Snapshot(id) is { Analysis: not null } graph ? graph : throw new JsonRpcHandlerException(DiagnosticsErrorCodes.NotAnalyzed, "The snapshot isn't analyzed yet.");
+
+    /// <summary>
+    /// The dominator tree, unless the host would then hold more than <paramref name="limit"/> for this snapshot: its
+    /// graph, which is already in memory, and the analysis's arrays (M69, the roadmap's limits by memory).
+    /// </summary>
+    internal static HeapAnalysisResult Analyze(HeapGraph graph, long? limit, CancellationToken cancellationToken)
+    {
+        var needed = graph.GraphBytes + HeapAnalysis.EstimateBytes(graph.ObjectCount, graph.EdgeCount + graph.RootCount);
+        if (graph.Analysis is null && limit is { } most && needed > most)
+        {
+            return new HeapAnalysisResult(false, needed, most, 0, 0, 0);
+        }
+
+        var analysis = graph.Analyze(cancellationToken);
+        return new HeapAnalysisResult(true, needed, limit, analysis.ReachableObjects, analysis.ReachableBytes, analysis.Elapsed.TotalMilliseconds);
+    }
+
     private async Task<HeapSummary> OpenSnapshotAsync(string path, CancellationToken cancellationToken)
     {
         if (!File.Exists(path))
@@ -136,7 +160,7 @@ internal sealed class DiagnosticsServer : IAsyncDisposable
         HeapGraph graph;
         try
         {
-            graph = await Task.Run(() => HeapGraph.Read(path, cancellationToken), cancellationToken).ConfigureAwait(false);
+            graph = await Task.Run(() => HeapSources.Read(path, cancellationToken), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not JsonRpcHandlerException)
         {
@@ -150,7 +174,14 @@ internal sealed class DiagnosticsServer : IAsyncDisposable
 
         var id = Guid.NewGuid().ToString("N");
         _snapshots[id] = graph;
-        return new HeapSummary(id, path, graph.ObjectCount, graph.Bytes, graph.TypeCount, graph.RootCount) { Integrity = graph.Integrity };
+        return new HeapSummary(id, path, graph.ObjectCount, graph.Bytes, graph.TypeCount, graph.RootCount)
+        {
+            Integrity = graph.Integrity,
+            Format = graph.Format,
+            FieldNames = graph.HasFieldNames,
+            References = graph.EdgeCount,
+            HostBytes = graph.GraphBytes,
+        };
     }
 
     private OpenedTrace Trace(string id) =>

@@ -44,7 +44,7 @@ public sealed partial class ShellHost
         try
         {
             var summary = await Companion.OpenDumpAsync(path, CancellationToken.None).ConfigureAwait(true);
-            var document = new DumpDocument(new DumpViewModel(summary, Companion, OpenSourceLineAsync));
+            var document = new DumpDocument(new DumpViewModel(summary, Companion, OpenSourceLineAsync) { AnalyzeHeap = dump => OpenHeapFile(dump) });
             Layout.OpenDocument(document);
             return document;
         }

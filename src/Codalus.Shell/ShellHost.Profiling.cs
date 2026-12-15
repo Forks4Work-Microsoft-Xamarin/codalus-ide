@@ -20,6 +20,15 @@ namespace Codalus.Shell;
 public sealed partial class ShellHost
 {
     public const string ShowDiagnosticToolsSetting = "diagnostics.showDiagnosticToolsOnDebug";
+
+    /// <summary>The most the diagnostics host may hold for a heap's analysis before it asks (MB; 0: a quarter of RAM; M69).</summary>
+    public const string HeapAnalysisLimitSetting = "profiler.heapAnalysisMemoryLimit";
+
+    /// <summary>The analysis's memory limit in bytes: the setting, or a quarter of the memory this machine (or its container) has.</summary>
+    internal long HeapAnalysisLimit() => HeapAnalysisLimit(Workbench.Settings.GetInt32(HeapAnalysisLimitSetting, 0), GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+
+    internal static long HeapAnalysisLimit(int megabytes, long availableBytes) =>
+        megabytes > 0 ? megabytes * 1024L * 1024L : Math.Max(256L * 1024 * 1024, availableBytes / 4);
     private const string ProfilerStatusItem = "codalus.profiler";
 
     private static readonly CounterProvider[] s_sessionCounters = [new(DiagnosticToolsViewModel.Runtime, CounterProviderKinds.EventCounters)];
@@ -531,6 +540,7 @@ public sealed partial class ShellHost
             {
                 SaveFile = (title, name, filter, patterns) => Window?.SaveFileAsync(title, name, filter, patterns) ?? Task.FromResult<string?>(null),
                 OpenDump = path => OpenDumpAsync(path),
+                HeapMemoryLimit = HeapAnalysisLimit,
                 SummarizeWithAi = SummarizeProfileWithAiAsync,
             },
             vm => Localizer.Format("msg.profiling.reportTitle", "Report: {0}", vm.Session.ProcessName));
@@ -552,10 +562,13 @@ public sealed partial class ShellHost
         }
     }
 
-    /// <summary>Opens a saved session (its folder's session.json) or a <c>.nettrace</c> file someone recorded.</summary>
+    /// <summary>
+    /// Opens a saved session (its folder's session.json), a <c>.nettrace</c> file someone recorded, or a heap to
+    /// analyze (M69): a <c>.gcdump</c> (dotnet-gcdump's, PerfView's) or a dump.
+    /// </summary>
     public async Task OpenProfilingFileAsync(string? path = null)
     {
-        path ??= Window is null ? null : await Window.PickFileAsync(Localizer.Get("msg.profiling.openProfilingSession", "Open Profiling Session"), Localizer.Get("msg.profiling.sessionsAndTraces", "Profiling sessions and traces"), ["session.json", "*.nettrace"]).ConfigureAwait(true);
+        path ??= Window is null ? null : await Window.PickFileAsync(Localizer.Get("msg.profiling.openProfilingSession", "Open Profiling Session"), Localizer.Get("msg.profiling.sessionsTracesAndHeaps", "Profiling sessions, traces and heaps"), ["session.json", "*.nettrace", "*.gcdump", "*.dmp"]).ConfigureAwait(true);
         if (path is null)
         {
             return;
@@ -577,7 +590,50 @@ public sealed partial class ShellHost
             return;
         }
 
-        Workbench.Notifications.Warning(Localizer.Format("msg.profiling.isNotAProfilingSessionOr", "{0} is not a profiling session or a .nettrace file.", Path.GetFileName(path)));
+        if (IsHeapFile(path))
+        {
+            OpenHeapFile(path);
+            return;
+        }
+
+        Workbench.Notifications.Warning(Localizer.Format("msg.profiling.isNotAProfilingSessionTraceOrHeap", "{0} is not a profiling session, a .nettrace file, a .gcdump or a dump.", Path.GetFileName(path)));
+    }
+
+    /// <summary>A heap the Memory tab reads (M69): a <c>.gcdump</c>, or a Windows minidump or an ELF or Mach-O core dump, by their first bytes.</summary>
+    internal static bool IsHeapFile(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        if (path.EndsWith(".gcdump", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        try
+        {
+            Span<byte> head = stackalloc byte[4];
+            using var file = File.OpenRead(path);
+            return file.ReadAtLeast(head, 4, throwOnEndOfStream: false) == 4
+                && (head.SequenceEqual("MDMP"u8) || head.SequenceEqual("\u007FELF"u8) || head.SequenceEqual((ReadOnlySpan<byte>)[0xCF, 0xFA, 0xED, 0xFE]));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A <c>.gcdump</c> or a dump in a report of its own: the Memory tab with its types, retained sizes, dominator tree and paths.</summary>
+    public ProfilingReportViewModel OpenHeapFile(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var name = Path.GetFileName(full);
+        return OpenProfilingReport(new ProfilerSession(name, File.GetLastWriteTime(full), 0, ProfilerSession.ProcessTarget, null, Path.GetFileNameWithoutExtension(full), 0, [ProfilerTools.Memory], null, null, [name])
+        {
+            Folder = Path.GetDirectoryName(full)!,
+        });
     }
 
     /// <summary>Opens a comparison of two saved sessions (CPU functions and, with snapshots, the heap's growth).</summary>

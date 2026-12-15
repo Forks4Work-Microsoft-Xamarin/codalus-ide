@@ -461,7 +461,8 @@ public sealed partial class ShellHost
             var snapshot = await Profiling.OpenHeapSnapshotAsync(file, timeout.Token).ConfigureAwait(true);
             await using (snapshot.ConfigureAwait(true))
             {
-                return new(await HeapSummaryTextAsync(snapshot, snapshotName, snapshotId, top, timeout.Token).ConfigureAwait(true));
+                var text = await HeapSummaryTextAsync(snapshot, snapshotName, snapshotId, top, timeout.Token).ConfigureAwait(true);
+                return new(text + await HeapAnalysisTextAsync(snapshot, HeapAnalysisLimit(), Math.Min(top, 10), timeout.Token).ConfigureAwait(true));
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -539,6 +540,43 @@ public sealed partial class ShellHost
             }
 
             sb.Append("  ").Append(type.Name).Append(" ← ").Append(string.Join(" ← ", chain)).AppendLine(reachedRoot ? "" : " …");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// The snapshot's analysis for an agent (M69): the types and the single objects that keep the most alive, and the
+    /// shortest path from each of those objects to its root. Above the memory limit, only that it wasn't computed.
+    /// </summary>
+    internal static async Task<string> HeapAnalysisTextAsync(HeapSnapshot snapshot, long limit, int top, CancellationToken cancellationToken)
+    {
+        var analysis = await snapshot.AnalyzeAsync(limit, cancellationToken).ConfigureAwait(true);
+        var sb = new StringBuilder().AppendLine().AppendLine();
+        if (!analysis.Done)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"Retained sizes weren't computed: they need about {HeapBytes(analysis.NeededBytes)} of memory, more than the limit of {HeapBytes(limit)} (the setting {HeapAnalysisLimitSetting}). The user can compute them in the profiler's Memory tab.");
+            return sb.ToString().TrimEnd();
+        }
+
+        var types = await snapshot.TypesAsync(null, null, 0, top, sortByRetained: true, cancellationToken).ConfigureAwait(true);
+        sb.Append(CultureInfo.InvariantCulture, $"Retained sizes ({analysis.ReachableObjects} objects, {HeapBytes(analysis.ReachableBytes)} reachable from a root). The types that keep the most alive (what a collection would free without their objects):").AppendLine();
+        foreach (var type in types.Types)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"  {HeapBytes(type.Retained ?? 0),10} retained  {HeapBytes(type.Bytes),10} own  {type.Count,9} objects  {type.Name}").AppendLine();
+        }
+
+        var dominators = await snapshot.DominatorsAsync(null, 0, Math.Min(top, 5), cancellationToken).ConfigureAwait(true);
+        sb.AppendLine().AppendLine("The single objects that keep the most alive (the top of the dominator tree), each with its shortest path to a GC root:");
+        foreach (var obj in dominators.Objects)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"  {HeapBytes(obj.Retained),10} retained  {obj.TypeName} {obj.Address}").AppendLine();
+            var paths = await snapshot.PathsAsync(obj.Id, 1, cancellationToken).ConfigureAwait(true);
+            if (paths.Paths.Count > 0 && paths.Paths[0] is { } path)
+            {
+                var steps = path.Steps.Select((step, i) => step.Object.TypeName + (i > 0 && path.Steps[i - 1].Field is { } field ? "." + field : string.Empty));
+                sb.Append("    path: ").Append(string.Join(" ← ", steps)).Append(" ← ").AppendLine(path.Root);
+            }
         }
 
         return sb.ToString().TrimEnd();

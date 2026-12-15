@@ -178,7 +178,8 @@ public sealed class ProfilerToolsShellTests
         if (first.Referrer.HasChildren)
         {
             first.IsExpanded = true;
-            await ShellFixture.PumpUntil(() => first.Children.Count > 0 && first.Children[0].Referrer.Id != int.MaxValue, seconds: 60);
+            await ShellFixture.PumpUntil(() => first.Children.Count > 0 && first.Children[0].Referrer.Id != int.MaxValue, seconds: 60,
+                describe: () => $"{first.Name} ({first.Referrer.Id}, path {string.Join(",", first.Path)}): {first.Children.Count} children [{string.Join("; ", first.Children.Select(c => c.Name))}], expanded {first.IsExpanded}; referrers now [{string.Join("; ", report.Referrers.Select(r => r.Name))}]; analysis: {report.AnalysisStatus}; summary: {report.HeapSummary}");
         }
 
         // Types by size without a baseline.

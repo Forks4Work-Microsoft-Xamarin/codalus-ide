@@ -1325,6 +1325,7 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         // M18b: the other profiler tools (ADR 0046) and BenchmarkDotNet.
         await StepAsync("profiler.tools", "M18", "The Performance Profiler records .NET Async, threads and contention, exceptions and allocations of an async program; the report shows each", ProfilerToolsStepAsync).ConfigureAwait(true);
         await StepAsync("profiler.memory", "M18", "Memory Usage takes two heap snapshots of a leaking program; the report's diff shows the leaked type growing, with its paths to roots", ProfilerMemoryStepAsync).ConfigureAwait(true);
+        await StepAsync("profiler.retained", "M69", "The same report without a baseline: retained sizes by type, an Order's shortest paths to its roots, and the dominator tree (the diagnostics host's analysis)", ProfilerRetainedStepAsync).ConfigureAwait(true);
         await StepAsync("benchmarks.run", "M18", "A benchmark's gutter glyph runs it with BenchmarkDotNet; the Benchmarks window shows its result", BenchmarksStepAsync).ConfigureAwait(true);
 
         // M19a: Avalonia XAML (ADR 0047 and 0048): the C# host's XAML service and the previewer.
@@ -4062,6 +4063,38 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         Console.Out.WriteLine($"  {report.HeapSummary}; Order {order!.CountDiff}, held by {report.Referrers[0].Name}");
         await RenderedAsync().ConfigureAwait(true);
         Screenshot("smoke-test-profiler-memory.png");
+    }
+
+    private async Task ProfilerRetainedStepAsync()
+    {
+        var report = LatestReport();
+        Check(report is { Snapshots.Count: > 0 }, "the memory report of the step before is open");
+        report!.SelectedBaseline = report.Baselines[0];
+        var clock = Stopwatch.StartNew();
+        await WaitAsync(() => report.IsAnalyzed && report.HeapTypes.Count > 0 && report.HeapTypes[0].Retained is not null || report.CanAnalyzeAnyway, "the snapshot is analyzed", 120).ConfigureAwait(true);
+        Check(report.IsAnalyzed, "the analysis ran under the memory limit: " + report.AnalysisStatus);
+        Console.Out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  analyzed in about {clock.ElapsedMilliseconds} ms: {report.AnalysisStatus}"));
+        var order = report.HeapTypes.FirstOrDefault(t => t.Name == "Order");
+        Check(order is { Type.Retained: > 0 }, "Order has a retained size");
+        report.SelectedHeapType = order;
+        await WaitAsync(() => report.HeapObjects.Count > 0, "the objects of Order, the most retained first", 60).ConfigureAwait(true);
+        report.SelectedHeapObject = report.HeapObjects[0];
+        await WaitAsync(() => report.HeapPaths.Count > 0, "an Order's shortest paths to its roots", 60).ConfigureAwait(true);
+        Console.Out.WriteLine($"  Order retains {order!.Retained}; path 1: {string.Join(" ", report.HeapPaths[0].Steps)}");
+        await RenderedAsync().ConfigureAwait(true);
+        Screenshot("smoke-test-profiler-retained.png");
+
+        report.ShowDominators = true;
+        await WaitAsync(() => report.DominatorTree.Count > 0, "the dominator tree", 60).ConfigureAwait(true);
+        var top = report.DominatorTree[0];
+        top.IsExpanded = true;
+        await WaitAsync(() => top.Children.Count > 0 && top.Children[0].Object is not null || top.Object is not { HasChildren: true }, "what the top object alone keeps alive", 60).ConfigureAwait(true);
+        report.SelectedDominator = top;
+        await WaitAsync(() => report.HeapPaths.Count > 0, "the top object's paths to its roots", 60).ConfigureAwait(true);
+        Console.Out.WriteLine($"  dominator tree: {top.Name} keeps {top.Retained} alive");
+        await RenderedAsync().ConfigureAwait(true);
+        Screenshot("smoke-test-profiler-dominators.png");
+        report.ShowTypes = true;
     }
 
     private async Task BenchmarksStepAsync()

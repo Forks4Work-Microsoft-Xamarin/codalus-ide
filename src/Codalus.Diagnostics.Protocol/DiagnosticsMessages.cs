@@ -78,6 +78,18 @@ public static class DiagnosticsMethods
     public const string HeapClose = "diag/heap/close";
     public const string HeapTypes = "diag/heap/types";
     public const string HeapRoots = "diag/heap/roots";
+
+    /// <summary>Computes a snapshot's dominator tree and retained sizes (M69), or says the memory it would need is over the limit.</summary>
+    public const string HeapAnalyze = "diag/heap/analyze";
+
+    /// <summary>A page of the dominator tree: the objects one object (or the roots) keeps alive, the most retained first.</summary>
+    public const string HeapDominators = "diag/heap/dominators";
+
+    /// <summary>A page of a type's instances, the most retained first.</summary>
+    public const string HeapInstances = "diag/heap/instances";
+
+    /// <summary>An object's shortest paths to its roots.</summary>
+    public const string HeapPaths = "diag/heap/paths";
 }
 
 /// <summary>What a trace recording collects (<see cref="TraceStartParams.Tools"/>).</summary>
@@ -156,6 +168,9 @@ public static class DiagnosticsErrorCodes
 
     /// <summary>The trace couldn't be read or recorded; the message says why.</summary>
     public const int TraceError = -33304;
+
+    /// <summary>A request that needs the snapshot's dominator tree before <see cref="DiagnosticsMethods.HeapAnalyze"/> computed it.</summary>
+    public const int NotAnalyzed = -33305;
 }
 
 /// <summary>Kinds of counter providers.</summary>
@@ -447,6 +462,17 @@ public sealed record HeapOpenParams(string Path);
 /// <summary>An opened snapshot: its objects, their bytes, the types and the roots.</summary>
 public sealed record HeapSummary(string Snapshot, string Path, int Objects, long Bytes, int Types, int Roots)
 {
+    /// <summary>What it was read from: <c>nettrace</c> (a snapshot of the runtime's heap events), <c>gcdump</c> or <c>dump</c>.</summary>
+    public string? Format { get; init; }
+
+    /// <summary>Whether paths to roots name the fields (a dump's do; the runtime's heap events have no names).</summary>
+    public bool FieldNames { get; init; }
+
+    /// <summary>Its references, and the memory the snapshot takes in the host.</summary>
+    public long References { get; init; }
+
+    public long HostBytes { get; init; }
+
     /// <summary>
     /// How the snapshot's events fit together: the GCs whose heap walks it holds, repeated object addresses, the edges
     /// expected and received, root addresses that are no object of it, and lost events. A path that stops at "not
@@ -458,10 +484,18 @@ public sealed record HeapSummary(string Snapshot, string Path, int Objects, long
 public sealed record HeapIdParams(string Snapshot);
 
 /// <summary>Types by size, or, against a <c>Baseline</c> snapshot (also open), by growth; <c>Search</c> in the names.</summary>
-public sealed record HeapTypesParams(string Snapshot, string? Baseline, string? Search, int Offset, int Count);
+public sealed record HeapTypesParams(string Snapshot, string? Baseline, string? Search, int Offset, int Count)
+{
+    /// <summary>Without a baseline, once analyzed: by what the types keep alive rather than their own bytes.</summary>
+    public bool SortByRetained { get; init; }
+}
 
 /// <summary>A type's objects and bytes; against a baseline, the changes.</summary>
-public sealed record HeapType(int Id, string Name, int Count, long Bytes, int? CountDelta = null, long? BytesDelta = null);
+public sealed record HeapType(int Id, string Name, int Count, long Bytes, int? CountDelta = null, long? BytesDelta = null)
+{
+    /// <summary>What its instances keep alive together, once the snapshot is analyzed.</summary>
+    public long? Retained { get; init; }
+}
 
 public sealed record HeapTypesResult(int Objects, long Bytes, IReadOnlyList<HeapType> Types, int More);
 
@@ -478,6 +512,48 @@ public sealed record HeapRootsParams(string Snapshot, IReadOnlyList<int> Path, i
 public sealed record HeapReferrer(int Id, string Name, int Count, long Bytes, bool HasChildren);
 
 public sealed record HeapRootsResult(IReadOnlyList<HeapReferrer> Referrers, int More);
+
+/// <summary>
+/// Computes the dominator tree (M69). <c>MemoryLimit</c>: the most the host may hold for the snapshot and its analysis
+/// together; above it nothing is computed and the result says what it would need. Null: no limit (the user said yes).
+/// </summary>
+public sealed record HeapAnalyzeParams(string Snapshot, long? MemoryLimit);
+
+/// <summary>
+/// The analysis: <c>Done</c>, or not for the limit (<c>NeededBytes</c> against <c>LimitBytes</c>). Once done: the
+/// objects and bytes reached from a root, and how long it took.
+/// </summary>
+public sealed record HeapAnalysisResult(bool Done, long NeededBytes, long? LimitBytes, int ReachableObjects, long ReachableBytes, double Milliseconds);
+
+/// <summary>A page of the objects <c>Object</c> keeps alive (null: the tree's first level, what the roots keep), the most retained first.</summary>
+public sealed record HeapDominatorsParams(string Snapshot, int? Object, int Offset, int Count);
+
+/// <summary>A page of the instances of type <c>Type</c>, the most retained first.</summary>
+public sealed record HeapInstancesParams(string Snapshot, int Type, int Offset, int Count);
+
+/// <summary>
+/// An object of the snapshot: its id there, its address when it was taken (hexadecimal), its type, its own size and
+/// what it keeps alive (itself included), and whether it keeps any other object alive.
+/// </summary>
+public sealed record HeapObject(int Id, string Address, int Type, string TypeName, long Size, long Retained, bool HasChildren);
+
+/// <summary>The page; <c>Retained</c>: the parent's retained size (the whole reachable heap's at the first level), for percentages.</summary>
+public sealed record HeapObjectsResult(IReadOnlyList<HeapObject> Objects, int More, long Retained);
+
+/// <summary>Up to <c>Count</c> of an object's shortest paths to its roots, each through a different referrer.</summary>
+public sealed record HeapPathsParams(string Snapshot, int Object, int Count);
+
+/// <summary>
+/// One step of a path: the object, and the field of the next step's object that refers to it (a dump's; null when
+/// the source has no names, or for an array's element).
+/// </summary>
+public sealed record HeapPathStep(HeapObject Object, string? Field);
+
+/// <summary>A path from the object (the first step) up to the object a root holds (the last), and that root's kind.</summary>
+public sealed record HeapPath(IReadOnlyList<HeapPathStep> Steps, string Root);
+
+/// <summary>The paths, shortest first; <c>Referrers</c>: how many objects refer to it in all; none when no root reaches it.</summary>
+public sealed record HeapPathsResult(IReadOnlyList<HeapPath> Paths, int Referrers);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(DiagnosticsInitializeParams))]
@@ -537,4 +613,11 @@ public sealed record HeapRootsResult(IReadOnlyList<HeapReferrer> Referrers, int 
 [JsonSerializable(typeof(HeapTypesResult))]
 [JsonSerializable(typeof(HeapRootsParams))]
 [JsonSerializable(typeof(HeapRootsResult))]
+[JsonSerializable(typeof(HeapAnalyzeParams))]
+[JsonSerializable(typeof(HeapAnalysisResult))]
+[JsonSerializable(typeof(HeapDominatorsParams))]
+[JsonSerializable(typeof(HeapInstancesParams))]
+[JsonSerializable(typeof(HeapObjectsResult))]
+[JsonSerializable(typeof(HeapPathsParams))]
+[JsonSerializable(typeof(HeapPathsResult))]
 public sealed partial class DiagnosticsJsonContext : JsonSerializerContext;

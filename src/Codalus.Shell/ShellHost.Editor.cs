@@ -360,6 +360,13 @@ public sealed partial class ShellHost : IEditorServices
             return null;
         }
 
+        // A .gcdump opens in a profiling report's Memory tab (M69), unless the text editor was asked for.
+        if (initialContent is null && !textEditor && at is null && path.EndsWith(".gcdump", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+        {
+            OpenHeapFile(path);
+            return null;
+        }
+
         // A binary file opens in the hex viewer, unless the text editor was asked for.
         if (initialContent is null && !textEditor && !_models.ContainsKey(path) && File.Exists(path) && Views.HexDocument.LooksBinary(path))
         {

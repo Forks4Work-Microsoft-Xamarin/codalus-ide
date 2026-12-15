@@ -138,7 +138,9 @@ public sealed record EventCountRow(EventCount Count)
 /// <summary>A heap snapshot of the session.</summary>
 public sealed record HeapSnapshotRow(int Number, string Path, HeapSnapshot Snapshot)
 {
-    public string Text => Localizer.Format("msg.profilingToolViewModels.heapSnapshot", "Snapshot {0}: {1:N0} objects, {2}", Number, Snapshot.Summary.Objects, DumpHeapRow.Bytes(Snapshot.Summary.Bytes));
+    public string Text => Snapshot.Summary.Format is "gcdump" or "dump"
+        ? Localizer.Format("msg.profilingToolViewModels.heapFile", "{0}: {1:N0} objects, {2}", System.IO.Path.GetFileName(Path), Snapshot.Summary.Objects, DumpHeapRow.Bytes(Snapshot.Summary.Bytes))
+        : Localizer.Format("msg.profilingToolViewModels.heapSnapshot", "Snapshot {0}: {1:N0} objects, {2}", Number, Snapshot.Summary.Objects, DumpHeapRow.Bytes(Snapshot.Summary.Bytes));
 
     public string AccessibleName => Text;
 }
@@ -155,12 +157,17 @@ public sealed record HeapTypeRow(HeapType Type)
 
     public string Size => DumpHeapRow.Bytes(Type.Bytes);
 
+    /// <summary>What the type's objects keep alive together, once the snapshot is analyzed (M69).</summary>
+    public string? Retained => Type.Retained is { } retained ? DumpHeapRow.Bytes(retained) : null;
+
     public string? CountDiff => Type.CountDelta is { } delta ? delta.ToString("+#,0;-#,0;0", CultureInfo.CurrentCulture) : null;
 
     public string? SizeDiff => Type.BytesDelta is { } delta ? (delta >= 0 ? "+" : "-") + DumpHeapRow.Bytes(Math.Abs(delta)) : null;
 
     public string AccessibleName => CountDiff is null
-        ? Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleName", "{0}: {1} objects, {2}", Name, Count, Size)
+        ? Retained is { } retained
+            ? Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleNameRetained", "{0}: {1} objects, {2}, keeping {3} alive", Name, Count, Size, retained)
+            : Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleName", "{0}: {1} objects, {2}", Name, Count, Size)
         : Localizer.Format("msg.profilingToolViewModels.heapTypeAccessibleNameDiff", "{0}: {1} objects, {2}, {3} objects and {4} since the baseline", Name, Count, Size, CountDiff, SizeDiff);
 }
 
@@ -270,6 +277,7 @@ public sealed partial class ProfilingReportViewModel
     private HeapSnapshotRow? _selectedSnapshot;
     private HeapBaselineChoice? _selectedBaseline;
     private HeapTypeRow? _selectedHeapType;
+    private bool _reloadingHeapTypes;
     private string _heapSearch = string.Empty;
     private string? _heapSummary;
     private string? _threadsSummary;
@@ -352,7 +360,7 @@ public sealed partial class ProfilingReportViewModel
 
     private void RaiseHas()
     {
-        foreach (var name in new[] { nameof(HasAllocations), nameof(HasExceptions), nameof(HasAsync), nameof(HasThreads), nameof(HasFileIo), nameof(HasActivities), nameof(HasEvents), nameof(HasMemory), nameof(HasDump) })
+        foreach (var name in new[] { nameof(HasAllocations), nameof(HasExceptions), nameof(HasAsync), nameof(HasThreads), nameof(HasFileIo), nameof(HasActivities), nameof(HasEvents), nameof(HasMemory), nameof(HasDump), nameof(CanAnalyzeDumpHeap) })
         {
             OnPropertyChanged(name);
         }
@@ -914,7 +922,8 @@ public sealed partial class ProfilingReportViewModel
             if (SetField(ref _selectedSnapshot, value) && value is not null)
             {
                 SyncBaselines();
-                _ = LoadHeapTypesAsync();
+                ResetHeapAnalysis();
+                _ = ShowSnapshotAsync();
             }
         }
     }
@@ -926,6 +935,7 @@ public sealed partial class ProfilingReportViewModel
         {
             if (SetField(ref _selectedBaseline, value) && _selectedSnapshot is not null)
             {
+                OnPropertyChanged(nameof(HasBaseline));
                 _ = LoadHeapTypesAsync();
             }
         }
@@ -936,9 +946,19 @@ public sealed partial class ProfilingReportViewModel
         get => _selectedHeapType;
         set
         {
+            // The list being read again: its control drops the selection with the rows it cleared (a null set); the
+            // reload keeps the type selected itself (LoadHeapTypesAsync).
+            if (_reloadingHeapTypes && value is null)
+            {
+                return;
+            }
+
             if (SetField(ref _selectedHeapType, value))
             {
+                HeapPaths.Clear();
+                PathsSummary = null;
                 _ = LoadRootsAsync();
+                _ = LoadHeapObjectsAsync();
             }
         }
     }
@@ -956,6 +976,16 @@ public sealed partial class ProfilingReportViewModel
     }
 
     public ICommand SearchHeapCommand => new RelayCommand(() => _ = LoadHeapTypesAsync());
+
+    /// <summary>A snapshot is compared with another: growth by type, no retained sizes.</summary>
+    public bool HasBaseline => _selectedBaseline?.Snapshot is not null;
+
+    /// <summary>The types first (quick), then the analysis, which shows retained sizes when it's done.</summary>
+    private async Task ShowSnapshotAsync()
+    {
+        await LoadHeapTypesAsync().ConfigureAwait(true);
+        await AnalyzeHeapAsync(force: false).ConfigureAwait(true);
+    }
 
     public ICommand InspectDumpCommand => new RelayCommand(() => _ = InspectDumpAsync());
 
@@ -1002,6 +1032,7 @@ public sealed partial class ProfilingReportViewModel
         // A later snapshot is compared with the one before it by default: the leak hunt.
         _selectedBaseline = _selectedSnapshot is { Number: > 1 } current ? Baselines.FirstOrDefault(b => b.Snapshot?.Number == current.Number - 1) ?? Baselines[0] : Baselines[0];
         OnPropertyChanged(nameof(SelectedBaseline));
+        OnPropertyChanged(nameof(HasBaseline));
     }
 
     public async Task LoadHeapTypesAsync()
@@ -1014,17 +1045,49 @@ public sealed partial class ProfilingReportViewModel
         try
         {
             var baseline = _selectedBaseline?.Snapshot;
-            var result = await row.Snapshot.TypesAsync(baseline?.Snapshot, _heapSearch.Length == 0 ? null : _heapSearch, 0, Page, _refresh.Token).ConfigureAwait(true);
-            HeapTypes.Clear();
-            foreach (var type in result.Types)
+            var byRetained = baseline is null && _sortByRetained && row.Snapshot.Analyzed;
+            var result = await row.Snapshot.TypesAsync(baseline?.Snapshot, _heapSearch.Length == 0 ? null : _heapSearch, 0, Page, byRetained, _refresh.Token).ConfigureAwait(true);
+            // The selected type stays selected, with its referrers, objects and paths, when the list is read again:
+            // the analysis reads it again with retained sizes when it ends, and the rendered list's selection, dropped
+            // with its rows, cleared the referrers of a type picked while it ran (the smoke test's profiler.memory).
+            var selected = _selectedHeapType?.Type;
+            HeapTypeRow? kept = null;
+            _reloadingHeapTypes = true;
+            try
             {
-                HeapTypes.Add(new HeapTypeRow(type));
+                HeapTypes.Clear();
+                foreach (var type in result.Types)
+                {
+                    var added = new HeapTypeRow(type);
+                    HeapTypes.Add(added);
+                    if (selected is not null && type.Id == selected.Id && type.Name == selected.Name)
+                    {
+                        kept = added;
+                    }
+                }
+            }
+            finally
+            {
+                _reloadingHeapTypes = false;
             }
 
             HeapSummary = baseline is null
                 ? Localizer.Format("msg.profilingToolViewModels.heapSummary", "Snapshot {0}: {1:N0} objects, {2}", row.Number, result.Objects, DumpHeapRow.Bytes(result.Bytes))
                 : Localizer.Format("msg.profilingToolViewModels.heapSummaryChanges", "Snapshot {0}: {1:N0} objects, {2}; changes since snapshot {3}, the most growth first", row.Number, result.Objects, DumpHeapRow.Bytes(result.Bytes), baseline.Number);
-            Referrers.Clear();
+            if (kept is not null)
+            {
+                _selectedHeapType = kept; // the same type: its referrers stand, and its objects and paths once listed
+                OnPropertyChanged(nameof(SelectedHeapType));
+                if (HeapObjects.Count == 0 || baseline is not null)
+                {
+                    await LoadHeapObjectsAsync().ConfigureAwait(true); // listed once analyzed, without a baseline
+                }
+            }
+            else
+            {
+                SelectedHeapType = null;
+                Referrers.Clear();
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or JsonRpcRemoteException or JsonRpcConnectionLostException or OperationCanceledException)
         {

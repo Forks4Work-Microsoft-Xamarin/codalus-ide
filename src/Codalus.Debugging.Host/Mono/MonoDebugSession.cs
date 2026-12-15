@@ -391,11 +391,16 @@ internal sealed class MonoDebugSession(DapServer dap, TextWriter log)
         return new SetBreakpointsResponse([.. states.Select(s => new Breakpoint(s.Id, s.BoundLine is not null, s.BoundLine is null ? "The breakpoint will be bound when its code loads." : null, new Source(Path.GetFileName(path), path), s.BoundLine ?? s.Line))]);
     }
 
-    /// <summary>Binds <paramref name="states"/> of <paramref name="path"/> in <paramref name="type"/>'s methods: each line, or the next line with code in the same method.</summary>
+    /// <summary>
+    /// Binds <paramref name="states"/> of <paramref name="path"/> in <paramref name="type"/>'s methods and those of the
+    /// types the compiler nested in it (closures, state machines), loaded or not: each line, or the next line with code in
+    /// the same method. Without the nested types' methods, a line in a lambda or a local function would have no code
+    /// and fall to the enclosing method's next line.
+    /// </summary>
     private void Bind(string path, List<BreakpointState> states, TypeMirror type)
     {
         var locations = new List<Location>();
-        foreach (var method in type.GetMethods())
+        foreach (var method in WithCompilerNested(type, 0).SelectMany(t => t.GetMethods()))
         {
             try
             {
@@ -441,6 +446,29 @@ internal sealed class MonoDebugSession(DapServer dap, TextWriter log)
                         _ = dap.SendEventAsync(DapEvents.Breakpoint, new Codalus.Debugging.BreakpointEvent("changed", new Breakpoint(state.Id, true, null, new Source(Path.GetFileName(path), path), state.BoundLine)), DapJsonContext.Default.BreakpointEvent);
                     }
                 }
+            }
+        }
+    }
+
+    /// <summary>A type and the types the compiler nested in it (their names start with <c>&lt;</c>), and theirs.</summary>
+    private static IEnumerable<TypeMirror> WithCompilerNested(TypeMirror type, int depth)
+    {
+        yield return type;
+        TypeMirror[] nested;
+        try
+        {
+            nested = depth < 8 ? type.GetNestedTypes() : [];
+        }
+        catch (CommandException)
+        {
+            nested = [];
+        }
+
+        foreach (var inner in nested.Where(t => t.Name.StartsWith('<')))
+        {
+            foreach (var t in WithCompilerNested(inner, depth + 1))
+            {
+                yield return t;
             }
         }
     }
@@ -698,22 +726,64 @@ internal sealed class MonoDebugSession(DapServer dap, TextWriter log)
 
     private List<Variable> Locals(MonoFrame frame)
     {
+        var context = Context(frame);
         var result = new List<Variable>();
-        if (!frame.Method.IsStatic && frame.GetThis() is { } self)
+        if (context.Self?.Invoke() is { } self)
         {
             result.Add(VariableOf("this", self, "this"));
         }
 
-        foreach (var parameter in frame.Method.GetParameters())
+        foreach (var (name, read) in context.Variables)
         {
-            result.Add(VariableOf(parameter.Name ?? $"arg{parameter.Position}", Safe(() => frame.GetValue(parameter)), parameter.Name));
+            result.Add(VariableOf(name, Safe(() => read()!), name));
+        }
+
+        return result;
+    }
+
+    /// <summary>A frame's variables as the source names them, its <c>this</c> and the type its names are looked up in.</summary>
+    private sealed record MonoFrameContext(List<(string Name, Func<MonoValue?> Read)> Variables, Func<MonoValue?>? Self, TypeMirror Type);
+
+    /// <summary>
+    /// A frame's variables as the source has them, the compiler's rewrites undone: a captured variable lives in a closure
+    /// (a display class, in a <c>CS$&lt;&gt;8__locals</c> local or a state machine's <c>&lt;&gt;8__</c> field), a lambda runs on
+    /// its closure (the enclosing method's <c>this</c> is its <c>&lt;&gt;4__this</c>), a local function gets a struct closure
+    /// by reference, and an async or iterator method runs in its state machine's MoveNext, its variables the machine's fields.
+    /// </summary>
+    private static MonoFrameContext Context(MonoFrame frame)
+    {
+        var variables = new List<(string Name, Func<MonoValue?> Read)>();
+        var copies = new HashSet<string>(StringComparer.Ordinal);
+        var method = frame.Method;
+        var type = method.DeclaringType;
+        Func<MonoValue?>? self = method.IsStatic ? null : () => frame.GetThis();
+        foreach (var parameter in method.GetParameters())
+        {
+            var parameterType = parameter.ParameterType;
+            if (IsClosureType(parameterType.IsByRef ? parameterType.GetElementType() : parameterType))
+            {
+                // A local function's struct closure, passed by reference: the enclosing method's captured variables.
+                AddClosure(variables, copies, () => frame.GetValue(parameter), replaces: false, ref self);
+                continue;
+            }
+
+            var name = parameter.Name is { Length: > 0 } named ? named : $"arg{parameter.Position}";
+            variables.Add((name, () => frame.GetValue(parameter)));
+            copies.Add(name);
         }
 
         try
         {
-            foreach (var local in frame.GetVisibleVariables().Where(l => !string.IsNullOrEmpty(l.Name) && !l.Name.StartsWith("CS$", StringComparison.Ordinal)))
+            foreach (var local in frame.GetVisibleVariables().Where(l => !string.IsNullOrEmpty(l.Name)))
             {
-                result.Add(VariableOf(local.Name, Safe(() => frame.GetValue(local)), local.Name));
+                if (NetFx.NetFxDebugSession.IsClosureField(local.Name))
+                {
+                    AddClosure(variables, copies, () => frame.GetValue(local), replaces: true, ref self);
+                }
+                else if (!local.Name.StartsWith("CS$", StringComparison.Ordinal) && variables.All(v => v.Name != local.Name))
+                {
+                    variables.Add((local.Name, () => frame.GetValue(local)));
+                }
             }
         }
         catch (AbsentInformationException)
@@ -721,7 +791,148 @@ internal sealed class MonoDebugSession(DapServer dap, TextWriter log)
             // No debug information for this method's locals.
         }
 
-        return result;
+        // A state machine (async, iterator): its fields are the method's variables, its <>4__this the method's this.
+        if (self is { } machine && method.Name == "MoveNext" && IsStateMachineType(type))
+        {
+            self = null;
+            foreach (var (field, read) in InstanceFields(type, machine))
+            {
+                if (field.Name == "<>4__this")
+                {
+                    self = read;
+                }
+                else if (NetFx.NetFxDebugSession.IsClosureField(field.Name))
+                {
+                    AddClosure(variables, copies, read, replaces: true, ref self);
+                }
+                else if (NetFx.NetFxDebugSession.HoistedName(field.Name) is { } hoisted && variables.All(v => v.Name != hoisted))
+                {
+                    variables.Add((hoisted, read));
+                    if (!field.Name.StartsWith('<'))
+                    {
+                        copies.Add(hoisted);
+                    }
+                }
+            }
+
+            type = OuterType(type);
+        }
+
+        // A lambda (or an async lambda's state machine) runs on its closure: the closure's fields are the variables it
+        // captured, its <>4__this the enclosing method's this. A lambda that captures nothing runs on the <>c
+        // singleton, which isn't the user's this.
+        if (self is { } closure && IsClosureType(type))
+        {
+            self = null;
+            AddClosure(variables, copies, closure, replaces: false, ref self);
+            type = OuterType(type);
+        }
+
+        return new MonoFrameContext(variables, self, type);
+    }
+
+    /// <summary>
+    /// Adds the variables a closure holds: its fields, the closures it links to (an enclosing scope's), and its captured
+    /// <c>this</c> as <paramref name="self"/> when there's none. A name the frame already has wins (an inner scope's, a
+    /// lambda's own parameter), unless <paramref name="replaces"/> and it is a parameter's copy in <paramref name="copies"/>.
+    /// </summary>
+    private static void AddClosure(List<(string Name, Func<MonoValue?> Read)> variables, HashSet<string> copies, Func<MonoValue?> read, bool replaces, ref Func<MonoValue?>? self, int depth = 0)
+    {
+        var type = Safe(() => read()!) switch
+        {
+            ObjectMirror o => o.Type,
+            StructMirror s => s.Type,
+            _ => null,
+        };
+        if (depth > 16 || type is null)
+        {
+            return;
+        }
+
+        foreach (var (field, fieldRead) in InstanceFields(type, read))
+        {
+            if (field.Name == "<>4__this")
+            {
+                self ??= fieldRead;
+            }
+            else if (NetFx.NetFxDebugSession.IsClosureField(field.Name))
+            {
+                AddClosure(variables, copies, fieldRead, replaces, ref self, depth + 1);
+            }
+            else if (NetFx.NetFxDebugSession.HoistedName(field.Name) is { } name)
+            {
+                var existing = variables.FindIndex(v => v.Name == name);
+                if (existing < 0)
+                {
+                    variables.Add((name, fieldRead));
+                }
+                else if (replaces && copies.Remove(name))
+                {
+                    variables[existing] = (name, fieldRead);
+                }
+            }
+        }
+    }
+
+    /// <summary>A class's or a struct's instance fields, each read from the object or the struct <paramref name="read"/> gives.</summary>
+    private static IEnumerable<(FieldInfoMirror Field, Func<MonoValue?> Read)> InstanceFields(TypeMirror type, Func<MonoValue?> read)
+    {
+        var fields = type.GetFields().Where(f => !f.IsStatic).ToList();
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var field = fields[i];
+            var at = i;
+            yield return (field, () => read() switch
+            {
+                ObjectMirror o => o.GetValue(field),
+                StructMirror s when at < s.Fields.Length => s.Fields[at],
+                _ => null,
+            });
+        }
+    }
+
+    /// <summary>
+    /// Whether a type is a closure the compiler made: a display class (<c>&lt;&gt;c__DisplayClass0_0</c>), or <c>&lt;&gt;c</c>,
+    /// the class of lambdas that capture nothing.
+    /// </summary>
+    internal static bool IsClosureType(string name)
+    {
+        var plain = name.IndexOf('`', StringComparison.Ordinal) is var tick and >= 0 ? name[..tick] : name;
+        return plain == "<>c" || (plain.StartsWith("<>c__DisplayClass", StringComparison.Ordinal) && plain.Length > 17 && plain[17..].All(c => char.IsAsciiDigit(c) || c == '_'));
+    }
+
+    private static bool IsClosureType(TypeMirror type) => IsClosureType(type.Name);
+
+    /// <summary>Whether a type is an async or an iterator method's state machine: <c>&lt;SumAsync&gt;d__3</c>.</summary>
+    internal static bool IsStateMachineType(string name) =>
+        name.StartsWith('<') && name.LastIndexOf(">d__", StringComparison.Ordinal) is var d and > 1 && name.Length > d + 4 && char.IsAsciiDigit(name[d + 4]);
+
+    private static bool IsStateMachineType(TypeMirror type) => IsStateMachineType(type.Name);
+
+    /// <summary>The type a compiler-made nested type (a closure, a state machine) belongs to; the type itself when it can't be found.</summary>
+    private static TypeMirror OuterType(TypeMirror type)
+    {
+        var full = type.FullName;
+        if (full.IndexOf('[', StringComparison.Ordinal) is var generic and > 0)
+        {
+            full = full[..generic];
+        }
+
+        if (full.LastIndexOf('+') is var plus and > 0)
+        {
+            try
+            {
+                if (type.Assembly.GetType(full[..plus]) is { IsGenericTypeDefinition: false } outer)
+                {
+                    return outer;
+                }
+            }
+            catch (Exception ex) when (ex is CommandException or ArgumentException)
+            {
+            }
+        }
+
+        return type;
     }
 
     /// <summary>
@@ -1049,33 +1260,24 @@ internal sealed class MonoDebugSession(DapServer dap, TextWriter log)
 
     private MonoValue? Root(MonoFrame frame, string name)
     {
+        var context = Context(frame);
+        var self = context.Self?.Invoke();
         if (name == "this")
         {
-            return frame.Method.IsStatic ? throw new DapRequestException("'this' isn't available in a static method.") : frame.GetThis();
+            return self ?? throw new DapRequestException("'this' isn't available here: the method is static, or the lambda doesn't use it.");
         }
 
-        try
+        if (context.Variables.FindIndex(v => v.Name == name) is var at and >= 0)
         {
-            if (frame.GetVisibleVariableByName(name) is { } local)
-            {
-                return frame.GetValue(local);
-            }
-        }
-        catch (AbsentInformationException)
-        {
+            return context.Variables[at].Read();
         }
 
-        if (frame.Method.GetParameters().FirstOrDefault(p => p.Name == name) is { } parameter)
-        {
-            return frame.GetValue(parameter);
-        }
-
-        if (!frame.Method.IsStatic && frame.GetThis() is ObjectMirror self && TryMember(frame, self, name, out var member))
+        if (self is ObjectMirror target && TryMember(frame, target, name, out var member))
         {
             return member;
         }
 
-        if (TryStatic(frame, frame.Method.DeclaringType, name, out var staticMember))
+        if (TryStatic(frame, context.Type, name, out var staticMember))
         {
             return staticMember;
         }

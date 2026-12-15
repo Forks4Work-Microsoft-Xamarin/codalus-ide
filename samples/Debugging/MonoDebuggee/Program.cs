@@ -1,5 +1,10 @@
 using MonoDebuggee;
 
+if (args is ["--closures"])
+{
+    return Closures.Run(2);
+}
+
 var cart = new Cart("Ada");
 cart.Add(new Item("Tea", 3));
 cart.Add(new Item("Bread", 2));
@@ -16,6 +21,7 @@ catch (InvalidOperationException ex)
 }
 
 Console.WriteLine("done");
+return 0;
 
 namespace MonoDebuggee
 {

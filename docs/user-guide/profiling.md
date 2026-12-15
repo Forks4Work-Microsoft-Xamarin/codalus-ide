@@ -39,7 +39,7 @@ At the top, the **timeline** shows the CPU samples over the session: drag across
 When the session recorded allocations, contention or exceptions, **Stacks of** above the views switches all of them to those: the call tree, bottom-up view, functions and flame graph then count kilobytes allocated (with the allocated type as the last frame), microseconds waited for locks, or exceptions thrown (with their type as the last frame). The other tools have their own tabs:
 
 - **Allocations**: the allocated types by kilobytes; expand one for the stacks that allocate it.
-- **Memory**: a snapshot's types, what grew since another one, what each object keeps alive and why it's alive ([the Memory tab](#the-memory-tab)).
+- **Memory**: a snapshot's types, the objects created and freed since another one, what each object keeps alive and why it's alive ([the Memory tab](#the-memory-tab)).
 - **.NET Async**: tasks and async methods (named after the method, such as `Worker.FetchAsync`) with their duration on the session's time axis; select one for the stack that started it. Search by name.
 - **Threads**: each thread over time (green: running managed code, grey: waiting or in native code, red: blocked on a lock), the stacks that waited for locks, and the thread pool's injections (in bold when it was starved or blocked).
 - **Exceptions**: exceptions over time, then grouped by type and throw site with a message; double-click (or Enter) opens the line that threw.
@@ -49,18 +49,22 @@ When the session recorded allocations, contention or exceptions, **Stacks of** a
 
 ### The Memory tab
 
-Pick a snapshot and what to compare it with (**Compare with**). With a baseline (by default the snapshot before), the types are listed by what grew, the most first. Without one, they are listed by size, with two numbers each: **Size**, the bytes of the type's own objects, and **Retained**, what its objects keep alive together, which is what a garbage collection would free if they were gone. **Sort by retained size** (on by default) puts the types that keep the most alive first.
+Pick a snapshot and what to compare it with (**Compare with**). With a baseline (by default the snapshot before), the two are compared object by object: each type shows how many of its objects are **new** (created since the baseline and still alive) and how many of the baseline's were **freed**, the most new bytes first, and the line above the list sums up the objects created, freed and kept. Without one, they are listed by size, with two numbers each: **Size**, the bytes of the type's own objects, and **Retained**, what its objects keep alive together, which is what a garbage collection would free if they were gone. **Sort by retained size** (on by default) puts the types that keep the most alive first.
 
 The retained sizes come from the heap's **dominator tree**, computed in the diagnostics host when a snapshot opens; the line next to the view says how many objects a root reaches and how long it took. Choose **Dominator tree** instead of **Types** to see it: at the top the objects that keep the most alive on their own, each expandable to the objects only it keeps alive, with the share of the heap it retains. A large cache, an event that holds every subscriber, a list that is never cleared: each one is a single node near the top.
 
+How objects are told apart: while Memory Usage collects, Codalus IDE records where each garbage collection moves the objects it keeps (**Debugging → Record Object Moves for Comparing Snapshots**, on by default; the session keeps them in `moves.nettrace`), and follows each object of the earlier snapshot to its address in the later one. So an object that survived is never counted as new, even when the collector moved it, and a new object at a freed one's address is new. When the moves aren't there (the setting is off, the snapshots aren't the session's own, such as the full dump's heap, or events were lost), the objects are matched instead, by type, size and the objects that reference them, and the summary says that it's a match and why.
+
+**What holds the new objects** (with a baseline, once the snapshot is analyzed) lists, for the new objects that are still alive, the nearest object above them in the dominator tree that was already in the baseline: the one older object that keeps them alive, with how many new objects and bytes it keeps, the most first. That is usually the leak's owner, the cache, list or event the new objects were added to. Select one for its shortest paths to roots. New objects held by more than one older object together, or by roots only, are counted on the line **the roots, or more than one older object**.
+
 Select a type for:
 - **who holds it**: the types whose objects reference its objects, up to the root (a static, a stack, a GC handle…) that keeps them alive;
-- **its objects**, the most retained first (their address, size and retained size);
+- **its objects**, the most retained first (their address, size and retained size); with a baseline, only its new objects;
 - for the selected object, or a node selected in the dominator tree, **its shortest paths to roots**: one path through each of its referrers (up to ten), each step an object, ending at its root. Snapshots don't record fields; a dump does, so its paths name the field that holds each object (`Dictionary._entries`, `EventHandler._invocationList`), and a `.gcdump` ends each path at the static, local or handle that roots it.
 
 A large heap needs memory to analyze: about 80 bytes for each object, on top of the snapshot. Above **Debugging → Heap Analysis Memory Limit (MB)** (a quarter of this machine's memory when it's 0, the default), the tab asks first: the types are listed by size, and **Analyze Anyway** computes the rest.
 
-When the session has a full dump, **Retained Sizes of the Full Dump** opens its heap as another snapshot, with field names on its paths; **Inspect Objects in the Full Dump** opens the dump to look at objects and their fields, and its Heap tab's **Retained Sizes and Paths to Roots** brings you back here. The **memory_snapshot** tool of AI Chat answers with the same analysis: the types and the single objects that keep the most alive, each object with its path to a root.
+When the session has a full dump, **Retained Sizes of the Full Dump** opens its heap as another snapshot, with field names on its paths; **Inspect Objects in the Full Dump** opens the dump to look at objects and their fields, and its Heap tab's **Retained Sizes and Paths to Roots** brings you back here. The **memory_snapshot** tool of AI Chat answers with the same analysis: the types and the single objects that keep the most alive, each object with its path to a root. It also keeps its snapshot and records the moves after it, so **memory_compare**, called after the program has done the work that leaks, answers with the objects created and freed since, by type, and what holds the new ones, each with its path to a root ([AI](ai.md)).
 
 **Hot lines**: while a report is open, the editor shows, in the gutter of each file with samples, the share of the samples with that line on the stack, over a bar that is redder the more of them ran on the line itself. Hover it for the numbers. **Debug → Show Hot Lines in the Editor** (or the report's check box) hides or shows them; closing the report removes them. Lines come from the program's symbols (`.pdb`) next to it, so they match the build you profiled.
 
@@ -88,7 +92,8 @@ Meters show counters as their change per interval, gauges as their value, and hi
 - Stacks are managed code only: time spent in the runtime itself or in native libraries shows up under the managed code that called it.
 - A heap snapshot runs a full garbage collection that pauses the program while the heap is walked.
 - Snapshots are kept as `.nettrace` files of the runtime's heap events. `dotnet-gcdump`'s `.gcdump` files open too; neither records fields, so their paths name the objects without the fields that hold them (a dump's name both).
-- Snapshots taken at different times are compared by type: the objects themselves can't be matched across snapshots yet.
+- Recording the moves makes each garbage collection a little longer while Memory Usage collects. Without them (the setting off, a `.gcdump`, a dump, snapshots of different sessions), snapshots are compared by matching: objects of the same type and size under matching referrers are paired, which is a likely pairing, not proof, and a list of identical objects whose members were swapped reads as kept.
+- **What holds the new objects** names one older object only when it alone keeps them: new objects reachable through two older objects (an object in a list and in an event, say) are counted on the roots' line.
 
 ## Benchmarks
 

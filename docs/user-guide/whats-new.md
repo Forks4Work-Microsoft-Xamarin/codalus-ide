@@ -37,6 +37,7 @@ Codalus IDE 1.0 is the first stable release. Since the first preview, 0.1.0, it 
 - **Code Search** (`Ctrl+T`) with a preview you can edit ([editing.md](editing.md#code-search)).
 - **Git**: every repository of a solution in Git Changes, Manage Branches and the Git Repository window, the classic IDE's merge editor, and signing in to GitHub, GitLab and Azure DevOps (Server too) from Git Changes ([git.md](git.md)).
 - **Your setup**: a first-run setup ([getting-started.md](getting-started.md#the-first-run-setup)); four theme families beside the Classic themes ([themes](settings.md#themes)); profiles and Settings Sync ([Settings Sync](settings.md#settings-sync)); the VS Code, ReSharper and Emacs keys; and the interface's text ready for translation.
+- **What keeps memory alive** (from 1.4): the profiler's Memory tab gives each type and object its retained size, shows the dominator tree and each object's shortest paths to its roots, and opens `.gcdump` files and dumps ([profiling.md](profiling.md#the-memory-tab)).
 - **Plugins**: the plugin API is 1.x, with the Plugin Gallery, plugins as NuGet packages and `dotnet new codalus-plugin` ([plugins.md](../plugins.md)).
 - **Large solutions**: opening, analyzing, typing, Git and test runs with hundreds of projects and thousands of files stay responsive.
 - **No telemetry from the tools Codalus IDE runs**: builds, tests and the other tools it starts run with their telemetry turned off ([settings.md](settings.md#updates-and-network-access)).

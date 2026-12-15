@@ -23,7 +23,7 @@ What you can profile: programs on .NET Core 3.0 or later (profiling from launch 
    - **A running .NET process**: pick it from the list (type part of its name or its process id to filter). On Linux, the list starts with the .NET services of the compose app the IDE runs in fast mode (**back (compose service)**): the profiler reaches each one in its container through its diagnostic port, attached while it runs. File I/O and the full dump aren't available for a service. **Debug → Other Debug Targets → Profile Compose Service…** starts CPU Usage and .NET Counters on one directly.
 3. **Start**. While collecting, the status bar says so; click it, or **Stop Collection** on the page or the Debug menu, to stop. A program that ends stops the collection too.
 
-The session is saved in your solution's `.codalus/profiler` folder (one folder per session: `session.json`, `trace.nettrace` with the tools' events, `counters.json`, `heap-1.nettrace`… for snapshots, `full.dmp`), and its report opens. The page lists the saved sessions to open again or delete, and **Compare** shows the selected session against another one (the functions whose share changed most, and the heap's growth when both have snapshots); **Debug → Open Profiling Session…** opens one from anywhere, or any `.nettrace` file recorded by another tool (such as `dotnet-trace`). You may want to add `.codalus/profiler/` to your `.gitignore`.
+The session is saved in your solution's `.codalus/profiler` folder (one folder per session: `session.json`, `trace.nettrace` with the tools' events, `counters.json`, `heap-1.nettrace`… for snapshots, `full.dmp`), and its report opens. The page lists the saved sessions to open again or delete, and **Compare** shows the selected session against another one (the functions whose share changed most, and the heap's growth when both have snapshots); **Debug → Open Profiling Session…** opens one from anywhere, any `.nettrace` file recorded by another tool (such as `dotnet-trace`), a `.gcdump` file from `dotnet-gcdump`, or a dump with its heap (`.dmp`, or a Linux or macOS core dump), each of the last two in a report with only its Memory tab ([the Memory tab](#the-memory-tab)). Opening a `.gcdump` file anywhere else (File → Open, the Solution Explorer) does the same. You may want to add `.codalus/profiler/` to your `.gitignore`.
 
 ## The report
 
@@ -39,13 +39,28 @@ At the top, the **timeline** shows the CPU samples over the session: drag across
 When the session recorded allocations, contention or exceptions, **Stacks of** above the views switches all of them to those: the call tree, bottom-up view, functions and flame graph then count kilobytes allocated (with the allocated type as the last frame), microseconds waited for locks, or exceptions thrown (with their type as the last frame). The other tools have their own tabs:
 
 - **Allocations**: the allocated types by kilobytes; expand one for the stacks that allocate it.
-- **Memory**: pick a snapshot and what to compare it with. Without a baseline, its types by size; with one (by default the snapshot before), what grew, the most first. Select a type for its **paths to roots**: which types hold its objects, up to the root (a static, a stack, a GC handle…) that keeps them alive. **Inspect Objects in the Full Dump** opens the dump to look at objects and their fields.
+- **Memory**: a snapshot's types, what grew since another one, what each object keeps alive and why it's alive ([the Memory tab](#the-memory-tab)).
 - **.NET Async**: tasks and async methods (named after the method, such as `Worker.FetchAsync`) with their duration on the session's time axis; select one for the stack that started it. Search by name.
 - **Threads**: each thread over time (green: running managed code, grey: waiting or in native code, red: blocked on a lock), the stacks that waited for locks, and the thread pool's injections (in bold when it was starved or blocked).
 - **Exceptions**: exceptions over time, then grouped by type and throw site with a message; double-click (or Enter) opens the line that threw.
 - **File I/O**: read and write rates over the session. What the numbers count depends on the OS: on Windows all of the process's I/O (files, network, devices) with operation counts; on Linux the bytes through read and write calls (files, pipes and sockets) and the calls; on macOS the bytes read from and written to disk (cached reads don't count). Per-file detail needs kernel tracing, which isn't available.
 - **Activities**: HTTP requests (the URL, status and time), database commands (from SqlClient, Entity Framework Core, and libraries that tag spans with `db.*`), or `Activity` spans nested under their parents, the longest first or in time order.
 - **Events**: every event in the trace by provider and name (double-click one to list those), and the events themselves with their payloads, filtered by provider, name, text and the timeline's range. **Export for Speedscope** and **Export Chromium Trace** write the current stack profile for [speedscope.app](https://www.speedscope.app) or Perfetto and the browsers' trace viewers (the Chromium export includes the spans, requests and commands); **Save Trace As** copies the `.nettrace`.
+
+### The Memory tab
+
+Pick a snapshot and what to compare it with (**Compare with**). With a baseline (by default the snapshot before), the types are listed by what grew, the most first. Without one, they are listed by size, with two numbers each: **Size**, the bytes of the type's own objects, and **Retained**, what its objects keep alive together, which is what a garbage collection would free if they were gone. **Sort by retained size** (on by default) puts the types that keep the most alive first.
+
+The retained sizes come from the heap's **dominator tree**, computed in the diagnostics host when a snapshot opens; the line next to the view says how many objects a root reaches and how long it took. Choose **Dominator tree** instead of **Types** to see it: at the top the objects that keep the most alive on their own, each expandable to the objects only it keeps alive, with the share of the heap it retains. A large cache, an event that holds every subscriber, a list that is never cleared: each one is a single node near the top.
+
+Select a type for:
+- **who holds it**: the types whose objects reference its objects, up to the root (a static, a stack, a GC handle…) that keeps them alive;
+- **its objects**, the most retained first (their address, size and retained size);
+- for the selected object, or a node selected in the dominator tree, **its shortest paths to roots**: one path through each of its referrers (up to ten), each step an object, ending at its root. Snapshots don't record fields; a dump does, so its paths name the field that holds each object (`Dictionary._entries`, `EventHandler._invocationList`), and a `.gcdump` ends each path at the static, local or handle that roots it.
+
+A large heap needs memory to analyze: about 80 bytes for each object, on top of the snapshot. Above **Debugging → Heap Analysis Memory Limit (MB)** (a quarter of this machine's memory when it's 0, the default), the tab asks first: the types are listed by size, and **Analyze Anyway** computes the rest.
+
+When the session has a full dump, **Retained Sizes of the Full Dump** opens its heap as another snapshot, with field names on its paths; **Inspect Objects in the Full Dump** opens the dump to look at objects and their fields, and its Heap tab's **Retained Sizes and Paths to Roots** brings you back here. The **memory_snapshot** tool of AI Chat answers with the same analysis: the types and the single objects that keep the most alive, each object with its path to a root.
 
 **Hot lines**: while a report is open, the editor shows, in the gutter of each file with samples, the share of the samples with that line on the stack, over a bar that is redder the more of them ran on the line itself. Hover it for the numbers. **Debug → Show Hot Lines in the Editor** (or the report's check box) hides or shows them; closing the report removes them. Lines come from the program's symbols (`.pdb`) next to it, so they match the build you profiled.
 
@@ -72,7 +87,8 @@ Meters show counters as their change per interval, gauges as their value, and hi
 - Profiling the startup project builds it, so it needs a trusted solution; attaching to a running process doesn't.
 - Stacks are managed code only: time spent in the runtime itself or in native libraries shows up under the managed code that called it.
 - A heap snapshot runs a full garbage collection that pauses the program while the heap is walked.
-- Snapshots are kept as `.nettrace` files of the runtime's heap events; `dotnet-gcdump`'s `.gcdump` files can't be opened yet.
+- Snapshots are kept as `.nettrace` files of the runtime's heap events. `dotnet-gcdump`'s `.gcdump` files open too; neither records fields, so their paths name the objects without the fields that hold them (a dump's name both).
+- Snapshots taken at different times are compared by type: the objects themselves can't be matched across snapshots yet.
 
 ## Benchmarks
 

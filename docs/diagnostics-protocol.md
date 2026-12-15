@@ -77,10 +77,14 @@
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `diag/heap/snapshot` | `{processId, outputPath, diagnosticPort?}` | `{path, bytes}` | A GC heap snapshot (an induced full GC that reports the heap, as dotnet-gcdump takes one), kept as a `.nettrace`. |
-| `diag/heap/open` | `{path}` | `{snapshot, path, objects, bytes, types, roots, integrity?}` | `integrity`: how the events fit together (the GCs whose heap walks the file holds, repeated addresses, edges expected and received, roots at no object, unreached objects, lost events), for diagnosing a snapshot. |
+| `diag/heap/open` | `{path}` | `{snapshot, path, objects, bytes, types, roots, format, fieldNames, references, hostBytes, integrity?}` | `path`: a snapshot (`.nettrace`), a `.gcdump` (read by the host's own reader of the format `dotnet-gcdump` writes) or a dump with its heap (a Windows minidump, an ELF or Mach-O core; read with ClrMD), told apart by their first bytes; `format` says which (`nettrace`, `gcdump`, `dump`). `fieldNames`: paths name fields (a dump's). `hostBytes`: what the snapshot takes in the host. `integrity`: how the events fit together (the GCs whose heap walks the file holds, repeated addresses, edges expected and received, roots at no object, unreached objects, lost events), for diagnosing a snapshot. |
 | `diag/heap/close` | `{snapshot}` | `{}` | |
-| `diag/heap/types` | `{snapshot, baseline?, search?, offset, count}` | `{objects, bytes, types: [{id, name, count, bytes, countDelta?, bytesDelta?}], more}` | By bytes; with a `baseline` (another open snapshot), the changes by name, the most growth first (gone types have `id` -1). |
+| `diag/heap/types` | `{snapshot, baseline?, search?, offset, count, sortByRetained?}` | `{objects, bytes, types: [{id, name, count, bytes, countDelta?, bytesDelta?, retained?}], more}` | By bytes; with a `baseline` (another open snapshot), the changes by name, the most growth first (gone types have `id` -1). Once analyzed, `retained`: what the type's objects keep alive together; `sortByRetained` (without a baseline) sorts by it. |
 | `diag/heap/roots` | `{snapshot, path, offset, count}` | `{referrers: [{id, name, count, bytes, hasChildren}], more}` | `path`: a type id, then referrer type ids up. The objects whose first-found referrers match it, grouped by the next referrer: a type (`id` ≥ 0), a root kind (`id` < 0: stack, finalizer queue, GC handle…) or unreached (`id` = int.MinValue). |
+| `diag/heap/analyze` | `{snapshot, memoryLimit?}` | `{done, neededBytes, limitBytes?, reachableObjects, reachableBytes, milliseconds}` | The dominator tree and retained sizes (Lengauer–Tarjan over a virtual root above the roots; ADR 0128). `neededBytes`: the snapshot and its analysis together, about 72 bytes an object and 4 a reference on top of the snapshot; above `memoryLimit` nothing is computed and `done` is false (no limit: compute it). Computed once per open snapshot. |
+| `diag/heap/dominators` | `{snapshot, object?, offset, count}` | `{objects: [{id, address, type, typeName, size, retained, hasChildren}], more, retained}` | The objects `object` keeps alive on its own (none: what the roots keep, the tree's first level), the most retained first; `retained`: the parent's. -33305 before `diag/heap/analyze`. |
+| `diag/heap/instances` | `{snapshot, type, offset, count}` | as `diag/heap/dominators` | A type's objects, the most retained first. -33305 before `diag/heap/analyze`. |
+| `diag/heap/paths` | `{snapshot, object, count}` | `{paths: [{steps: [{object, field?}], root}], referrers}` | Up to `count` shortest paths from the object to a root, each through a different referrer (breadth-first from the roots, then up each referrer's parent chain); the first step is the object, the last the object a root holds, and `root` its kind (a `.gcdump`'s static, local or handle name). `field`: the field of the step above that holds this one (dumps). No paths: no root reaches it. Works before the analysis. |
 
 ## Errors
 
@@ -91,3 +95,4 @@
 | -33302 | No such session. |
 | -33303 | The trace or snapshot isn't open (the shell opens it again and retries). |
 | -33304 | The trace couldn't be read or recorded; the message says why. |
+| -33305 | The snapshot's dominator tree isn't computed yet (`diag/heap/analyze` first; the shell analyzes again after reopening a snapshot the host dropped). |

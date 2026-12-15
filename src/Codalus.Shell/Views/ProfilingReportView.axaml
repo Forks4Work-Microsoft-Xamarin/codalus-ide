@@ -233,7 +233,8 @@
             </WrapPanel>
             <WrapPanel Orientation="Horizontal">
               <RadioButton GroupName="HeapView" IsChecked="{Binding ShowTypes}" Content="{l:T profilingReport.types}" Margin="0,0,12,0" />
-              <RadioButton GroupName="HeapView" IsChecked="{Binding ShowDominators}" IsEnabled="{Binding IsAnalyzed}" Content="{l:T profilingReport.dominatorTree}" Margin="0,0,16,0" />
+              <RadioButton GroupName="HeapView" IsChecked="{Binding ShowDominators}" IsEnabled="{Binding IsAnalyzed}" Content="{l:T profilingReport.dominatorTree}" Margin="0,0,12,0" />
+              <RadioButton GroupName="HeapView" IsChecked="{Binding ShowHolders}" IsEnabled="{Binding CanShowHolders}" IsVisible="{Binding HasBaseline}" Content="{l:T profilingReport.whatHoldsTheNewObjects}" Margin="0,0,16,0" />
               <CheckBox IsChecked="{Binding SortByRetained}" IsEnabled="{Binding IsAnalyzed}" IsVisible="{Binding !HasBaseline}" Content="{l:T profilingReport.sortByRetainedSize}" Margin="0,0,16,0" />
               <TextBlock Classes="muted" Text="{Binding AnalysisStatus}" TextWrapping="Wrap" VerticalAlignment="Center" MaxWidth="700" Margin="0,0,8,0" AutomationProperties.LiveSetting="Polite" />
               <Button Content="{l:T profilingReport.analyzeAnyway}" Command="{Binding AnalyzeAnywayCommand}" IsVisible="{Binding CanAnalyzeAnyway}" />
@@ -250,6 +251,8 @@
                     <TextBlock Text="{Binding Retained}" Width="80" TextAlignment="Right" FontWeight="SemiBold" ToolTip.Tip="{l:T profilingReport.whatTheTypesObjectsKeepAlive}" IsVisible="{Binding Retained, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <TextBlock Text="{Binding SizeDiff}" Width="80" TextAlignment="Right" Foreground="{DynamicResource Shell.Error.Foreground}" IsVisible="{Binding SizeDiff, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <TextBlock Text="{Binding CountDiff}" Width="70" TextAlignment="Right" Classes="muted" IsVisible="{Binding CountDiff, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                    <TextBlock Text="{Binding Created}" Width="80" TextAlignment="Right" Foreground="{DynamicResource Shell.Error.Foreground}" ToolTip.Tip="{l:T profilingReport.objectsCreatedSinceTheBaseline}" IsVisible="{Binding Created, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                    <TextBlock Text="{Binding Freed}" Width="80" TextAlignment="Right" Classes="muted" ToolTip.Tip="{l:T profilingReport.objectsOfTheBaselineFreedSince}" IsVisible="{Binding Freed, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <TextBlock Text="{Binding Name}" MaxWidth="700" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </DataTemplate>
@@ -268,6 +271,21 @@
                 </TreeDataTemplate>
               </TreeView.ItemTemplate>
             </TreeView>
+            <DockPanel IsVisible="{Binding ShowHolders}">
+              <TextBlock DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Text="{Binding HoldersSummary}" Margin="0,0,0,4" AutomationProperties.LiveSetting="Polite" />
+              <ListBox x:Name="HeapHolderList" ItemsSource="{Binding Holders}" SelectedItem="{Binding SelectedHolder}" AutomationProperties.Name="{l:T profilingReport.whatHoldsTheNewObjects}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:HeapHolderRow">
+                    <StackPanel Orientation="Horizontal" Spacing="8" AutomationProperties.Name="{Binding AccessibleName}">
+                      <TextBlock Text="{Binding CreatedBytes}" Width="80" TextAlignment="Right" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding Created}" Width="90" TextAlignment="Right" Foreground="{DynamicResource Shell.Error.Foreground}" />
+                      <TextBlock Text="{Binding Name}" MaxWidth="600" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Address}" Classes="muted" FontSize="{DynamicResource Shell.FontSize.Small}" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
             <GridSplitter Grid.Column="1" ResizeDirection="Columns" />
             <Grid Grid.Column="2" Margin="6,0,0,0" RowDefinitions="2*,4,*,4,2*">
               <DockPanel IsVisible="{Binding ShowTypes}">
@@ -286,7 +304,7 @@
               </DockPanel>
               <GridSplitter Grid.Row="1" ResizeDirection="Rows" IsVisible="{Binding ShowTypes}" />
               <DockPanel Grid.Row="2" IsVisible="{Binding ShowTypes}">
-                <TextBlock DockPanel.Dock="Top" FontWeight="SemiBold" Text="{l:T profilingReport.objectsTheMostRetainedFirst}" Margin="0,4,0,4" />
+                <TextBlock DockPanel.Dock="Top" FontWeight="SemiBold" Text="{Binding ObjectsTitle}" Margin="0,4,0,4" />
                 <ListBox x:Name="HeapObjectList" ItemsSource="{Binding HeapObjects}" SelectedItem="{Binding SelectedHeapObject}" AutomationProperties.Name="{l:T profilingReport.objectsOfTheSelectedType}">
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="vm:HeapObjectRow">

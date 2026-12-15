@@ -24,7 +24,7 @@ public sealed class DiagnosticsSamplesFixture : IAsyncLifetime
         File.Copy(Path.Combine(repo, "samples", "Directory.Build.props"), Path.Combine(_root, "Directory.Build.props"));
         File.Copy(Path.Combine(repo, "samples", "Directory.Packages.props"), Path.Combine(_root, "Directory.Packages.props"));
         Codalus.Tests.FixtureSdk.Pin(_root);
-        foreach (var project in new[] { "CpuBound", "Allocations", "Leaky", "AsyncHeavy", "Activities" })
+        foreach (var project in new[] { "CpuBound", "Allocations", "Leaky", "Churn", "AsyncHeavy", "Activities" })
         {
             var start = new ProcessStartInfo("dotnet", ["build", Path.Combine(Folder, project, project + ".csproj"), "-nologo", "-v", "quiet"])
             {
@@ -37,6 +37,22 @@ public sealed class DiagnosticsSamplesFixture : IAsyncLifetime
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10));
             Assert.True(process.ExitCode == 0, project + ": " + await output);
         }
+    }
+
+    /// <summary>Starts a fixture program that takes its steps from its input (Churn), once it says it started.</summary>
+    public async Task<Process> StartWithInputAsync(string project)
+    {
+        var start = new ProcessStartInfo("dotnet", [Dll(project)])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        var process = Process.Start(start)!;
+        var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.StartsWith(project + " ", line, StringComparison.Ordinal);
+        return process;
     }
 
     /// <summary>Starts a fixture program for <paramref name="seconds"/> (0: until killed); held before Main when <paramref name="suspended"/>.</summary>
@@ -351,6 +367,92 @@ public sealed class DiagnosticsToolsTests(DiagnosticsSamplesFixture fixture) : I
             {
                 Kill(process);
             }
+        }
+    }
+
+    /// <summary>
+    /// Two snapshots of Churn compared object by object (M69b): with the GC's moves recorded between them, every object
+    /// is followed through the compacting GCs, so the 2,000 kept objects are the same ones, the 2,000 let go are freed
+    /// and the 300 new objects of the same type are new; the created objects' holder is the list that keeps them; and
+    /// matched without the moves, the kept and the fresh objects come out the same way.
+    /// </summary>
+    [Fact]
+    public async Task Two_snapshots_compared_object_by_object_through_the_moves_and_matched()
+    {
+        var process = await fixture.StartWithInputAsync("Churn");
+        var opened = new List<HeapSnapshot>();
+        async Task Until(string ready)
+        {
+            string? line;
+            do
+            {
+                line = await process.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            }
+            while (line is not null && line != ready);
+            Assert.Equal(ready, line);
+        }
+
+        try
+        {
+            await Until("ready 1");
+            var movesPath = Path.Combine(_work, "moves.nettrace");
+            var moves = await _diagnostics.StartTraceAsync(process.Id, movesPath, [TraceTools.Moves], null, Timeout());
+            var before = await _diagnostics.TakeHeapSnapshotAsync(process.Id, Path.Combine(_work, "churn-1.nettrace"), Timeout());
+            await process.StandardInput.WriteLineAsync("churn");
+            await process.StandardInput.FlushAsync(TestContext.Current.CancellationToken);
+            await Until("ready 2");
+            var after = await _diagnostics.TakeHeapSnapshotAsync(process.Id, Path.Combine(_work, "churn-2.nettrace"), Timeout());
+            var stopped = await moves.StopAsync(Timeout());
+            Assert.True(stopped.Bytes > 0);
+
+            var first = await _diagnostics.OpenHeapSnapshotAsync(before.Path, Timeout());
+            var second = await _diagnostics.OpenHeapSnapshotAsync(after.Path, Timeout());
+            opened.AddRange([first, second]);
+            var compared = await second.CompareAsync(first, movesPath, Timeout());
+            Assert.True(compared.Method == "moves", $"{compared.Method}: {compared.Reason}");
+            Assert.True(compared.Gcs >= 9, $"{compared.Gcs} GCs followed"); // Churn's nine, and the second snapshot's
+
+            var types = await second.TypesAsync(first, null, 0, 500, Timeout());
+            HeapType Type(string name) => Assert.Single(types.Types, t => t.Name == name);
+            var description = string.Join("; ", types.Types.Take(12).Select(t => $"{t.Name}: +{t.Created} ({t.CreatedBytes} B) -{t.Freed} ({t.CountDelta}), {t.Count} now"));
+            Assert.True(types.Types.All(t => t.Name != "Kept") || Type("Kept") is { Created: 0, Freed: 0 }, description); // unchanged types aren't listed
+            // Every earlier Doomed freed but what a Debug build's stack slot may still hold (one, the last of Churn's loop).
+            var doomed = Type("Doomed");
+            Assert.True(doomed is { Created: 300, Count: <= 302 } && doomed.Freed == doomed.Count - doomed.CountDelta - (doomed.Count - doomed.Created) && doomed.Freed >= 1998, "Doomed: " + description);
+            Assert.True(Type("Fresh") is { Created: 500, Freed: 0 }, "Fresh: " + description);
+            Assert.True(types.Types.Zip(types.Types.Skip(1)).All(p => p.First.CreatedBytes >= p.Second.CreatedBytes), "the most created bytes first: " + description);
+
+            // The fresh objects: each one created since; what keeps them is the list that was already there.
+            Assert.True((await second.AnalyzeAsync(null, Timeout())).Done);
+            var fresh = await second.InstancesAsync(Type("Fresh").Id, 0, 1000, first, Timeout());
+            Assert.Equal(500, fresh.Objects.Count + fresh.More);
+            var holders = await second.HoldersAsync(first, 0, 50, Timeout());
+            var holderText = string.Join("; ", holders.Holders.Select(h => $"{h.Object?.TypeName ?? "[roots]"}: {h.Created} ({h.CreatedBytes})"));
+            // Its new array and the 500 (but one a Debug build's stack slot may hold too: the roots and the list dominate that one).
+            Assert.True(holders.Holders.Any(h => h.Object?.TypeName == "System.Collections.Generic.List<Fresh>" && h.Created >= 500), holderText);
+            Assert.True(holders.Created >= 800, holderText);
+
+            // Matched without the moves (the snapshots opened again, so compared afresh).
+            var firstAgain = await _diagnostics.OpenHeapSnapshotAsync(before.Path, Timeout());
+            var secondAgain = await _diagnostics.OpenHeapSnapshotAsync(after.Path, Timeout());
+            opened.AddRange([firstAgain, secondAgain]);
+            var matched = await secondAgain.CompareAsync(firstAgain, null, Timeout());
+            Assert.Equal("match", matched.Method);
+            Assert.NotNull(matched.Reason);
+            var matchedTypes = await secondAgain.TypesAsync(firstAgain, null, 0, 500, Timeout());
+            var matchedText = string.Join("; ", matchedTypes.Types.Take(12).Select(t => $"{t.Name}: +{t.Created} -{t.Freed} ({t.CountDelta})"));
+            Assert.True(matchedTypes.Types.All(t => t.Name != "Kept") || matchedTypes.Types.Single(t => t.Name == "Kept") is { Created: 0, Freed: 0 }, matchedText);
+            Assert.True(matchedTypes.Types.Single(t => t.Name == "Fresh") is { Created: 500 }, matchedText);
+            await process.StandardInput.WriteLineAsync("exit");
+        }
+        finally
+        {
+            foreach (var snapshot in opened)
+            {
+                await snapshot.DisposeAsync();
+            }
+
+            Kill(process);
         }
     }
 

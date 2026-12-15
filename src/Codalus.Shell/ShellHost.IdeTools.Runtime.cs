@@ -34,6 +34,7 @@ public sealed partial class ShellHost
             "profile_start" => await ProfileStartToolAsync(args, cancellationToken).ConfigureAwait(true),
             "profile_stop" => await ProfileStopToolAsync(args, root, cancellationToken).ConfigureAwait(true),
             "memory_snapshot" => await MemorySnapshotToolAsync(args, cancellationToken).ConfigureAwait(true),
+            "memory_compare" => await MemoryCompareToolAsync(args, cancellationToken).ConfigureAwait(true),
             _ => throw new McpException($"There is no tool '{tool}'."),
         };
         return result with { Text = result.Text.ReplaceLineEndings("\n") };
@@ -420,6 +421,47 @@ public sealed partial class ShellHost
             return IdeToolResult.Error("The diagnostics host (codalus-diaghost) isn't installed with this IDE, so it can't take a heap snapshot.");
         }
 
+        var (target, unreachable) = HeapToolTarget(args);
+        if (target is null)
+        {
+            return IdeToolResult.Error(unreachable!);
+        }
+
+        var top = Math.Clamp(Int(args, "top") ?? 20, 1, 100);
+        AgentHeapBaseline? taken = null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            taken = await TakeAgentBaselineAsync(target, timeout.Token).ConfigureAwait(true);
+            var snapshot = await Profiling.OpenHeapSnapshotAsync(taken.Snapshot, timeout.Token).ConfigureAwait(true);
+            string text;
+            await using (snapshot.ConfigureAwait(true))
+            {
+                text = await HeapSummaryTextAsync(snapshot, target.Name, target.ProcessId, top, timeout.Token).ConfigureAwait(true)
+                    + await HeapAnalysisTextAsync(snapshot, HeapAnalysisLimit(), Math.Min(top, 10), timeout.Token).ConfigureAwait(true);
+            }
+
+            await ReplaceAgentBaselineAsync(taken).ConfigureAwait(true);
+            taken = null;
+            return new(text + "\n\n" + BaselineNote(_agentHeapBaseline!));
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return IdeToolResult.Error("The heap snapshot took more than 5 minutes; it was abandoned.");
+        }
+        finally
+        {
+            if (taken is not null)
+            {
+                await taken.DisposeAsync().ConfigureAwait(true);
+            }
+        }
+    }
+
+    /// <summary>The program (or compose service) a memory tool reads, or why there's none.</summary>
+    private (AgentHeapTarget? Target, string? Error) HeapToolTarget(JsonElement args)
+    {
         var service = Str(args, "service") is { Length: > 0 } named ? named : null;
         DiagnosticsTarget snapshotTarget;
         string snapshotName;
@@ -430,49 +472,26 @@ public sealed partial class ShellHost
             // A compose service in fast mode, through its diagnostic port (M63b).
             if (ComposeProfileTarget(service) is not { } socket)
             {
-                return IdeToolResult.Error("The compose service can't be reached" + (NotificationSince(notified) is { } why ? ": " + why : "."));
+                return (null, "The compose service can't be reached" + (NotificationSince(notified) is { } why ? ": " + why : "."));
             }
 
             (snapshotTarget, snapshotName, snapshotId) = (DiagnosticsTarget.Socket(socket), service, 0);
         }
         else if (AgentProgram() is not { } program)
         {
-            return IdeToolResult.Error("No program runs: start it with run_project or debug_start first.");
+            return (null, "No program runs: start it with run_project or debug_start first.");
         }
         else if (program.Debugged && Debugger.State == DebugState.Stopped)
         {
             // The snapshot's full garbage collection needs the program's threads to run.
-            return IdeToolResult.Error("The program is stopped under the debugger, and a heap snapshot needs it running: debug_continue first.");
+            return (null, "The program is stopped under the debugger, and a heap snapshot needs it running: debug_continue first.");
         }
         else
         {
             (snapshotTarget, snapshotName, snapshotId) = (DiagnosticsTarget.Process(program.ProcessId), program.Name, program.ProcessId);
         }
 
-        var top = Math.Clamp(Int(args, "top") ?? 20, 1, 100);
-        var folder = Path.Combine(Path.GetTempPath(), "codalus-heap-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
-        try
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            var file = Path.Combine(folder, "heap.nettrace");
-            await Profiling.TakeHeapSnapshotAsync(snapshotTarget, file, timeout.Token).ConfigureAwait(true);
-            var snapshot = await Profiling.OpenHeapSnapshotAsync(file, timeout.Token).ConfigureAwait(true);
-            await using (snapshot.ConfigureAwait(true))
-            {
-                var text = await HeapSummaryTextAsync(snapshot, snapshotName, snapshotId, top, timeout.Token).ConfigureAwait(true);
-                return new(text + await HeapAnalysisTextAsync(snapshot, HeapAnalysisLimit(), Math.Min(top, 10), timeout.Token).ConfigureAwait(true));
-            }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return IdeToolResult.Error("The heap snapshot took more than 5 minutes; it was abandoned.");
-        }
-        finally
-        {
-            TryDeleteFolder(folder);
-        }
+        return (new AgentHeapTarget(snapshotTarget, snapshotName, snapshotId, service is null ? "process:" + snapshotId.ToString(CultureInfo.InvariantCulture) : "service:" + service), null);
     }
 
     /// <summary>The largest types of a snapshot, and for the first few the heaviest path of referrers to a GC root.</summary>

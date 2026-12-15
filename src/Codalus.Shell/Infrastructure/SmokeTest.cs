@@ -1325,6 +1325,7 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         // M18b: the other profiler tools (ADR 0046) and BenchmarkDotNet.
         await StepAsync("profiler.tools", "M18", "The Performance Profiler records .NET Async, threads and contention, exceptions and allocations of an async program; the report shows each", ProfilerToolsStepAsync).ConfigureAwait(true);
         await StepAsync("profiler.memory", "M18", "Memory Usage takes two heap snapshots of a leaking program; the report's diff shows the leaked type growing, with its paths to roots", ProfilerMemoryStepAsync).ConfigureAwait(true);
+        await StepAsync("profiler.compare", "M69b", "The two snapshots compared object by object through the GC's moves the session recorded: new Orders, and what holds the new objects with its paths to roots", ProfilerCompareStepAsync).ConfigureAwait(true);
         await StepAsync("profiler.retained", "M69", "The same report without a baseline: retained sizes by type, an Order's shortest paths to its roots, and the dominator tree (the diagnostics host's analysis)", ProfilerRetainedStepAsync).ConfigureAwait(true);
         await StepAsync("benchmarks.run", "M18", "A benchmark's gutter glyph runs it with BenchmarkDotNet; the Benchmarks window shows its result", BenchmarksStepAsync).ConfigureAwait(true);
 
@@ -3895,6 +3896,13 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         Restore(editor, original);
         await shell.Previewer.InvalidateAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(true);
     }
+    /// <summary>
+    /// The projects of the Diagnostics sample's solution, counted from its file: a fixed count went stale when M69b
+    /// added the Churn sample, and every profiler step waited out its limit for a sixth project (run 49495818278).
+    /// </summary>
+    private static int DiagnosticsProjects(string folder) =>
+        File.ReadLines(Path.Combine(folder, "Diagnostics.slnx")).Count(line => line.TrimStart().StartsWith("<Project ", StringComparison.Ordinal));
+
     private async Task ProfilerStepAsync()
     {
         await WaitAsync(() => shell.Runs.Running.Count == 0, "the previous run has stopped", 60).ConfigureAwait(true);
@@ -3905,7 +3913,8 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         }
 
         await shell.OpenSolutionAsync(Path.Combine(target, "Diagnostics.slnx")).ConfigureAwait(true);
-        await WaitAsync(() => shell.Solutions.Projects.Count == 6 && shell.Solutions.Progress is { Completed: true }, "the Diagnostics solution is open", 300).ConfigureAwait(true);
+        var projects = DiagnosticsProjects(target);
+        await WaitAsync(() => shell.Solutions.Projects.Count == projects && shell.Solutions.Progress is { Completed: true }, "the Diagnostics solution is open", 300).ConfigureAwait(true);
         shell.SetStartupProject(Path.Combine(target, "CpuBound", "CpuBound.csproj"));
         var hub = shell.OpenProfiler();
         var run = await hub.StartAsync().ConfigureAwait(true);
@@ -3965,7 +3974,8 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
             await shell.OpenSolutionAsync(Path.Combine(target, "Diagnostics.slnx")).ConfigureAwait(true);
         }
 
-        await WaitAsync(() => shell.Solutions.Projects.Count == 6 && shell.Solutions.Progress is { Completed: true }, "the Diagnostics solution is open", 300).ConfigureAwait(true);
+        var projects = DiagnosticsProjects(target);
+        await WaitAsync(() => shell.Solutions.Projects.Count == projects && shell.Solutions.Progress is { Completed: true }, "the Diagnostics solution is open", 300).ConfigureAwait(true);
         Directory.CreateDirectory(Path.Combine(target, project, "Properties"));
         File.WriteAllText(Path.Combine(target, project, "Properties", "launchSettings.json"), $$"""{ "profiles": { "{{project}}": { "commandName": "Project", "commandLineArgs": "{{arguments}}" } } }""");
         var path = shell.Solutions.Projects.Values.First(p => p.Name == project).Path;
@@ -4063,6 +4073,30 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         Console.Out.WriteLine($"  {report.HeapSummary}; Order {order!.CountDiff}, held by {report.Referrers[0].Name}");
         await RenderedAsync().ConfigureAwait(true);
         Screenshot("smoke-test-profiler-memory.png");
+    }
+
+    private async Task ProfilerCompareStepAsync()
+    {
+        var report = LatestReport();
+        Check(report is { Snapshots.Count: 2, HasBaseline: true }, "the memory report of the step before is open, compared with its first snapshot");
+        Check(report!.Session.MovesPath is { } moves && File.Exists(moves), "the session recorded the GC's moves: " + report.Session.MovesPath + " " + LastNotifications());
+        var order = report.HeapTypes.FirstOrDefault(t => t.Name == "Order");
+        Check(order is { Type.Created: > 0 }, "new Orders since the first snapshot: " + report.HeapSummary);
+        Check(report.HeapSummary?.Contains("followed through the", StringComparison.Ordinal) == true, "compared through the moves: " + report.HeapSummary);
+        await WaitAsync(() => report.CanShowHolders || report.CanAnalyzeAnyway, "the snapshot is analyzed", 120).ConfigureAwait(true);
+        Check(report.CanShowHolders, "the analysis ran under the memory limit: " + report.AnalysisStatus);
+        report.ShowHolders = true;
+        await WaitAsync(() => report.Holders.Count > 0, "what holds the new objects", 60).ConfigureAwait(true);
+        if (report.Holders.FirstOrDefault(h => h.Holder.Object is not null) is { } holder)
+        {
+            report.SelectedHolder = holder;
+            await WaitAsync(() => report.HeapPaths.Count > 0, "a holder's paths to its roots", 60).ConfigureAwait(true);
+        }
+
+        Console.Out.WriteLine($"  {report.HeapSummary}; Order {order!.Created}; {report.HoldersSummary}");
+        await RenderedAsync().ConfigureAwait(true);
+        Screenshot("smoke-test-profiler-compare.png");
+        report.ShowTypes = true;
     }
 
     private async Task ProfilerRetainedStepAsync()

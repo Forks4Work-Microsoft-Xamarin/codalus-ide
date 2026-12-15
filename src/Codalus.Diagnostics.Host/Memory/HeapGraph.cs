@@ -56,6 +56,12 @@ internal sealed class HeapGraph
     /// <summary>What the snapshot was read from: <c>nettrace</c>, <c>gcdump</c> or <c>dump</c>.</summary>
     public string Format { get; private set; } = "nettrace";
 
+    /// <summary>
+    /// The number of the induced GC whose heap walk this is (a <c>.nettrace</c> snapshot's; null for a <c>.gcdump</c> or a
+    /// dump): the GC moves recorded after it, up to the other snapshot's, say which objects are the same (M69b).
+    /// </summary>
+    public int? GcIndex { get; internal set; }
+
     /// <summary>Whether references carry their field's name (a dump's; the runtime's heap events have none).</summary>
     public bool HasFieldNames => _edgeFields is not null;
 
@@ -195,6 +201,7 @@ internal sealed class HeapGraph
         var builder = new Builder();
         var clr = new ClrTraceEventParser(source);
         int? dumping = null;
+        int? induced = null;
         var done = false;
         var events = 0;
         var gc = "before any GC";
@@ -204,6 +211,7 @@ internal sealed class HeapGraph
             if (dumping is null && !done && e.Depth == 2 && e.Reason == GCReason.Induced)
             {
                 dumping = e.Count;
+                induced = e.Count;
             }
         };
         clr.GCStop += e =>
@@ -295,6 +303,7 @@ internal sealed class HeapGraph
         source.Process();
         cancellationToken.ThrowIfCancellationRequested();
         var graph = builder.Build();
+        graph.GcIndex = induced;
         graph.Integrity += $"; {source.EventsLost} events lost";
         return graph;
     }
@@ -388,26 +397,41 @@ internal sealed class HeapGraph
                 return "(type 0x" + id.ToString("x", System.Globalization.CultureInfo.InvariantCulture) + ")";
             }
 
-            if (type.Parameters.Length == 0 || depth > 4)
-            {
-                return type.Name;
-            }
-
-            // Dictionary`2 with its parameters: Dictionary<Int32, Order>.
+            // An array's parameter is its element type, already in its name ("Fresh[]"): only a generic type's are added.
             var name = type.Name;
             var tick = name.IndexOf('`', StringComparison.Ordinal);
-            var builder = new StringBuilder(tick > 0 ? name[..tick] : name).Append('<');
+            if (type.Parameters.Length == 0 || depth > 4 || tick <= 0)
+            {
+                return name;
+            }
+
+            // Dictionary`2 with its parameters: Dictionary<Int32, Order>. The runtime may name them too
+            // ("List`1[Fresh]"): that list is dropped for ours, and what follows it (an array's "[]") kept.
+            var builder = new StringBuilder(name[..tick]).Append('<');
             for (var i = 0; i < type.Parameters.Length; i++)
             {
                 builder.Append(i == 0 ? string.Empty : ", ").Append(Name(type.Parameters[i], depth + 1));
             }
 
-            if (tick > 0 && name.IndexOf('[', tick) is >= 0 and var array)
+            builder.Append('>');
+            var rest = tick + 1;
+            while (rest < name.Length && char.IsAsciiDigit(name[rest]))
             {
-                return builder.Append('>').Append(name[array..]).ToString();
+                rest++;
             }
 
-            return builder.Append('>').ToString();
+            if (rest + 1 < name.Length && name[rest] == '[' && name[rest + 1] is not ']' and not ',')
+            {
+                var open = 0;
+                do
+                {
+                    open += name[rest] == '[' ? 1 : name[rest] == ']' ? -1 : 0;
+                    rest++;
+                }
+                while (rest < name.Length && open > 0);
+            }
+
+            return builder.Append(name[rest..]).ToString();
         }
 
         public HeapGraph Build(string format = "nettrace")
@@ -527,11 +551,57 @@ internal sealed class HeapGraph
 
     /// <summary>
     /// Types by bytes (or by what they keep alive, once analyzed, with <paramref name="sortByRetained"/>), or by growth
-    /// against <paramref name="baseline"/> (types matched by name).
+    /// against <paramref name="baseline"/> (types matched by name); once compared with it object by object
+    /// (<paramref name="comparison"/>, M69b), with the objects created and freed since, the most created bytes first.
     /// </summary>
-    public HeapTypesResult Types(HeapGraph? baseline, string? search, int offset, int count, bool sortByRetained = false)
+    public HeapTypesResult Types(HeapGraph? baseline, string? search, int offset, int count, bool sortByRetained = false, HeapComparison? comparison = null)
     {
         var rows = new List<HeapType>();
+        if (comparison is not null && (baseline is null || comparison.Earlier != baseline || comparison.Later != this))
+        {
+            comparison = null;
+        }
+
+        Dictionary<string, (int Count, long Bytes)>? freed = null;
+        if (comparison is not null)
+        {
+            freed = new Dictionary<string, (int, long)>(StringComparer.Ordinal);
+            for (var node = 0; node < baseline!.ObjectCount; node++)
+            {
+                if (comparison.IsFreed(node) && !baseline.IsRootLabel(node))
+                {
+                    var name = baseline.TypeName(baseline.TypeOf(node));
+                    var entry = freed.GetValueOrDefault(name);
+                    freed[name] = (entry.Count + 1, entry.Bytes + baseline.SizeOf(node));
+                }
+            }
+        }
+
+        HeapType Compared(HeapType row, int type)
+        {
+            if (comparison is null)
+            {
+                return row;
+            }
+
+            int created = 0;
+            long createdBytes = 0;
+            if (type >= 0)
+            {
+                foreach (var node in ObjectsOf(type))
+                {
+                    if (comparison.IsCreated(node))
+                    {
+                        created++;
+                        createdBytes += SizeOf(node);
+                    }
+                }
+            }
+
+            var gone = freed!.GetValueOrDefault(row.Name);
+            return row with { Created = created, CreatedBytes = createdBytes, Freed = gone.Count, FreedBytes = gone.Bytes };
+        }
+
         Dictionary<string, (int Count, long Bytes)>? before = null;
         if (baseline is not null)
         {
@@ -559,7 +629,7 @@ internal sealed class HeapGraph
             if (before is not null)
             {
                 var old = before.GetValueOrDefault(name);
-                rows.Add(new HeapType(type, name, objects.Count, bytes, objects.Count - old.Count, bytes - old.Bytes));
+                rows.Add(Compared(new HeapType(type, name, objects.Count, bytes, objects.Count - old.Count, bytes - old.Bytes), type));
             }
             else
             {
@@ -570,13 +640,15 @@ internal sealed class HeapGraph
         if (before is not null)
         {
             // Types that are gone: shrinking to nothing is a change too.
-            rows.AddRange(before.Where(b => !seen.Contains(b.Key)).Select(b => new HeapType(-1, b.Key, 0, 0, -b.Value.Count, -b.Value.Bytes)));
+            rows.AddRange(before.Where(b => !seen.Contains(b.Key)).Select(b => Compared(new HeapType(-1, b.Key, 0, 0, -b.Value.Count, -b.Value.Bytes), -1)));
         }
 
         var matching = rows.Where(r => string.IsNullOrEmpty(search) || r.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
         var ordered = (before is null
             ? (sortByRetained && Analysis is not null ? matching.OrderByDescending(r => r.Retained) : matching.OrderByDescending(r => r.Bytes)).ThenByDescending(r => r.Count)
-            : matching.Where(r => r.CountDelta != 0 || r.BytesDelta != 0).OrderByDescending(r => r.BytesDelta).ThenByDescending(r => r.CountDelta))
+            : comparison is not null
+                ? matching.Where(r => r.Created > 0 || r.Freed > 0 || r.CountDelta != 0 || r.BytesDelta != 0).OrderByDescending(r => r.CreatedBytes).ThenByDescending(r => r.BytesDelta).ThenByDescending(r => r.CountDelta)
+                : matching.Where(r => r.CountDelta != 0 || r.BytesDelta != 0).OrderByDescending(r => r.BytesDelta).ThenByDescending(r => r.CountDelta))
             .ThenBy(r => r.Name, StringComparer.Ordinal)
             .ToList();
         var page = ordered.Skip(offset).Take(Math.Clamp(count, 0, 5000)).ToList();
@@ -670,8 +742,8 @@ internal sealed class HeapGraph
         return new HeapObjectsResult(page, Math.Max(0, children.Length - offset - page.Count), node is { } parent ? analysis.RetainedOf(parent) : analysis.ReachableBytes);
     }
 
-    /// <summary>A type's instances, the most retained first.</summary>
-    public HeapObjectsResult Instances(int type, int offset, int count)
+    /// <summary>A type's instances (only those created since a baseline, with its <paramref name="comparison"/>), the most retained first.</summary>
+    public HeapObjectsResult Instances(int type, int offset, int count, HeapComparison? comparison = null)
     {
         var analysis = Analyzed();
         if (type < 0 || type >= TypeCount)
@@ -679,7 +751,7 @@ internal sealed class HeapGraph
             throw new ArgumentException("No such type in the snapshot.");
         }
 
-        var instances = _byType[type].OrderByDescending(analysis.RetainedOf).ThenBy(i => i).ToArray();
+        var instances = _byType[type].Where(i => comparison is null || comparison.IsCreated(i)).OrderByDescending(analysis.RetainedOf).ThenBy(i => i).ToArray();
         var page = Page(instances, offset, count);
         return new HeapObjectsResult(page, Math.Max(0, instances.Length - offset - page.Count), analysis.RetainedOfType(type));
     }
@@ -693,6 +765,87 @@ internal sealed class HeapGraph
         }
 
         return page;
+    }
+
+    /// <summary>
+    /// What keeps the objects created since the baseline alive (M69b): for each created object reached from a root, the
+    /// nearest object above it in the dominator tree that the baseline already had (or the roots, when none is), with
+    /// the count and bytes of the created objects each one keeps; the most bytes first.
+    /// </summary>
+    public HeapHoldersResult Holders(HeapComparison comparison, int offset, int count)
+    {
+        var analysis = Analyzed();
+        if (comparison.Later != this)
+        {
+            throw new ArgumentException("The comparison isn't of this snapshot.");
+        }
+
+        // The nearest older object above each object, found once per object: each chain of created objects is walked
+        // to its first older one, and every object on it remembers the answer.
+        const int Unknown = int.MinValue + 1;
+        var holder = new int[ObjectCount];
+        Array.Fill(holder, Unknown);
+        var chain = new List<int>();
+        int HolderOf(int node)
+        {
+            chain.Clear();
+            var at = node;
+            int found;
+            while (true)
+            {
+                if (holder[at] != Unknown)
+                {
+                    found = holder[at];
+                    break;
+                }
+
+                if (!comparison.IsCreated(at))
+                {
+                    found = at;
+                    break;
+                }
+
+                chain.Add(at);
+                var up = analysis.DominatorOf(at);
+                if (up < 0)
+                {
+                    found = HeapAnalysis.Top;
+                    break;
+                }
+
+                at = up;
+            }
+
+            foreach (var step in chain)
+            {
+                holder[step] = found;
+            }
+
+            return found;
+        }
+
+        var groups = new Dictionary<int, (int Count, long Bytes)>();
+        var created = 0;
+        long createdBytes = 0;
+        for (var node = 0; node < ObjectCount; node++)
+        {
+            if (!comparison.IsCreated(node) || IsRootLabel(node) || analysis.DominatorOf(node) == Unreached)
+            {
+                continue;
+            }
+
+            var keeper = HolderOf(node);
+            var entry = groups.GetValueOrDefault(keeper);
+            groups[keeper] = (entry.Count + 1, entry.Bytes + _sizes[node]);
+            created++;
+            createdBytes += _sizes[node];
+        }
+
+        var ordered = groups.OrderByDescending(g => g.Value.Bytes).ThenByDescending(g => g.Value.Count).ThenBy(g => g.Key).ToList();
+        var page = ordered.Skip(Math.Max(0, offset)).Take(Math.Clamp(count, 0, 1000))
+            .Select(g => new HeapHolder(g.Key >= 0 ? Describe(g.Key) : null, g.Value.Count, g.Value.Bytes))
+            .ToList();
+        return new HeapHoldersResult(page, Math.Max(0, ordered.Count - Math.Max(0, offset) - page.Count), created, createdBytes);
     }
 
     /// <summary>

@@ -24,7 +24,7 @@ public sealed class ProfilerToolsShellTests
         File.WriteAllText(Path.Combine(folder, startup, "Properties", "launchSettings.json"), $$"""{ "profiles": { "{{startup}}": { "commandName": "Project", "commandLineArgs": "{{arguments}}" } } }""");
         f.Shell.Trust.Trust(Path.GetDirectoryName(folder)!);
         await f.Shell.OpenSolutionAsync(Path.Combine(folder, "Diagnostics.slnx"));
-        await ShellFixture.PumpUntil(() => f.Shell.Solutions.Projects.Count == 6 && f.Shell.Solutions.Progress is { Completed: true }, seconds: 300);
+        await ShellFixture.PumpUntil(() => f.Shell.Solutions.Projects.Count == 7 && f.Shell.Solutions.Progress is { Completed: true }, seconds: 300);
         f.Shell.SetStartupProject(Path.Combine(folder, startup, startup + ".csproj"));
         return folder;
     }
@@ -170,6 +170,26 @@ public sealed class ProfilerToolsShellTests
         Assert.Equal(1, report.SelectedBaseline?.Snapshot?.Number); // compared with the one before
         var order = report.HeapTypes.First(t => t.Name == "Order");
         Assert.True(order.Type.CountDelta > 0, order.AccessibleName);
+
+        // Compared object by object through the GC's moves the session recorded (M69b): the orders added since are new.
+        Assert.True(report.Session.MovesPath is { } moves && File.Exists(moves), $"No moves recorded: {report.Session.MovesPath}");
+        Assert.True(order.Type.Created > 0, order.AccessibleName);
+        Assert.Contains("followed through the", report.HeapSummary, StringComparison.Ordinal);
+        Assert.NotNull(order.Created);
+
+        // What keeps the new objects alive, once the snapshot is analyzed; and the type's new objects.
+        await ShellFixture.PumpUntil(() => report.CanShowHolders, seconds: 120, describe: () => $"analysis: {report.AnalysisStatus}");
+        report.ShowHolders = true;
+        await ShellFixture.PumpUntil(() => report.Holders.Count > 0, seconds: 60, describe: () => $"holders: {report.HoldersSummary}");
+        Assert.Contains("objects created since snapshot 1", report.HoldersSummary, StringComparison.Ordinal);
+        if (report.Holders.FirstOrDefault(h => h.Holder.Object is not null) is { } holder)
+        {
+            report.SelectedHolder = holder;
+            await ShellFixture.PumpUntil(() => report.HeapPaths.Count > 0, seconds: 60, describe: () => $"paths: {report.PathsSummary}");
+        }
+
+        report.ShowTypes = true;
+        Assert.Contains("New objects", report.ObjectsTitle, StringComparison.Ordinal);
 
         // Paths to roots for Order.
         report.SelectedHeapType = order;

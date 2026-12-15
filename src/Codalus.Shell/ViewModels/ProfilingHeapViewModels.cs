@@ -21,6 +21,23 @@ public sealed record HeapObjectRow(HeapObject Object)
     public string AccessibleName => Localizer.Format("msg.profilingHeap.objectAccessibleName", "{0} {1}: {2}, keeps {3} alive", Name, Address, Size, Retained);
 }
 
+/// <summary>
+/// What keeps objects created since the baseline alive (M69b, ADR 0129): an older object above them in the dominator
+/// tree, with how many and how much it keeps; no object: the roots themselves, or more than one older object together.
+/// </summary>
+public sealed record HeapHolderRow(HeapHolder Holder)
+{
+    public string Name => Holder.Object?.TypeName ?? Localizer.Get("msg.profilingHeap.heldByRoots", "[the roots, or more than one older object]");
+
+    public string Address => Holder.Object?.Address ?? string.Empty;
+
+    public string Created => Localizer.Format("msg.profilingToolViewModels.heapTypeCreated", "{0:N0} new", Holder.Created);
+
+    public string CreatedBytes => DumpHeapRow.Bytes(Holder.CreatedBytes);
+
+    public string AccessibleName => Localizer.Format("msg.profilingHeap.holderAccessibleName", "{0} {1} keeps {2:N0} new objects alive ({3})", Name, Address, Holder.Created, CreatedBytes);
+}
+
 /// <summary>A node of the dominator tree: an object and what it alone keeps alive (expandable), or the "more" line.</summary>
 public sealed class HeapDominatorNodeViewModel : ObservableObject
 {
@@ -115,11 +132,24 @@ public sealed record HeapPathRow(int Number, HeapPath Path)
 /// <summary>
 /// The Memory tab's analysis (M69, ADR 0128): the dominator tree computed in the host when a snapshot is shown (asked
 /// first above the memory limit), types by what they keep alive, the tree itself, a type's objects by retained size, and
-/// the shortest paths from the selected object to its roots.
+/// the shortest paths from the selected object to its roots. Against a baseline (M69b, ADR 0129): the snapshots compared
+/// object by object, a type's created objects, and what keeps the created objects alive.
 /// </summary>
 public sealed partial class ProfilingReportViewModel
 {
-    private bool _showDominators;
+    /// <summary>What the Memory tab's left side shows.</summary>
+    private enum HeapView
+    {
+        Types,
+        Dominators,
+
+        /// <summary>What keeps the objects created since the baseline alive (M69b).</summary>
+        Holders,
+    }
+
+    private HeapView _heapView;
+    private HeapHolderRow? _selectedHolder;
+    private string? _holdersSummary;
     private bool _sortByRetained = true;
     private string? _analysisStatus;
     private bool _canAnalyzeAnyway;
@@ -134,12 +164,12 @@ public sealed partial class ProfilingReportViewModel
 
     public bool ShowTypes
     {
-        get => !_showDominators;
+        get => _heapView == HeapView.Types;
         set
         {
             if (value)
             {
-                ShowDominators = false;
+                SetHeapView(HeapView.Types);
             }
         }
     }
@@ -147,28 +177,96 @@ public sealed partial class ProfilingReportViewModel
     /// <summary>The dominator tree in place of the types: what each object alone keeps alive.</summary>
     public bool ShowDominators
     {
-        get => _showDominators;
+        get => _heapView == HeapView.Dominators;
         set
         {
-            if (SetField(ref _showDominators, value))
+            if (value)
             {
-                OnPropertyChanged(nameof(ShowTypes));
-                OnPropertyChanged(nameof(PathsRow));
-                OnPropertyChanged(nameof(PathsRowSpan));
-                HeapPaths.Clear();
-                PathsSummary = null;
-                if (value)
-                {
-                    _ = LoadDominatorTreeAsync();
-                }
+                SetHeapView(HeapView.Dominators);
+            }
+            else if (_heapView == HeapView.Dominators)
+            {
+                SetHeapView(HeapView.Types);
             }
         }
     }
 
-    /// <summary>The paths pane: under the type's referrers and objects, or the whole column beside the dominator tree.</summary>
-    public int PathsRow => _showDominators ? 0 : 4;
+    /// <summary>What keeps the objects created since the baseline alive, in place of the types (M69b).</summary>
+    public bool ShowHolders
+    {
+        get => _heapView == HeapView.Holders;
+        set
+        {
+            if (value)
+            {
+                SetHeapView(HeapView.Holders);
+            }
+            else if (_heapView == HeapView.Holders)
+            {
+                SetHeapView(HeapView.Types);
+            }
+        }
+    }
 
-    public int PathsRowSpan => _showDominators ? 5 : 1;
+    /// <summary>The holders need a baseline to compare with and the dominator tree.</summary>
+    public bool CanShowHolders => HasBaseline && IsAnalyzed;
+
+    private void SetHeapView(HeapView view)
+    {
+        if (_heapView == view)
+        {
+            return;
+        }
+
+        _heapView = view;
+        OnPropertyChanged(nameof(ShowTypes));
+        OnPropertyChanged(nameof(ShowDominators));
+        OnPropertyChanged(nameof(ShowHolders));
+        OnPropertyChanged(nameof(PathsRow));
+        OnPropertyChanged(nameof(PathsRowSpan));
+        HeapPaths.Clear();
+        PathsSummary = null;
+        if (view == HeapView.Dominators)
+        {
+            _ = LoadDominatorTreeAsync();
+        }
+        else if (view == HeapView.Holders)
+        {
+            _ = LoadHoldersAsync();
+        }
+    }
+
+    /// <summary>The paths pane: under the type's referrers and objects, or the whole column beside the dominator tree or the holders.</summary>
+    public int PathsRow => _heapView == HeapView.Types ? 4 : 0;
+
+    public int PathsRowSpan => _heapView == HeapView.Types ? 1 : 5;
+
+    /// <summary>The holders of the objects created since the baseline, the most created bytes first.</summary>
+    public ObservableCollection<HeapHolderRow> Holders { get; } = [];
+
+    public HeapHolderRow? SelectedHolder
+    {
+        get => _selectedHolder;
+        set
+        {
+            if (SetField(ref _selectedHolder, value) && value?.Holder.Object is { } obj)
+            {
+                _ = LoadPathsAsync(obj);
+            }
+        }
+    }
+
+    /// <summary>How many objects were created since the baseline, and what the list shows.</summary>
+    public string? HoldersSummary
+    {
+        get => _holdersSummary;
+        private set => SetField(ref _holdersSummary, value);
+    }
+
+    /// <summary>The objects list's title: a type's objects, or only those created since the baseline.</summary>
+    public string ObjectsTitle => HasBaseline
+        ? Localizer.Get("msg.profilingHeap.newObjectsTheMostRetainedFirst", "New objects since the baseline (the most retained first)")
+        : Localizer.Get("profilingReport.objectsTheMostRetainedFirst", "Objects (the most retained first)");
 
     public bool IsAnalyzed => _selectedSnapshot?.Snapshot.Analyzed == true;
 
@@ -279,11 +377,16 @@ public sealed partial class ProfilingReportViewModel
             _reachableBytes = result.ReachableBytes;
             AnalysisStatus = Localizer.Format("msg.profilingHeap.analyzed", "{0:N0} objects reachable from a root, {1}", result.ReachableObjects, DumpHeapRow.Bytes(result.ReachableBytes));
             OnPropertyChanged(nameof(IsAnalyzed));
+            OnPropertyChanged(nameof(CanShowHolders));
             OnPropertyChanged(nameof(ReachableBytes));
             await LoadHeapTypesAsync().ConfigureAwait(true);
-            if (_showDominators)
+            if (_heapView == HeapView.Dominators)
             {
                 await LoadDominatorTreeAsync().ConfigureAwait(true);
+            }
+            else if (_heapView == HeapView.Holders)
+            {
+                await LoadHoldersAsync().ConfigureAwait(true);
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException or JsonRpcRemoteException or JsonRpcConnectionLostException or OperationCanceledException)
@@ -341,14 +444,17 @@ public sealed partial class ProfilingReportViewModel
     {
         HeapObjects.Clear();
         OnPropertyChanged(nameof(HasHeapObjects));
-        if (_selectedHeapType is not { Type.Id: >= 0 } type || _selectedSnapshot is not { } row || !row.Snapshot.Analyzed || _selectedBaseline?.Snapshot is not null)
+        OnPropertyChanged(nameof(ObjectsTitle));
+        if (_selectedHeapType is not { Type.Id: >= 0 } type || _selectedSnapshot is not { } row || !row.Snapshot.Analyzed)
         {
             return;
         }
 
         try
         {
-            var result = await row.Snapshot.InstancesAsync(type.Type.Id, 0, Page, _refresh.Token).ConfigureAwait(true);
+            // With a baseline, the type's objects created since (M69b): the ones a leak adds.
+            var since = _selectedBaseline?.Snapshot?.Snapshot;
+            var result = await row.Snapshot.InstancesAsync(type.Type.Id, 0, Page, since, _refresh.Token).ConfigureAwait(true);
             HeapObjects.Clear();
             foreach (var obj in result.Objects)
             {
@@ -394,6 +500,83 @@ public sealed partial class ProfilingReportViewModel
         }
     }
 
+    /// <summary>
+    /// Compares the snapshot with the baseline object by object (M69b): through the session's recording of the GC's
+    /// moves when both are its snapshots, matched otherwise. Null when it couldn't (the summary says why).
+    /// </summary>
+    private async Task<HeapComparisonResult?> CompareAsync(HeapSnapshotRow row, HeapSnapshotRow baseline)
+    {
+        var moves = Session.MovesPath is { } path && File.Exists(path) && Session.SnapshotPaths.Contains(row.Path) && Session.SnapshotPaths.Contains(baseline.Path)
+            ? path
+            : null;
+        try
+        {
+            return await row.Snapshot.CompareAsync(baseline.Snapshot, moves, _refresh.Token).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonRpcRemoteException or JsonRpcConnectionLostException or OperationCanceledException)
+        {
+            AnalysisStatus = ex.Message;
+            return null;
+        }
+    }
+
+    private static string ComparisonSummary(HeapSnapshotRow row, HeapSnapshotRow baseline, HeapTypesResult types, HeapComparisonResult compared)
+    {
+        var how = compared.Method == "moves"
+            ? Localizer.Format("msg.profilingHeap.comparedThroughMoves", "each object followed through the garbage collections between them ({0:N0})", compared.Gcs)
+            : Localizer.Format("msg.profilingHeap.comparedByMatching", "objects matched by type, size and referrers, as {0}", compared.Reason ?? string.Empty);
+        return Localizer.Format(
+            "msg.profilingHeap.comparisonSummary",
+            "Snapshot {0}: {1:N0} objects, {2}. Since snapshot {3}: {4:N0} created and still alive ({5}), {6:N0} freed ({7}), {8:N0} kept; {9}.",
+            row.Number,
+            types.Objects,
+            DumpHeapRow.Bytes(types.Bytes),
+            baseline.Number,
+            compared.Created,
+            DumpHeapRow.Bytes(compared.CreatedBytes),
+            compared.Freed,
+            DumpHeapRow.Bytes(compared.FreedBytes),
+            compared.Kept,
+            how);
+    }
+
+    /// <summary>What keeps the objects created since the baseline alive (M69b): the holders, the most created bytes first.</summary>
+    private async Task LoadHoldersAsync()
+    {
+        Holders.Clear();
+        HoldersSummary = null;
+        if (_selectedSnapshot is not { } row || _selectedBaseline?.Snapshot is not { } baseline || !row.Snapshot.Analyzed)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await row.Snapshot.HoldersAsync(baseline.Snapshot, 0, Page, _refresh.Token).ConfigureAwait(true);
+            if (!ReferenceEquals(row, _selectedSnapshot))
+            {
+                return;
+            }
+
+            Holders.Clear();
+            foreach (var holder in result.Holders)
+            {
+                Holders.Add(new HeapHolderRow(holder));
+            }
+
+            HoldersSummary = Localizer.Format(
+                "msg.profilingHeap.holdersSummary",
+                "{0:N0} objects created since snapshot {1} are reachable ({2}); what keeps them alive: the nearest older object above them in the dominator tree, the most new bytes first",
+                result.Created,
+                baseline.Number,
+                DumpHeapRow.Bytes(result.CreatedBytes));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonRpcRemoteException or JsonRpcConnectionLostException or OperationCanceledException)
+        {
+            HoldersSummary = ex.Message;
+        }
+    }
+
     /// <summary>The session's full dump can be read as one more heap, with field names on its paths.</summary>
     public bool CanAnalyzeDumpHeap => HasDump && !Snapshots.Any(s => s.Path == Session.DumpPath);
 
@@ -432,9 +615,12 @@ public sealed partial class ProfilingReportViewModel
         CanAnalyzeAnyway = false;
         HeapObjects.Clear();
         DominatorTree.Clear();
+        Holders.Clear();
+        HoldersSummary = null;
         HeapPaths.Clear();
         PathsSummary = null;
         OnPropertyChanged(nameof(IsAnalyzed));
+        OnPropertyChanged(nameof(CanShowHolders));
         OnPropertyChanged(nameof(HasHeapObjects));
     }
 }

@@ -40,6 +40,12 @@ internal static class DiagnosticsPort
 
     public static IReadOnlyList<EventPipeProvider> CpuProviders() => TraceProviders([TraceTools.Cpu], null);
 
+    /// <summary>GC (0x1) and GCHeapSurvivalAndMovement (0x400000): every GC reports the ranges it kept and moved (M69b).</summary>
+    public const long MoveKeywords = 0x1 | 0x400000;
+
+    /// <summary>The providers of a recording of the GC's moves (<see cref="TraceTools.Moves"/>): the runtime's GC events alone, informational.</summary>
+    public static IReadOnlyList<EventPipeProvider> MoveProviders() => [new EventPipeProvider(RuntimeProvider, EventLevel.Informational, MoveKeywords)];
+
     public const string TplProvider = "System.Threading.Tasks.TplEventSource";
     public const string HttpProvider = "System.Net.Http";
     public const string DiagnosticSourceProvider = "Microsoft-Diagnostics-DiagnosticSource";

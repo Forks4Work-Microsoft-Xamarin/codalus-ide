@@ -38,7 +38,11 @@ internal sealed class TraceRecording : IAsyncDisposable
         try
         {
             var tools = _parameters.Tools is { Count: > 0 } named ? named : [TraceTools.Cpu];
-            (_session, _lease) = await DiagnosticsPort.StartSessionAsync(target, DiagnosticsPort.TraceProviders(tools.ToList(), _parameters.Providers), rundown: true, stacks: true, bufferMegabytes: 256, slowStart: false, cancellationToken).ConfigureAwait(false);
+
+            // The GC's moves alone (M69b) need no method names, so neither rundown nor stacks: only the GC's own events.
+            var moves = tools.Count == 1 && tools[0] == TraceTools.Moves;
+            var providers = moves ? DiagnosticsPort.MoveProviders() : DiagnosticsPort.TraceProviders(tools.ToList(), _parameters.Providers);
+            (_session, _lease) = await DiagnosticsPort.StartSessionAsync(target, providers, rundown: !moves, stacks: !moves, bufferMegabytes: 256, slowStart: false, cancellationToken).ConfigureAwait(false);
 
             // A port's runtime is in a container: its process id there isn't one here, so File I/O has no counters to read.
             if (tools.Contains(TraceTools.FileIo) && !target.IsPort)

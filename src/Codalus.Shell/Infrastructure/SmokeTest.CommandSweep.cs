@@ -1035,6 +1035,7 @@ internal sealed partial class SmokeTest
 
         shell.Workbench.Commands.Executed += OnExecuted;
         shell.Workbench.Notifications.Added += OnNotification;
+        _ = shell.Terminals.TakeSlowCalls(); // only this run's
         var clock = Stopwatch.StartNew();
         var enabled = SweepContextWatch.Read(command.Enablement, shell.Workbench.Context);
         _sweepStall!.Reset();
@@ -1147,7 +1148,7 @@ internal sealed partial class SmokeTest
         var stallLimit = SweepStallLimit(firstRun);
         if (problem is null && stall > stallLimit.TotalMilliseconds)
         {
-            problem = $"the UI thread stalled for {stall:0} ms (over {stallLimit.TotalMilliseconds:0} ms for its {(firstRun ? "first" : "a later")} run; the GC paused {gcPause:0} ms of the run{(gc is null ? string.Empty : ": " + gc)}; it ran {_sweepStall.JobOfMax ?? "unsampled"}{(_sweepStall.CpuOfMax is { } cpu ? "; " + cpu : string.Empty)}{SweepStallStacks(command.Id, entry)})";
+            problem = $"the UI thread stalled for {stall:0} ms (over {stallLimit.TotalMilliseconds:0} ms for its {(firstRun ? "first" : "a later")} run; the GC paused {gcPause:0} ms of the run{(gc is null ? string.Empty : ": " + gc)}; it ran {_sweepStall.JobOfMax ?? "unsampled"}{(_sweepStall.CpuOfMax is { } cpu ? "; " + cpu : string.Empty)}{SweepStallStacks(command.Id, entry)}{(shell.Terminals.TakeSlowCalls() is { Count: > 0 } slow ? "; the terminals' slow calls: " + string.Join(", ", slow) : string.Empty)})";
 
             // The memory and swap at a stall: the Intel Mac's UI thread waited 31 s with its kernel stack swapped out,
             // blocked on the window server and its render thread on the GPU, whose submissions macOS had been ignoring

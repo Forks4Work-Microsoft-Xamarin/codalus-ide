@@ -218,6 +218,36 @@ public sealed class TerminalService : IDisposable
     private readonly List<TerminalSession> _sessions = [];
     private readonly Lock _gate = new();
     private int _nextId = 1;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _slowCalls = new();
+
+    /// <summary>
+    /// The pseudo-terminal starts and closes of over 100 ms since the last call, with the thread they blocked, for a UI
+    /// stall's report. Windows smoke's sweep (run 49448456108) stalled Reset F# Interactive, which closes a session and
+    /// starts another on the UI thread, for 3021 ms with the UI thread running 16 ms of it on an idle machine: a wait in
+    /// a call, which this names.
+    /// </summary>
+    public IReadOnlyList<string> TakeSlowCalls()
+    {
+        var calls = new List<string>();
+        while (_slowCalls.TryDequeue(out var call))
+        {
+            calls.Add(call);
+        }
+
+        return calls;
+    }
+
+    private void Timed(string what, long start)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        if (elapsed.TotalMilliseconds >= 100)
+        {
+            _slowCalls.Enqueue(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{what} took {elapsed.TotalMilliseconds:0} ms on thread {Environment.CurrentManagedThreadId}"));
+            while (_slowCalls.Count > 20 && _slowCalls.TryDequeue(out _))
+            {
+            }
+        }
+    }
 
     /// <param name="integrationScripts">The folder with the shell integration scripts (<c>terminal/</c> next to the shell).</param>
     public TerminalService(PlatformKind platform, string? integrationScripts)
@@ -337,9 +367,11 @@ public sealed class TerminalService : IDisposable
     private TerminalSession Launch(string name, string program, IReadOnlyList<string> arguments, string workingDirectory, Dictionary<string, string> environment, int columns, int rows, Action<string>? outputText)
     {
         var terminal = new VirtualTerminal(columns, rows, Scrollback);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var pty = PtyFactory is { } factory
             ? factory(new PtyStartInfo(program, arguments, workingDirectory, environment, columns, rows))
             : PseudoTerminal.Start(new PtyStartInfo(program, arguments, Directory.Exists(workingDirectory) ? workingDirectory : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), environment, columns, rows));
+        Timed($"starting '{name}' ({Path.GetFileName(program)})", started);
         TerminalSession session;
         lock (_gate)
         {
@@ -359,7 +391,9 @@ public sealed class TerminalService : IDisposable
             removed = _sessions.Remove(session);
         }
 
+        var closing = System.Diagnostics.Stopwatch.GetTimestamp();
         session.Dispose();
+        Timed($"closing '{session.Name}'", closing);
         if (removed)
         {
             Removed?.Invoke(this, session);

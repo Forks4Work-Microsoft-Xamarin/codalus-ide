@@ -229,4 +229,26 @@ public sealed class PseudoTerminalTests
             Assert.True(await WaitUntilAsync(() => pty.ExitCode is not null, 30));
         }
     }
+
+    [Fact]
+    public void A_slow_start_and_close_are_named_with_the_thread_they_held()
+    {
+        // A sweep stall's report names them (Windows smoke, run 49448456108: Reset F# Interactive held the UI thread 3 s).
+        using var terminals = new Codalus.Workbench.Terminal.TerminalService(Codalus.Platform.PlatformInfo.Current, null)
+        {
+            PtyFactory = info =>
+            {
+                Thread.Sleep(150);
+                return PseudoTerminal.Start(info);
+            },
+        };
+        var (file, args) = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/c", "exit 0" }) : ("/bin/sh", new[] { "-c", "exit 0" });
+        var session = terminals.Run("Slow", file, args, Path.GetTempPath(), null);
+        var slow = Assert.Single(terminals.TakeSlowCalls());
+        Assert.StartsWith($"starting 'Slow' ({Path.GetFileName(file)}) took ", slow, StringComparison.Ordinal);
+        Assert.EndsWith($" ms on thread {System.Environment.CurrentManagedThreadId}", slow, StringComparison.Ordinal);
+        Assert.Empty(terminals.TakeSlowCalls()); // taken once
+        terminals.Close(session);
+        Assert.Empty(terminals.TakeSlowCalls()); // a quick close isn't one
+    }
 }

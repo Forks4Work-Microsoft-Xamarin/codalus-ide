@@ -122,6 +122,9 @@ public sealed class IdeToolsRuntimeShellTests
         AssertIn("Largest types", heap.Text);
         AssertIn(" Order", heap.Text);
         AssertIn("What keeps the largest alive", heap.Text);
+        AssertIn("The types that keep the most alive", heap.Text); // retained sizes (M69)
+        AssertIn("The single objects that keep the most alive", heap.Text);
+        AssertIn("    path: ", heap.Text);
 
         // Attached to the program that runs, stopped by the agent.
         var attach = await CallAsync(f, "profile_start");

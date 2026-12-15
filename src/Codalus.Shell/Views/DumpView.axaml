@@ -40,6 +40,11 @@
         </Grid>
       </TabItem>
       <TabItem Header="{l:T dump.heap}">
+        <DockPanel>
+        <WrapPanel DockPanel.Dock="Top" Margin="2,2,2,4" IsVisible="{Binding CanAnalyzeHeap}">
+          <Button Content="{l:T dump.retainedSizesAndPathsToRoots}" Command="{Binding AnalyzeHeapCommand}" Margin="0,0,8,0" />
+          <TextBlock Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" Text="{l:T dump.whatEachObjectKeepsAliveIn}" />
+        </WrapPanel>
         <Grid ColumnDefinitions="*,4,180,4,*">
           <ListBox ItemsSource="{Binding Heap}" SelectedItem="{Binding SelectedHeapType}" AutomationProperties.Name="{l:T dump.heapTypesBySize}">
             <ListBox.ItemTemplate>
@@ -73,6 +78,7 @@
             </ListBox>
           </Grid>
         </Grid>
+        </DockPanel>
       </TabItem>
     </TabControl>
 

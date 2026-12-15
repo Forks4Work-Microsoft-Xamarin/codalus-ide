@@ -104,6 +104,13 @@ public sealed class DumpViewModel : ObservableObject
 
     public DumpSummary Summary { get; }
 
+    /// <summary>Opens the dump's heap in a profiling report: retained sizes, the dominator tree and paths to roots (M69).</summary>
+    public Action<string>? AnalyzeHeap { get; init; }
+
+    public bool CanAnalyzeHeap => AnalyzeHeap is not null;
+
+    public System.Windows.Input.ICommand AnalyzeHeapCommand => new Infrastructure.RelayCommand(() => AnalyzeHeap?.Invoke(Summary.Path));
+
     public string Title => Localizer.Format("msg.dumpViewModels.title", "Dump: {0}", Path.GetFileName(Summary.Path));
 
     public string Header => Summary.ProcessId is { } pid

@@ -324,13 +324,13 @@ public sealed class HeapAnalysisTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// A <c>.gcdump</c> of samples/Diagnostics/Leaky (dotnet-gcdump 10.0, about half a second in): 10,000 orders held by
+    /// A <c>.gcdump</c> of samples/Diagnostics/Leaky (tests/Shared/Heap; dotnet-gcdump 10.0, about half a second in): 10,000 orders held by
     /// the cache's dictionary and by the event's handlers, the two leaks, each path ending at the static's name.
     /// </summary>
     [Fact]
     public void A_gcdump_reads_into_the_same_graph()
     {
-        var path = Path.Combine(ContainerToolsTests.RepoRoot, "tests", "Codalus.Workbench.Tests", "TestData", "Heap", "leaky.gcdump");
+        var path = Path.Combine(ContainerToolsTests.RepoRoot, "tests", "Shared", "Heap", "leaky.gcdump");
         var heap = HeapSources.Read(path, TestContext.Current.CancellationToken);
         Assert.Equal("gcdump", heap.Format);
         Assert.False(heap.HasFieldNames);

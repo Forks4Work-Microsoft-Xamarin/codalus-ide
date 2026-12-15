@@ -5,7 +5,9 @@ namespace Codalus.Workbench.Diagnostics;
 
 /// <summary>
 /// A GC heap snapshot opened in the diagnostics host (ADR 0046): its summary, its types (or their growth against
-/// another snapshot) and the paths to roots, a page at a time. Opened again when the host has restarted since.
+/// another snapshot) and the paths to roots, a page at a time. Opened again when the host has restarted since, and
+/// analyzed again then if it was (M69, ADR 0128): its dominator tree, retained sizes and each object's paths to roots.
+/// A <c>.gcdump</c> or a dump opens the same way.
 /// </summary>
 public sealed class HeapSnapshot : IAsyncDisposable
 {
@@ -13,6 +15,7 @@ public sealed class HeapSnapshot : IAsyncDisposable
     private readonly SemaphoreSlim _opening = new(1, 1);
     private string? _id;
     private int _generation = -1;
+    private bool _analyzed;
 
     internal HeapSnapshot(DiagnosticsService service, string path)
     {
@@ -58,21 +61,79 @@ public sealed class HeapSnapshot : IAsyncDisposable
         {
             return await request().ConfigureAwait(false);
         }
-        catch (JsonRpcRemoteException ex) when (ex.Code == DiagnosticsErrorCodes.UnknownTrace)
+        catch (JsonRpcRemoteException ex) when (ex.Code == DiagnosticsErrorCodes.UnknownTrace || (ex.Code == DiagnosticsErrorCodes.NotAnalyzed && _analyzed))
         {
+            // A host that restarted opens the snapshot again, and analyzes it again if it was (the user said yes to its memory once).
             await OpenAsync(cancellationToken).ConfigureAwait(false);
+            if (_analyzed)
+            {
+                await AnalyzeOnceAsync(null, cancellationToken).ConfigureAwait(false);
+            }
+
             return await request().ConfigureAwait(false);
         }
     }
 
+    /// <summary>Whether the dominator tree is computed: the retained sizes and the Dominators view need it.</summary>
+    public bool Analyzed => _analyzed;
+
+    /// <summary>
+    /// Computes the dominator tree, unless the host would then hold more than <paramref name="memoryLimit"/> for the
+    /// snapshot: the answer then says how much it needs, and nothing is computed until it's asked again without a limit.
+    /// </summary>
+    public Task<HeapAnalysisResult> AnalyzeAsync(long? memoryLimit, CancellationToken cancellationToken) =>
+        RetryAsync(() => AnalyzeOnceAsync(memoryLimit, cancellationToken), cancellationToken);
+
+    private async Task<HeapAnalysisResult> AnalyzeOnceAsync(long? memoryLimit, CancellationToken cancellationToken)
+    {
+        var id = await IdAsync(cancellationToken).ConfigureAwait(false);
+        var result = await _service.InvokeAsync(DiagnosticsMethods.HeapAnalyze, new HeapAnalyzeParams(id, memoryLimit), Json.HeapAnalyzeParams, Json.HeapAnalysisResult, cancellationToken).ConfigureAwait(false);
+        _analyzed |= result.Done;
+        return result;
+    }
+
+    /// <summary>The objects <paramref name="objectId"/> keeps alive (null: the tree's first level), the most retained first.</summary>
+    public Task<HeapObjectsResult> DominatorsAsync(int? objectId, int offset, int count, CancellationToken cancellationToken) =>
+        RetryAsync(
+            async () =>
+            {
+                var id = await IdAsync(cancellationToken).ConfigureAwait(false);
+                return await _service.InvokeAsync(DiagnosticsMethods.HeapDominators, new HeapDominatorsParams(id, objectId, offset, count), Json.HeapDominatorsParams, Json.HeapObjectsResult, cancellationToken).ConfigureAwait(false);
+            },
+            cancellationToken);
+
+    /// <summary>A type's objects, the most retained first.</summary>
+    public Task<HeapObjectsResult> InstancesAsync(int type, int offset, int count, CancellationToken cancellationToken) =>
+        RetryAsync(
+            async () =>
+            {
+                var id = await IdAsync(cancellationToken).ConfigureAwait(false);
+                return await _service.InvokeAsync(DiagnosticsMethods.HeapInstances, new HeapInstancesParams(id, type, offset, count), Json.HeapInstancesParams, Json.HeapObjectsResult, cancellationToken).ConfigureAwait(false);
+            },
+            cancellationToken);
+
+    /// <summary>Up to <paramref name="count"/> of an object's shortest paths to its roots, one through each referrer, the nearest first.</summary>
+    public Task<HeapPathsResult> PathsAsync(int objectId, int count, CancellationToken cancellationToken) =>
+        RetryAsync(
+            async () =>
+            {
+                var id = await IdAsync(cancellationToken).ConfigureAwait(false);
+                return await _service.InvokeAsync(DiagnosticsMethods.HeapPaths, new HeapPathsParams(id, objectId, count), Json.HeapPathsParams, Json.HeapPathsResult, cancellationToken).ConfigureAwait(false);
+            },
+            cancellationToken);
+
     /// <summary>Types by size, or by growth since <paramref name="baseline"/>.</summary>
     public Task<HeapTypesResult> TypesAsync(HeapSnapshot? baseline, string? search, int offset, int count, CancellationToken cancellationToken) =>
+        TypesAsync(baseline, search, offset, count, sortByRetained: false, cancellationToken);
+
+    /// <summary>Types by size, by what they keep alive once analyzed (<paramref name="sortByRetained"/>), or by growth since <paramref name="baseline"/>.</summary>
+    public Task<HeapTypesResult> TypesAsync(HeapSnapshot? baseline, string? search, int offset, int count, bool sortByRetained, CancellationToken cancellationToken) =>
         RetryAsync(
             async () =>
             {
                 var baselineId = baseline is null ? null : await baseline.IdAsync(cancellationToken).ConfigureAwait(false);
                 var id = await IdAsync(cancellationToken).ConfigureAwait(false);
-                return await _service.InvokeAsync(DiagnosticsMethods.HeapTypes, new HeapTypesParams(id, baselineId, search, offset, count), Json.HeapTypesParams, Json.HeapTypesResult, cancellationToken).ConfigureAwait(false);
+                return await _service.InvokeAsync(DiagnosticsMethods.HeapTypes, new HeapTypesParams(id, baselineId, search, offset, count) { SortByRetained = sortByRetained }, Json.HeapTypesParams, Json.HeapTypesResult, cancellationToken).ConfigureAwait(false);
             },
             cancellationToken);
 

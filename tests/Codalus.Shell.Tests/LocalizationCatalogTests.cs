@@ -32,7 +32,7 @@ public sealed partial class LocalizationCatalogTests
     private static partial Regex ViewKey();
 
     // Keys of menus have slashes (menu.menuBar/tools/ios).
-    [GeneratedRegex("""Localizer\.(?:Get|Format)\("([A-Za-z0-9_./]+)",\s*"((?:[^"\\]|\\.)*)" """, RegexOptions.IgnorePatternWhitespace)]
+    [GeneratedRegex("""Localizer\.(?:Get|Format)\(\s*"([A-Za-z0-9_./]+)",\s*"((?:[^"\\]|\\.)*)" """, RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex CodeKey();
 
     private static IEnumerable<string> Views() =>

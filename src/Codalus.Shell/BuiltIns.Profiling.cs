@@ -29,6 +29,13 @@ internal static partial class BuiltIns
             Category = "Debugging",
             Description = "Open the Diagnostic Tools window (CPU, memory, GCs, exceptions and the runtime's counters) when a debug session starts. While it is open, it follows the program being run or debugged either way.",
         },
+        SettingDescriptor.Create(ShellHost.HeapAnalysisLimitSetting, "0", SettingType.Integer, ContributionSource.Shell) with
+        {
+            Title = "Heap Analysis Memory Limit (MB)",
+            Category = "Debugging",
+            Description = "The most memory the diagnostics host may use for a heap's retained sizes and dominator tree before the Memory tab asks first. 0: a quarter of this machine's memory.",
+            Minimum = 0,
+        },
     ];
 
     public static IEnumerable<ToolWindowDescriptor> ProfilingToolWindows()

@@ -513,6 +513,14 @@ public sealed class ContainerEngineTests : IAsyncLifetime
         var csv = Path.Combine(_root, engine + ".csv");
         Assert.Equal(can.Edits ? 4 : 3, (await _data.ExportAsync(new ExportParams("db", null, "csv", csv, table), Timeout())).Rows);
         Assert.StartsWith(string.Join(',', order), File.ReadAllLines(csv)[0], StringComparison.Ordinal);
+
+        // Import, into a table whose key doesn't refuse the same rows again (ClickHouse's orders them): an engine without
+        // transactions inserts them one by one.
+        if (!can.Edits)
+        {
+            Assert.Equal(3, (await _data.ImportAsync(new ImportParams("db", null, table, "csv", csv), Timeout())).Rows);
+            Assert.Equal(6, (await _data.CountAsync(new CountParams("db", null, table, null), Timeout())).Count);
+        }
     }
 
     private static IEnumerable<PlanNode> Flatten(IEnumerable<PlanNode> nodes) => nodes.SelectMany(n => Flatten(n.Children).Prepend(n));

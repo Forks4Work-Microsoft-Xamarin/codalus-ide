@@ -41,7 +41,7 @@ public static class DatabaseEngines
     /// <summary>
     /// Engines whose commits run without a transaction: the statements are shown first, and apply one by one (D62).
     /// </summary>
-    public static bool Transactional(string? engine) => engine is not Cassandra;
+    public static bool Transactional(string? engine) => engine is not (Cassandra or ClickHouse);
 
     /// <summary>The engine of an EF Core provider package (<c>Microsoft.EntityFrameworkCore.Sqlite</c> → sqlite).</summary>
     public static string? FromEfProvider(string? provider) => provider switch

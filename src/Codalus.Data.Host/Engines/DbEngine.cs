@@ -71,6 +71,12 @@ internal abstract class DbEngine
     /// <summary>The <see cref="DbParameter.ParameterName"/> of the <paramref name="index"/>th parameter.</summary>
     public virtual string ParameterName(int index) => Parameter(index);
 
+    /// <summary>
+    /// The <paramref name="index"/>th parameter's placeholder for a value of a column of <paramref name="columnType"/>
+    /// (as the table's reader names it): <see cref="Parameter"/>, unless the engine's placeholders carry their type.
+    /// </summary>
+    public virtual string Placeholder(int index, string columnType) => Parameter(index);
+
     /// <summary>The schema a connection starts in, when the engine has schemas (<c>dbo</c>, <c>public</c>).</summary>
     public virtual string? DefaultSchema => null;
 

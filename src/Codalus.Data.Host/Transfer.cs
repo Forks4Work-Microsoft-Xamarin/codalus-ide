@@ -62,7 +62,7 @@ internal static class Transfer
         await using var connection = await server.OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (columns, _, types) = await DataServer.ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
         var known = columns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // Without transactions (Cassandra) the rows go in one by one: an error stops the import with the earlier rows in.
+        // Without transactions (Cassandra, ClickHouse) the rows go in one by one: an error stops the import with the earlier rows in.
         await using var transaction = engine.Transactional ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
         long rows = 0;
         foreach (var record in records)
@@ -83,8 +83,9 @@ internal static class Transfer
                 parameter.ParameterName = engine.ParameterName(i);
                 parameter.Value = Values.Parse(values[i].Value, types.GetValueOrDefault(values[i].Key) ?? typeof(string));
                 command.Parameters.Add(parameter);
-                names.Add(engine.Quote(columns.First(c => c.Name.Equals(values[i].Key, StringComparison.OrdinalIgnoreCase)).Name));
-                placeholders.Add(engine.Parameter(i));
+                var column = columns.First(c => c.Name.Equals(values[i].Key, StringComparison.OrdinalIgnoreCase));
+                names.Add(engine.Quote(column.Name));
+                placeholders.Add(engine.Placeholder(i, column.Type));
             }
 
             command.CommandText = $"INSERT INTO {engine.Qualified(parameters.Table)} ({string.Join(", ", names)}) VALUES ({string.Join(", ", placeholders)})";

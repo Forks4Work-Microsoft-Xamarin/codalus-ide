@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Data.Common;
 using ClickHouse.Driver.ADO;
 using Codalus.Data.Protocol;
@@ -49,6 +50,14 @@ internal sealed class ClickHouseEngine : DbEngine
         string text => "'" + text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "\\'", StringComparison.Ordinal) + "'",
         _ => base.Literal(value),
     };
+
+    /// <summary>ClickHouse's placeholders carry their type (<c>{p0:UInt32}</c>), and the parameter is named without braces.</summary>
+    public override string Placeholder(int index, string columnType) => "{" + ParameterName(index) + ":" + columnType + "}";
+
+    public override string ParameterName(int index) => "p" + index.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>ClickHouse has no transactions (an experimental setting aside): an import inserts its rows one by one.</summary>
+    public override bool Transactional => false;
 
     public override string? EditsUnsupported => "ClickHouse's primary key orders rows and doesn't identify one: change data with a query (ALTER TABLE … UPDATE, DELETE FROM).";
 

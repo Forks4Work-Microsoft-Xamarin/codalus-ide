@@ -21,14 +21,15 @@ The same executable with `--lsp` is the SQL language server ([ADR 0038](adr/0038
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `data/connect` | `{id, engine (sqlserver \| postgresql \| mysql \| sqlite), connectionString}` | `{serverVersion, database?, defaultSchema?}` | Opens the connection once (testing it) and registers it. |
+| `data/connect` | `{id, engine (sqlserver \| postgresql \| mysql \| sqlite \| duckdb \| clickhouse \| redshift \| snowflake \| cassandra), connectionString, library?}` | `{serverVersion, database?, defaultSchema?}` | Opens the connection once (testing it) and registers it. `library`: the engine's native library when the host doesn't carry it (DuckDB's, a downloaded component); without it, a missing library is `-33201` with a message that says so. |
 | `data/disconnect` | `{id}` | `{}` | Forgets it and closes its sessions (SQLite: releases the file). |
-| `data/test` | `{engine, connectionString}` | `{succeeded, serverVersion?, error?}` | Opens and closes; never registers. |
+| `data/test` | `{engine, connectionString, library?}` | `{succeeded, serverVersion?, error?}` | Opens and closes; never registers. |
 | `data/databases` | `{id}` | `{databases, current?}` | SQL Server's databases the login can open, PostgreSQL's that allow connections, MySQL's schemas without the system ones, SQLite's attached schemas. |
 | `data/schema` | `{id, database?}` | `{database?, defaultSchema?, objects}` | Every table, view, procedure and function: `{schema?, name, kind, columns: [{name, type, nullable, isKey, isIdentity, default?}], keys: [{name, kind (primary \| foreign \| unique), columns, referencedSchema?, referencedTable?, referencedColumns?}], indexes: [{name, columns, isUnique}]}`. From each engine's catalogs (`INFORMATION_SCHEMA` and `sys.*`, `pg_catalog`, `information_schema`, `sqlite_schema` and `pragma_*`). |
 | `data/read` | `{id, database?, table: {schema?, name}, offset, count, orderBy?, descending, filter?}` | `{columns: [{name, type, nullable?}], rows, keyColumns, readOnly, readOnlyReason?, elapsedMilliseconds}` | A page, ordered by `orderBy` or the primary key. `filter` is a `WHERE` condition the user typed. Views and tables without a primary key are read-only. |
 | `data/count` | `{id, database?, table, filter?}` | `{count}` | |
-| `data/commit` | `{id, database?, table, changes: [{kind (insert \| update \| delete), key?, values?}]}` | `{affected}` | One transaction. Updates and deletes find their row by its key values as read; one that matches no row rolls everything back with `-33203`. |
+| `data/commit` | `{id, database?, table, changes: [{kind (insert \| update \| delete), key?, values?}]}` | `{affected}` | One transaction. Updates and deletes find their row by its key values as read; one that matches no row rolls everything back with `-33203`. Cassandra has no transactions: each statement applies on its own (`INSERT … IF NOT EXISTS`, `UPDATE`/`DELETE … IF EXISTS`), and the first that isn't applied stops the rest with `-33203`, the ones before it kept. ClickHouse's tables are read-only. |
+| `data/commitPreview` | as `data/commit` | `{statements, transactional}` | The statements `data/commit` would run, with their values written as literals, and whether they run in one transaction. The shell shows them before a commit on an engine without one. Runs nothing. |
 | `data/execute` | `{id, text, database?, session?, plan (none \| estimated \| actual), maxRows}` | `{resultSets: [{columns, rows, truncated, recordsAffected}], messages: [{kind (info \| warning \| error), text, line?}], elapsedMilliseconds, plan?}` | A batch (SQL Server: split on `GO` lines, the next batch runs after an error). `session` keeps a connection for a query editor until `data/closeSession`. The engine's messages (`PRINT`, notices) and errors come back as messages; rows changed become an info message. `plan`: `{format (xml \| json \| text), raw, roots: [PlanNode], actual}`, a `PlanNode` being `{operation, detail?, estimatedRows?, actualRows?, estimatedCost?, costPercent?, children}`; see below. |
 | `data/closeSession` | `{id, session}` | `{}` | |
 | `data/export` | `{id, database?, format (csv \| json), path, table?, query?}` | `{rows}` | Every row of the table (or the query), streamed: CSV with a header row (RFC 4180), or a JSON array of objects. |
@@ -39,6 +40,8 @@ The same executable with `--lsp` is the SQL language server ([ADR 0038](adr/0038
 - PostgreSQL: `EXPLAIN (FORMAT JSON)`, with `ANALYZE` for actual (the statement runs).
 - MySQL: `EXPLAIN FORMAT=JSON`, and `EXPLAIN ANALYZE` (a text tree) for actual; MariaDB: `ANALYZE FORMAT=JSON` for actual.
 - SQLite: `EXPLAIN QUERY PLAN`; there is no actual plan (`-33202`).
+- DuckDB: `EXPLAIN (FORMAT JSON)`, and `EXPLAIN (ANALYZE, FORMAT JSON)` for actual, its result-collector and explain wrappers dropped.
+- ClickHouse: `EXPLAIN json = 1, indexes = 1`; Redshift: `EXPLAIN` text, read by its indentation; Snowflake: `EXPLAIN USING JSON`. Estimated only (`-33202`). Cassandra has no plans.
 
 ## Errors
 
@@ -46,5 +49,5 @@ The same executable with `--lsp` is the SQL language server ([ADR 0038](adr/0038
 |---|---|
 | -33200 | The connection isn't registered (the shell connects again and retries). |
 | -33201 | The database answered with an error, or a value didn't convert; the message is meant for the user. |
-| -33202 | Not supported here (an actual plan on SQLite). |
+| -33202 | Not supported here (an actual plan on SQLite, ClickHouse, Redshift or Snowflake; any plan on Cassandra). |
 | -33203 | A commit's row changed or was deleted since it was read: nothing was committed. |

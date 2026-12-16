@@ -319,6 +319,12 @@ public sealed class TableDataViewModel : ObservableObject
     private bool _isBusy;
 
     /// <param name="act">Actions that ask the user something: <c>export</c>, <c>import</c>.</param>
+    /// <summary>
+    /// Asks before saving on an engine without transactions, with the statements that will run in order; false keeps
+    /// the edits unsaved. Null saves without asking.
+    /// </summary>
+    public Func<string[], Task<bool>>? ConfirmWithoutTransaction { get; init; }
+
     public TableDataViewModel(DataService data, string connectionId, string? database, DbTableRef table, string connectionLabel, Func<TableDataViewModel, string, Task> act)
     {
         _data = data;
@@ -603,7 +609,19 @@ public sealed class TableDataViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            var result = await _data.CommitAsync(new CommitParams(ConnectionId, Database, Table, changes), CancellationToken.None).ConfigureAwait(true);
+            var commit = new CommitParams(ConnectionId, Database, Table, changes);
+
+            // An engine without transactions (Cassandra) shows the statements first: they apply one by one (D62).
+            if (ConfirmWithoutTransaction is { } confirm && !DatabaseEngines.Transactional(_data.Find(ConnectionId)?.Engine))
+            {
+                var preview = await _data.CommitPreviewAsync(commit, CancellationToken.None).ConfigureAwait(true);
+                if (!preview.Transactional && !await confirm(preview.Statements).ConfigureAwait(true))
+                {
+                    return false;
+                }
+            }
+
+            var result = await _data.CommitAsync(commit, CancellationToken.None).ConfigureAwait(true);
             foreach (var row in _grid!.Rows)
             {
                 row.State = DataRowStates.Unchanged;
@@ -893,6 +911,9 @@ public sealed class ConnectionFormViewModel : ObservableObject
     private string _connectionString = string.Empty;
     private string? _result;
     private bool _isBusy;
+    private bool _keyPair;
+    private string _keyFile = string.Empty;
+    private string _warehouse = string.Empty;
     private string? _tunnelKind;
     private string _sshHost = string.Empty;
     private string _kubeContext = string.Empty;
@@ -932,9 +953,17 @@ public sealed class ConnectionFormViewModel : ObservableObject
             if (SetField(ref _engine, engine, nameof(Engine)))
             {
                 OnPropertyChanged();
-                OnPropertyChanged(nameof(IsSqlite));
+                OnPropertyChanged(nameof(IsFile));
                 OnPropertyChanged(nameof(IsServer));
                 OnPropertyChanged(nameof(IsSqlServer));
+                OnPropertyChanged(nameof(IsSnowflake));
+                OnPropertyChanged(nameof(UsesKeyPair));
+                OnPropertyChanged(nameof(ShowsPort));
+                OnPropertyChanged(nameof(ServerLabel));
+                OnPropertyChanged(nameof(DatabaseLabel));
+                OnPropertyChanged(nameof(PasswordLabel));
+                OnPropertyChanged(nameof(FilePatterns));
+                OnPropertyChanged(nameof(SupportsTunnel));
                 OnPropertyChanged(nameof(UsesPassword));
                 OnPropertyChanged(nameof(ShowsSavePassword));
                 OnTunnelChanged();
@@ -948,11 +977,58 @@ public sealed class ConnectionFormViewModel : ObservableObject
         set => EngineName = DatabaseEngines.DisplayName(value);
     }
 
-    public bool IsSqlite => _engine == DataEngines.Sqlite;
+    /// <summary>A database in a file (SQLite, DuckDB): the file row instead of the server's.</summary>
+    public bool IsFile => DatabaseEngines.IsFile(_engine);
 
-    public bool IsServer => !IsSqlite;
+    public bool IsServer => !IsFile;
 
     public bool IsSqlServer => _engine == DataEngines.SqlServer;
+
+    public bool IsSnowflake => _engine == DataEngines.Snowflake;
+
+    /// <summary>Snowflake's key pair (its connector's <c>snowflake_jwt</c>): a private key file, and its passphrase in the password box.</summary>
+    public bool KeyPair
+    {
+        get => _keyPair;
+        set
+        {
+            if (SetField(ref _keyPair, value))
+            {
+                OnPropertyChanged(nameof(UsesKeyPair));
+                OnPropertyChanged(nameof(PasswordLabel));
+            }
+        }
+    }
+
+    public bool UsesKeyPair => IsSnowflake && _keyPair;
+
+    /// <summary>The private key file (PKCS#8 PEM) of Snowflake's key pair.</summary>
+    public string KeyFile { get => _keyFile; set => SetField(ref _keyFile, value ?? string.Empty); }
+
+    /// <summary>Snowflake's warehouse; empty: the user's default one.</summary>
+    public string Warehouse { get => _warehouse; set => SetField(ref _warehouse, value ?? string.Empty); }
+
+    /// <summary>Snowflake is reached by its account's name, over HTTPS: no port.</summary>
+    public bool ShowsPort => !IsSnowflake;
+
+    public string ServerLabel => _engine switch
+    {
+        DataEngines.Snowflake => Localizer.Get("msg.data.formAccount", "Account"),
+        DataEngines.Cassandra => Localizer.Get("msg.data.formContactPoints", "Contact points"),
+        _ => Localizer.Get("msg.data.formServer", "Server"),
+    };
+
+    public string DatabaseLabel => _engine == DataEngines.Cassandra ? Localizer.Get("msg.data.formKeyspace", "Keyspace") : Localizer.Get("msg.data.formDatabase", "Database");
+
+    public string PasswordLabel => UsesKeyPair ? Localizer.Get("msg.data.formPassphrase", "Passphrase") : Localizer.Get("msg.data.formPassword", "Password");
+
+    public string FilePatterns => _engine == DataEngines.DuckDb ? "*.duckdb;*.ddb;*.db" : "*.db;*.sqlite;*.sqlite3;*.db3";
+
+    /// <summary>Through SSH or Kubernetes: not a file, and not Snowflake (a cloud service reached by its name over HTTPS).</summary>
+    public bool SupportsTunnel => IsServer && !IsSnowflake;
+
+    /// <summary>ClickHouse and Cassandra sign in without a user when the server allows it (ClickHouse's <c>default</c>).</summary>
+    private bool UserOptional => _engine is DataEngines.ClickHouse or DataEngines.Cassandra;
 
     public bool UsesPassword => IsServer && !(IsSqlServer && _integrated);
 
@@ -1070,9 +1146,9 @@ public sealed class ConnectionFormViewModel : ObservableObject
     }
 
     /// <summary>A server database (SQLite files don't go through a tunnel) with an SSH tunnel.</summary>
-    public bool IsSshTunnel => IsServer && _tunnelKind == DataTunnel.Ssh;
+    public bool IsSshTunnel => SupportsTunnel && _tunnelKind == DataTunnel.Ssh;
 
-    public bool IsKubernetesTunnel => IsServer && _tunnelKind == DataTunnel.Kubernetes;
+    public bool IsKubernetesTunnel => SupportsTunnel && _tunnelKind == DataTunnel.Kubernetes;
 
     public bool UsesTunnel => IsSshTunnel || IsKubernetesTunnel;
 
@@ -1108,7 +1184,7 @@ public sealed class ConnectionFormViewModel : ObservableObject
     public bool CanBrowseKubernetes => _browseKubernetes is not null;
 
     /// <summary>The tunnel the connection goes through; null when it connects directly (or is a SQLite file).</summary>
-    public DataTunnel? BuildTunnel() => !IsServer ? null : _tunnelKind switch
+    public DataTunnel? BuildTunnel() => !SupportsTunnel ? null : _tunnelKind switch
     {
         DataTunnel.Ssh => new DataTunnel(DataTunnel.Ssh, SshHost: _sshHost.Trim(), KeyFile: Empty(_sshKeyFile), LocalPort: ParsedLocalPort),
         DataTunnel.Kubernetes => new DataTunnel(DataTunnel.Kubernetes, Context: Empty(_kubeContext), Namespace: Empty(_kubeNamespace), Resource: _kubeResource.Trim(), LocalPort: ParsedLocalPort),
@@ -1185,15 +1261,18 @@ public sealed class ConnectionFormViewModel : ObservableObject
         }
 
         File = f.File ?? string.Empty;
-        Host = f.Host ?? (IsSqlite ? "localhost" : string.Empty);
+        Host = f.Host ?? (IsFile ? "localhost" : string.Empty);
         Port = f.Port ?? string.Empty;
         Database = f.Database ?? string.Empty;
         User = f.User ?? string.Empty;
         Integrated = f.Integrated;
+        Warehouse = f.Warehouse ?? string.Empty;
+        KeyFile = f.KeyFile ?? string.Empty;
+        KeyPair = f.KeyFile is not null;
         Options = f.Options;
     }
 
-    private readonly record struct ConnectionFields(string? File, string? Host, string? Port, string? Database, string? User, bool Integrated, string Options);
+    private readonly record struct ConnectionFields(string? File, string? Host, string? Port, string? Database, string? User, bool Integrated, string Options, string? Warehouse = null, string? KeyFile = null);
 
     /// <summary>
     /// The fields <paramref name="connectionString"/> fills, or null when <see cref="BuildConnectionString"/> couldn't
@@ -1208,15 +1287,26 @@ public sealed class ConnectionFormViewModel : ObservableObject
         }
 
         string[] host, port, database, user, integrated, file;
+        string[] warehouse = [], keyFile = [], authenticator = [];
         switch (engine)
         {
-            case DataEngines.Sqlite:
+            case DataEngines.Sqlite or DataEngines.DuckDb:
                 (file, host, port, database, user, integrated) = (["data source", "datasource", "filename"], [], [], [], [], []);
+                break;
+            case DataEngines.Snowflake:
+                (file, host, port, database, user, integrated) = ([], ["account"], [], ["db"], ["user"], []);
+                (warehouse, keyFile, authenticator) = (["warehouse"], ["private_key_file"], ["authenticator"]);
+                break;
+            case DataEngines.Cassandra:
+                (file, host, port, database, user, integrated) = ([], ["contact points", "host"], ["port"], ["keyspace"], ["username", "user"], []);
+                break;
+            case DataEngines.ClickHouse:
+                (file, host, port, database, user, integrated) = ([], ["host", "server"], ["port"], ["database"], ["username", "user"], []);
                 break;
             case DataEngines.SqlServer:
                 (file, host, port, database, user, integrated) = ([], ["server", "data source", "address", "addr", "network address"], [], ["database", "initial catalog"], ["user id", "uid", "user"], ["integrated security", "trusted_connection"]);
                 break;
-            case DataEngines.PostgreSql:
+            case DataEngines.PostgreSql or DataEngines.Redshift:
                 (file, host, port, database, user, integrated) = ([], ["host", "server"], ["port"], ["database", "db"], ["username", "user name", "user id", "userid", "user"], []);
                 break;
             default:
@@ -1224,7 +1314,7 @@ public sealed class ConnectionFormViewModel : ObservableObject
                 break;
         }
 
-        string[] password = ["password", "pwd"];
+        string[] password = ["password", "pwd", "private_key_pwd"];
         var values = new Dictionary<string[], string>();
         var options = new List<string>();
         foreach (var (key, value, text) in segments)
@@ -1234,7 +1324,7 @@ public sealed class ConnectionFormViewModel : ObservableObject
                 return null;
             }
 
-            if (new[] { file, host, port, database, user, integrated }.FirstOrDefault(names => names.Contains(key)) is not { } field)
+            if (new[] { file, host, port, database, user, integrated, warehouse, keyFile, authenticator }.FirstOrDefault(names => names.Contains(key)) is not { } field)
             {
                 options.Add(text);
                 continue;
@@ -1264,9 +1354,22 @@ public sealed class ConnectionFormViewModel : ObservableObject
             }
         }
 
-        if (engine == DataEngines.Sqlite)
+        if (DatabaseEngines.IsFile(engine))
         {
             return values.GetValueOrDefault(file) is { } path ? new ConnectionFields(path, null, null, null, null, false, string.Join(';', options)) : null;
+        }
+
+        // Snowflake: a key pair when the authenticator is snowflake_jwt with a key file; any other authenticator is
+        // one the fields don't write.
+        var privateKey = values.GetValueOrDefault(keyFile);
+        if (values.GetValueOrDefault(authenticator) is { } signIn && (!signIn.Equals("snowflake_jwt", StringComparison.OrdinalIgnoreCase) || privateKey is null))
+        {
+            return null;
+        }
+
+        if (privateKey is not null && values.GetValueOrDefault(authenticator) is null)
+        {
+            return null;
         }
 
         if (engine == DataEngines.SqlServer && server is not null)
@@ -1289,12 +1392,13 @@ public sealed class ConnectionFormViewModel : ObservableObject
         }
 
         var userName = values.GetValueOrDefault(user);
-        if (server is null || (isIntegrated ? userName is not null : userName is null))
+        var optional = engine is DataEngines.ClickHouse or DataEngines.Cassandra;
+        if (server is null || (isIntegrated ? userName is not null : userName is null && !optional))
         {
             return null;
         }
 
-        return new ConnectionFields(null, server, serverPort, values.GetValueOrDefault(database), userName, isIntegrated, string.Join(';', options));
+        return new ConnectionFields(null, server, serverPort, values.GetValueOrDefault(database), userName, isIntegrated, string.Join(';', options), values.GetValueOrDefault(warehouse), privateKey);
     }
 
     /// <summary>
@@ -1429,10 +1533,42 @@ public sealed class ConnectionFormViewModel : ObservableObject
         string Port(string separator) => _port.Trim() is { Length: > 0 } port ? separator + port : string.Empty;
         // Through Kubernetes the resource is the server; the string keeps a name of its own all the same.
         var host = _host.Trim() is { Length: > 0 } h ? h : IsKubernetesTunnel ? "localhost" : string.Empty;
+        void Add(string keyword, string value)
+        {
+            if (value.Trim() is { Length: > 0 } trimmed)
+            {
+                parts.Add(keyword + "=" + trimmed);
+            }
+        }
+
         switch (_engine)
         {
-            case DataEngines.Sqlite:
+            case DataEngines.Sqlite or DataEngines.DuckDb:
                 parts.Add("Data Source=" + _file.Trim());
+                break;
+            case DataEngines.Snowflake:
+                parts.Add("Account=" + host);
+                Add("Db", _database);
+                parts.Add("User=" + _user.Trim());
+                Add("Warehouse", _warehouse);
+                if (_keyPair)
+                {
+                    parts.Add("Authenticator=snowflake_jwt");
+                    parts.Add("Private_Key_File=" + _keyFile.Trim());
+                }
+
+                break;
+            case DataEngines.Cassandra:
+                parts.Add("Contact Points=" + host);
+                Add("Port", _port);
+                Add("Keyspace", _database);
+                Add("Username", _user);
+                break;
+            case DataEngines.ClickHouse:
+                parts.Add("Host=" + host);
+                Add("Port", _port);
+                Add("Database", _database);
+                Add("Username", _user);
                 break;
             case DataEngines.SqlServer:
                 parts.Add("Server=" + host + Port(","));
@@ -1443,7 +1579,7 @@ public sealed class ConnectionFormViewModel : ObservableObject
 
                 parts.Add(_integrated ? "Integrated Security=true" : "User ID=" + _user.Trim());
                 break;
-            case DataEngines.PostgreSql:
+            case DataEngines.PostgreSql or DataEngines.Redshift:
                 parts.Add("Host=" + host);
                 if (_port.Trim() is { Length: > 0 } pgPort)
                 {
@@ -1482,14 +1618,15 @@ public sealed class ConnectionFormViewModel : ObservableObject
     }
 
     public string DefaultName() => _name.Trim() is { Length: > 0 } name ? name
-        : IsSqlite ? Path.GetFileName(_file.Trim())
+        : IsFile ? Path.GetFileName(_file.Trim())
         : $"{_database.Trim() switch { { Length: > 0 } d => d + " on ", _ => string.Empty }}{(IsKubernetesTunnel ? _kubeResource.Trim() : _host.Trim())}";
 
     public string? Validate() =>
         _useConnectionString ? (_connectionString.Trim().Length == 0 ? Localizer.Get("msg.data.enterAConnectionString", "Enter a connection string.") : ValidateTunnel())
-        : IsSqlite ? (_file.Trim().Length == 0 ? Localizer.Get("msg.data.chooseTheDatabaseFile", "Choose the database file.") : null)
-        : _host.Trim().Length == 0 && !IsKubernetesTunnel ? Localizer.Get("msg.data.enterTheServer", "Enter the server.")
-        : UsesPassword && _user.Trim().Length == 0 ? Localizer.Get("msg.data.enterTheUserName", "Enter the user name.")
+        : IsFile ? (_file.Trim().Length == 0 ? Localizer.Get("msg.data.chooseTheDatabaseFile", "Choose the database file.") : null)
+        : _host.Trim().Length == 0 && !IsKubernetesTunnel ? (IsSnowflake ? Localizer.Get("msg.data.enterTheAccount", "Enter the account: its identifier, such as myorg-account1.") : Localizer.Get("msg.data.enterTheServer", "Enter the server."))
+        : UsesPassword && !UserOptional && _user.Trim().Length == 0 ? Localizer.Get("msg.data.enterTheUserName", "Enter the user name.")
+        : UsesKeyPair && _keyFile.Trim().Length == 0 ? Localizer.Get("msg.data.chooseThePrivateKeyFile", "Choose the key pair's private key file (.p8).")
         : ValidateTunnel();
 
     public async Task TestAsync()

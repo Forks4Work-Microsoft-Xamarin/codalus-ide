@@ -5,7 +5,7 @@ using Npgsql;
 namespace Codalus.Data.Host.Engines;
 
 /// <summary>PostgreSQL through Npgsql. Another database is another connection (PostgreSQL can't switch).</summary>
-internal sealed class PostgresEngine : DbEngine
+internal class PostgresEngine : DbEngine
 {
 
     public override string Id => DataEngines.PostgreSql;
@@ -16,7 +16,9 @@ internal sealed class PostgresEngine : DbEngine
     /// </summary>
     private static readonly string[] s_removedKeywords = ["Multiplexing", "WriteCoalescingBufferThresholdBytes"];
 
-    public override DbConnection Create(string connectionString, string? database)
+    public override DbConnection Create(string connectionString, string? database) => new NpgsqlConnection(Builder(connectionString, database).ConnectionString);
+
+    protected static NpgsqlConnectionStringBuilder Builder(string connectionString, string? database)
     {
         var builder = new NpgsqlConnectionStringBuilder(WithoutRemovedKeywords(connectionString));
         if (database is { Length: > 0 })
@@ -24,7 +26,7 @@ internal sealed class PostgresEngine : DbEngine
             builder.Database = database;
         }
 
-        return new NpgsqlConnection(builder.ConnectionString);
+        return builder;
     }
 
     /// <summary><paramref name="connectionString"/> without <see cref="s_removedKeywords"/> (spelled with or without spaces).</summary>
@@ -48,6 +50,8 @@ internal sealed class PostgresEngine : DbEngine
     }
 
     public override string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    public override string? DefaultSchema => "public";
 
     public override IDisposable? Listen(DbConnection connection, Action<QueryMessage> message)
     {
@@ -110,7 +114,7 @@ internal sealed class PostgresEngine : DbEngine
         return (new PlanInfo("json", json, Plans.Postgres(json), actual), null);
     }
 
-    private sealed class Unsubscribe(Action action) : IDisposable
+    protected sealed class Unsubscribe(Action action) : IDisposable
     {
         public void Dispose() => action();
     }

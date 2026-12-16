@@ -64,6 +64,10 @@
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="MySqlConnector" Version="3.0.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageVersion Include="DuckDB.NET.Data.Full" Version="2.0.1" />
+    <PackageVersion Include="ClickHouse.Driver" Version="1.7.0" />
+    <PackageVersion Include="Snowflake.Data" Version="6.6.0" />
+    <PackageVersion Include="CassandraCSharpDriver" Version="3.23.0" />
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
   </ItemGroup>
   <ItemGroup Label="Installers and self-update (M31, M32; keep in step with the vpk version in eng/package.sh)">

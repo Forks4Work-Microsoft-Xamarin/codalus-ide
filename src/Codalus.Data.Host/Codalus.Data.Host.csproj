@@ -29,6 +29,10 @@
     <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="DuckDB.NET.Data.Full" />
+    <PackageReference Include="ClickHouse.Driver" />
+    <PackageReference Include="Snowflake.Data" />
+    <PackageReference Include="CassandraCSharpDriver" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
   </ItemGroup>
 
@@ -44,4 +48,18 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Codalus.Workbench.Tests" />
   </ItemGroup>
+  <!--
+    The M70a drivers (ADR 0130) and what they bring load only once their engine is used, in this process of its own: IL,
+    not ReadyToRun, which about doubles an assembly (the host went from 36 to 83 MB with them precompiled). The first
+    query on one of those engines is JIT-compiled.
+  -->
+  <PropertyGroup>
+    <_CodalusJitOnly>^(AWSSDK\..*|Azure\..*|Google\..*|Apache\.Arrow.*|BouncyCastle\..*|Cassandra|ClickHouse\.Driver.*|DuckDB\.NET\..*|K4os\..*|Microsoft\.Identity.*|Microsoft\.IO\.RecyclableMemoryStream|Mono\.Unix|Newtonsoft\.Json|NodaTime|Snowflake\.Data|System\.ClientModel|System\.CodeDom|System\.IdentityModel\.Tokens\.Jwt|System\.Management|System\.Memory\.Data|System\.IO\.Hashing|TimeZoneConverter|Tomlyn\.Signed)$</_CodalusJitOnly>
+  </PropertyGroup>
+  <Target Name="CodalusDriversJitOnly" BeforeTargets="_PrepareForReadyToRunCompilation">
+    <ItemGroup>
+      <PublishReadyToRunExclude Include="@(ResolvedFileToPublish->'%(Filename)%(Extension)')" Condition="'%(Extension)' == '.dll' and $([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)', '$(_CodalusJitOnly)'))" />
+    </ItemGroup>
+  </Target>
+  <Import Project="..\..\eng\duckdb-native.targets" />
 </Project>

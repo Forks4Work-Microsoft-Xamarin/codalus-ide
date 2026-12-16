@@ -889,14 +889,19 @@ public sealed class CompoundDebugAdapter : IDebugAdapter
         }
     }
 
+    /// <summary>
+    /// Ends the session once its last program ended: closed first, then terminated. The session's end, which terminated
+    /// starts on the thread pool, could otherwise look before the session counted as closed, and its diagnostic then
+    /// neither said so nor waited for the adapter to settle (macOS CI, PR #752's run 49625800236).
+    /// </summary>
     private async Task EndSessionAsync()
     {
-        if (Interlocked.Exchange(ref _ending, 1) == 0)
+        var first = Interlocked.Exchange(ref _ending, 1) == 0;
+        _closed.TrySetResult();
+        if (first)
         {
             await RaiseAsync(DapEvents.Terminated, default).ConfigureAwait(false);
         }
-
-        _closed.TrySetResult();
     }
 
     /// <summary>

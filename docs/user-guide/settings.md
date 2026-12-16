@@ -206,12 +206,13 @@ The parts of Codalus IDE that only some features use aren't in the package eithe
 - the **remote server** for Linux x64 and Arm64, and the build, C#, markup and plugin **hosts for other platforms**, for a [remote window](remote.md#the-server);
 - the **Codalus debugger** for remote Linux machines, Android devices and emulators, and iPhones and iPads;
 - the Codalus debugger's other builds for this machine: for x64 programs on Apple silicon (and remote Intel Macs), for 32-bit .NET Framework programs on Windows, and for x64 .NET Framework programs on Windows on Arm.
+- the **DuckDB engine** for this machine, for [DuckDB databases](data.md#duckdb-clickhouse-redshift-snowflake-and-cassandra).
 
 The first feature that needs some of them asks once for all of them, with their size: **Download**, **Always Download** (sets `components.download` to `always`) or **Cancel**. The setting **Download Components** (`components.download`, Environment → Components) is `ask`, `always` or `never`. An update downloads the new version's builds of the ones you have before it offers to restart, so the updated IDE has them too.
 
 **Offline layout**: on a machine with internet access, **Export Offline Layout…** copies the downloaded components to a folder. On a machine without it, **Import Offline Layout…** copies them in, so no feature tries to download anything. The .NET SDK has its own offline installer, and the layout doesn't include it.
 
-**Import Downloaded Component…** installs one of the parts above from a file downloaded by hand from your version's release page (`codalus-server-…`, `codalus-hosts-…`, `codalus-debugger-…`): it's recognized by its checksum, whatever the file is called, and another version's is refused. An administrator can also point `CODALUS_COMPONENTS_SOURCE` at a shared folder of them.
+**Import Downloaded Component…** installs one of the parts above from a file downloaded by hand from your version's release page (`codalus-server-…`, `codalus-hosts-…`, `codalus-debugger-…`, `codalus-duckdb-…`): it's recognized by its checksum, whatever the file is called, and another version's is refused. An administrator can also point `CODALUS_COMPONENTS_SOURCE` at a shared folder of them.
 
 ## Keyboard shortcuts
 

@@ -34,6 +34,9 @@ public static class ComponentIds
     /// builds this machine's own debugger can't stand in for (<c>osx-x64</c> on Apple silicon, <c>win-x86</c>, <c>win-x64</c> on Windows on Arm).
     /// </summary>
     public static string Debugger(string platform) => "debugger-" + platform;
+
+    /// <summary>DuckDB's engine for the data host (ADR 0130), per platform: <c>duckdb-linux-x64</c>, <c>duckdb-osx</c> (universal).</summary>
+    public static string DuckDb(string platform) => "duckdb-" + platform;
 }
 
 /// <summary>

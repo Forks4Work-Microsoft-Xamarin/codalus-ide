@@ -214,6 +214,11 @@ public sealed class EditorInsights : IDisposable
     /// <summary>Whether the rows of CodeLens the service hasn't listed yet are kept (tests).</summary>
     internal bool HasLensEstimates => _estimates is not null;
 
+    /// <summary>The symbols' state, for a test's failure message.</summary>
+    internal string DescribeSymbols() =>
+        $"listed at version {SymbolsVersion} of {Model.Version}, {_symbolRequests} requests, {_symbolAnswers} answered, {_failures.GetValueOrDefault(_symbolTimer)} failed in a row, "
+        + $"last failure: {_symbolError ?? "none"}, types expected {TypesExpected}, language {Model.LanguageId}";
+
     /// <summary>The CodeLens state, for a test's failure message.</summary>
     internal string DescribeLenses() =>
         $"listed {_lensesListed} (version {_lensVersion} of {Model.Version}), {_lenses.Count} lenses, {_estimates?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "no"} estimates, "
@@ -757,6 +762,7 @@ public sealed class EditorInsights : IDisposable
     {
         if (_disposed || _client() is not { Capabilities.DocumentSymbolProvider: true } client)
         {
+            _symbolError = _disposed ? "closed" : "no service that lists symbols (yet)";
             return;
         }
 
@@ -765,7 +771,10 @@ public sealed class EditorInsights : IDisposable
         var version = model.Version;
         try
         {
+            _symbolRequests++;
             var symbols = await client.DocumentSymbolsAsync(model.Uri, token).ConfigureAwait(true);
+            _symbolAnswers++;
+            Answered(_symbolTimer);
             if (token.IsCancellationRequested || _disposed || model.Version != version)
             {
                 return;
@@ -775,6 +784,7 @@ public sealed class EditorInsights : IDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or System.Text.Json.JsonException or Codalus.Rpc.JsonRpcConnectionLostException or Codalus.Rpc.JsonRpcRemoteException or ObjectDisposedException or InvalidOperationException)
         {
+            _symbolError = $"{ex.GetType().Name}: {ex.Message}";
             RetryAfterFailure(ex, _symbolTimer);
         }
     }
@@ -841,11 +851,23 @@ public sealed class EditorInsights : IDisposable
             _editor.TextArea.TextView.Redraw();
         }
 
-        // New diagnostics mean a finished analysis: hints asked for before the project loaded may exist now.
+        // New diagnostics mean a finished analysis: hints asked for before the project loaded may exist now, and the
+        // symbols and lenses a request failed for (the server still loading it) can be asked for now, not at the next retry.
         if (_hints.Count == 0)
         {
             _hintRange = (-1, -1);
             Restart(_hintTimer);
+        }
+
+        if (_failures.Remove(_symbolTimer))
+        {
+            Restart(_symbolTimer);
+        }
+
+        if (_failures.Remove(_lensTimer))
+        {
+            _lensVersion = -1;
+            Restart(_lensTimer);
         }
     }
 
@@ -989,6 +1011,7 @@ public sealed class EditorInsights : IDisposable
                 Margin.Set(margin, first, last);
             }
 
+            Answered(_hintTimer);
             ViewportUpdates++;
             _editor.TextArea.TextView.Redraw();
             Updated?.Invoke(this, EventArgs.Empty);
@@ -1060,6 +1083,7 @@ public sealed class EditorInsights : IDisposable
                 _lenses = collection;
                 _lensVersion = version;
                 _lensesListed = true;
+                Answered(_lensTimer);
                 ClearEstimates();
                 UpdateGitLenses(lensesChanged: true);
                 _ = RefreshBlameAsync();
@@ -1105,30 +1129,54 @@ public sealed class EditorInsights : IDisposable
         }
     }
 
-    private int _failures;
+    /// <summary>Failed requests in a row, per kind (its timer); a kind's answer resets its count.</summary>
+    private readonly Dictionary<DispatcherTimer, int> _failures = [];
+
+    /// <summary>The last failure of the symbols' request and how many were sent and answered (a test's failure message).</summary>
+    private string? _symbolError;
+    private int _symbolRequests;
+    private int _symbolAnswers;
 
     /// <summary>Hint requests in a row that came back empty (reset by an edit).</summary>
     private int _emptyHints;
 
     /// <summary>
-    /// A request failed (the service restarting, or not ready yet): try again later, a few times, so the editor doesn't
-    /// stay without hints until the next edit. Cancellations are not failures. <paramref name="timer"/> is the failed
-    /// request's own: each asked again on another kind's, so symbols an F# server couldn't list while it loaded a project
-    /// never came until an edit (Windows, stress run 45019776994).
+    /// A request failed (the service restarting, or not ready yet): try again later, so the editor doesn't stay without
+    /// hints, lenses or symbols until the next edit. Cancellations are not failures. <paramref name="timer"/> is the
+    /// failed request's own: each asked again on another kind's, so symbols an F# server couldn't list while it loaded a
+    /// project never came until an edit (Windows, stress run 45019776994). Each kind counts its own failures, and keeps
+    /// asking, half a second longer each time up to 30 s: five failures in all, of the three kinds together, ended the
+    /// retries, so while FsAutoComplete loaded a project for longer than about ten seconds the symbols never came
+    /// (Windows CI, run 49616872844: "no symbols for Shapes.fs" for 240 s with the machine idle). The language log gets
+    /// the first failure of a run and every tenth.
     /// </summary>
     private void RetryAfterFailure(Exception ex, DispatcherTimer timer)
     {
-        if (ex is OperationCanceledException || _disposed || _failures >= 5)
+        if (ex is OperationCanceledException || _disposed)
         {
             return;
         }
 
-        _failures++;
-        _services.Log($"{Model.Name}: inline information request failed ({ex.GetType().Name}: {ex.Message}); retrying");
-        _hintRange = (-1, -1);
-        _lensVersion = -1;
-        RunOnce(() => Restart(timer), TimeSpan.FromSeconds(_failures));
+        var failures = _failures[timer] = _failures.GetValueOrDefault(timer) + 1;
+        if (failures % 10 == 1)
+        {
+            _services.Log($"{Model.Name}: inline information request failed ({ex.GetType().Name}: {ex.Message}); retrying");
+        }
+
+        if (timer == _hintTimer)
+        {
+            _hintRange = (-1, -1);
+        }
+        else if (timer == _lensTimer)
+        {
+            _lensVersion = -1;
+        }
+
+        RunOnce(() => Restart(timer), TimeSpan.FromSeconds(Math.Min(failures * 0.5, 30)));
     }
+
+    /// <summary>A kind's request was answered: its next failure starts the retries again from the shortest wait.</summary>
+    private void Answered(DispatcherTimer timer) => _failures.Remove(timer);
 
     /// <summary>
     /// A one-shot timer that <see cref="Dispose"/> stops: a pending one holds the editor (and its shell) until it ticks,

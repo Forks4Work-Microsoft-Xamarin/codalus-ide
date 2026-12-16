@@ -2186,7 +2186,10 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
         editor.Model.Text.Replace(offset, Old.Length, New);
         shell.Debugger.Breakpoints.Clear();
         await RunWhenEnabledAsync("debug.stepOver").ConfigureAwait(true);
-        await WaitAsync(() => shell.Debugger.State == DebugState.Stopped && shell.Debugger.SelectedFrame?.Line == message + 1, "the step applied the edit and stopped on the line it added, in the new code", 120).ConfigureAwait(true);
+        // On failure, what the debugger said: the session's log is rotated away by the later steps' sessions (Windows on
+        // Arm smoke, run 49573250917, where the program ran on after the edit as if the step had ended).
+        await WaitAsync(() => shell.Debugger.State == DebugState.Stopped && shell.Debugger.SelectedFrame?.Line == message + 1,
+            () => $"the step applied the edit and stopped on the line it added, in the new code (the debugger: {shell.Debugger.State}, at line {shell.Debugger.SelectedFrame?.Line.ToString(CultureInfo.InvariantCulture) ?? "none"}; its log:\n{Tail(shell.DebugSessions?.ReadLatest() ?? "none", 4000)})", 120).ConfigureAwait(true);
         await RunWhenEnabledAsync("debug.continue").ConfigureAwait(true);
         await WaitAsync(() => shell.DebugLog.GetText().Contains("hello 0 moved", StringComparison.Ordinal), "the frame that was stopped ran the new code: its call prints it", 60).ConfigureAwait(true);
         shell.Run("debug.stop");

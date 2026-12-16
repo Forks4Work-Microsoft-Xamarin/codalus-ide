@@ -62,7 +62,8 @@ internal static class Transfer
         await using var connection = await server.OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (columns, _, types) = await DataServer.ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
         var known = columns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // Without transactions (Cassandra, ClickHouse) the rows go in one by one: an error stops the import with the earlier rows in.
+        await using var transaction = engine.Transactional ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
         long rows = 0;
         foreach (var record in records)
         {
@@ -79,11 +80,12 @@ internal static class Transfer
             for (var i = 0; i < values.Count; i++)
             {
                 var parameter = command.CreateParameter();
-                parameter.ParameterName = engine.Parameter("p" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                parameter.ParameterName = engine.ParameterName(i);
                 parameter.Value = Values.Parse(values[i].Value, types.GetValueOrDefault(values[i].Key) ?? typeof(string));
                 command.Parameters.Add(parameter);
-                names.Add(engine.Quote(columns.First(c => c.Name.Equals(values[i].Key, StringComparison.OrdinalIgnoreCase)).Name));
-                placeholders.Add(parameter.ParameterName);
+                var column = columns.First(c => c.Name.Equals(values[i].Key, StringComparison.OrdinalIgnoreCase));
+                names.Add(engine.Quote(column.Name));
+                placeholders.Add(engine.Placeholder(i, column.Type));
             }
 
             command.CommandText = $"INSERT INTO {engine.Qualified(parameters.Table)} ({string.Join(", ", names)}) VALUES ({string.Join(", ", placeholders)})";
@@ -93,13 +95,17 @@ internal static class Transfer
             }
             catch (System.Data.Common.DbException ex)
             {
-                throw new InvalidOperationException($"Row {rows + 1}: {ex.Message} Nothing was imported.", ex);
+                throw new InvalidOperationException(transaction is null ? $"Row {rows + 1}: {ex.Message} The {rows} rows before it were imported." : $"Row {rows + 1}: {ex.Message} Nothing was imported.", ex);
             }
 
             rows++;
         }
 
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         return new TransferResult(rows);
     }
 

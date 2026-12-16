@@ -64,7 +64,7 @@ public sealed class NavigationBarFirstFrameTests
             await ShellFixture.PumpUntil(() => document?.Controller is not null && hooked is not null);
             var editor = document!.Controller!;
             await ShellFixture.PumpUntil(() => editor.Insights.SymbolsVersion == editor.Model.Version, seconds,
-                () => $"no symbols for {Path.GetFileName(path)}; expected types: {editor.Insights.TypesExpected}");
+                () => $"no symbols for {Path.GetFileName(path)}: {editor.Insights.DescribeSymbols()}\n{LogTail(f.Shell.LanguageLog.GetText())}");
             if (rows is not null)
             {
                 await ShellFixture.PumpUntil(() => !editor.Insights.HasLensEstimates, seconds, () => $"no lenses for {Path.GetFileName(path)}: {editor.Insights.DescribeLenses()}");
@@ -156,4 +156,6 @@ public sealed class NavigationBarFirstFrameTests
             Assert.True(frames.TrueForAll(shown => shown == types), $"{file}: the bar showed in {frames.Count(s => s)} of {frames.Count} frames");
         }
     }
+
+    private static string LogTail(string text) => text.Length > 4000 ? text[^4000..] : text;
 }

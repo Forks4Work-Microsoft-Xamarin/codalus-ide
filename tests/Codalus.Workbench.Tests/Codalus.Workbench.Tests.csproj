@@ -47,4 +47,5 @@
     <Compile Include="..\..\src\Codalus.Previewer.Wpf\DesignXaml.cs" Link="Shared\WpfDesignXaml.cs" />
     <ProjectReference Include="..\..\src\Codalus.Previewer.Wpf\Codalus.Previewer.Wpf.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" GlobalPropertiesToRemove="TargetFramework" />
   </ItemGroup>
+  <Import Project="..\..\eng\duckdb-native.targets" />
 </Project>

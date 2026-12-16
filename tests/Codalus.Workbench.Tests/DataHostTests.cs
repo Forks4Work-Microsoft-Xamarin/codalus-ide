@@ -88,12 +88,24 @@ public sealed class DataHostTests : IAsyncLifetime
         Assert.True((await _data.ReadAsync(new ReadParams("inventory", null, new DbTableRef(null, "ProductsInStock"), 0, 10), Timeout())).ReadOnly);
 
         // Update, insert and delete in one transaction; NULL is kept apart from an empty string.
-        var result = await _data.CommitAsync(new CommitParams("inventory", null, table,
+        RowChange[] changes =
         [
             new RowChange(RowChangeKinds.Update, new() { ["ProductId"] = "1" }, new() { ["Name"] = "Masala Chai", ["SupplierId"] = null }),
             new RowChange(RowChangeKinds.Insert, Values: new() { ["Name"] = "Ikura", ["Sku"] = "SEA-001", ["CategoryId"] = "3", ["UnitPrice"] = "31.5" }),
             new RowChange(RowChangeKinds.Delete, new() { ["ProductId"] = "5" }),
-        ]), Timeout());
+        ];
+
+        // The preview shows the same statements with their values as literals, and changes nothing.
+        var preview = await _data.CommitPreviewAsync(new CommitParams("inventory", null, table, changes), Timeout());
+        Assert.True(preview.Transactional);
+        Assert.Equal(3, preview.Statements.Length);
+        Assert.Contains("'Masala Chai'", preview.Statements[0], StringComparison.Ordinal);
+        Assert.Contains("NULL", preview.Statements[0], StringComparison.Ordinal);
+        Assert.Contains("31.5", preview.Statements[1], StringComparison.Ordinal);
+        Assert.StartsWith("DELETE FROM", preview.Statements[2], StringComparison.Ordinal);
+        Assert.Equal("Chai", (await _data.ReadAsync(new ReadParams("inventory", null, table, 0, 1), Timeout())).Rows[0][1]);
+
+        var result = await _data.CommitAsync(new CommitParams("inventory", null, table, changes), Timeout());
         Assert.Equal(3, result.Affected);
         var after = await _data.ReadAsync(new ReadParams("inventory", null, table, 0, 10), Timeout());
         Assert.Equal("Masala Chai", after.Rows[0][1]);
@@ -284,6 +296,33 @@ public sealed class DataHostTests : IAsyncLifetime
         await _data.RemoveAsync("pg", Timeout());
         Assert.Null(await _credentials.GetAsync("Codalus IDE (tests)", "codalus.data/connection/pg", Timeout()));
         Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.SqlServer, "Server=.;Integrated Security=true;User ID=me")));
+        Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.DuckDb, "Data Source=shop.duckdb")));
+        Assert.False(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.Cassandra, "Contact Points=db")));
+        Assert.True(DataService.NeedsPassword(new DataConnection("x", "x", DataEngines.ClickHouse, "Host=db;Username=app")));
+    }
+
+    [Fact]
+    public async Task A_snowflake_key_pairs_passphrase_is_its_password_when_the_key_is_encrypted()
+    {
+        var plain = Path.Combine(_root, "plain.p8");
+        var encrypted = Path.Combine(_root, "encrypted.p8");
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        await File.WriteAllTextAsync(plain, rsa.ExportPkcs8PrivateKeyPem(), Timeout());
+        await File.WriteAllTextAsync(encrypted, rsa.ExportEncryptedPkcs8PrivateKeyPem("passphrase", new System.Security.Cryptography.PbeParameters(System.Security.Cryptography.PbeEncryptionAlgorithm.Aes256Cbc, System.Security.Cryptography.HashAlgorithmName.SHA256, 10_000)), Timeout());
+
+        static DataConnection KeyPair(string file) => new("sf", "sf", DataEngines.Snowflake, $"Account=contoso;User=app;Authenticator=snowflake_jwt;Private_Key_File={file}");
+        Assert.False(DataService.NeedsPassword(KeyPair(plain)));
+        Assert.True(DataService.NeedsPassword(KeyPair(encrypted)));
+        Assert.True(DataService.NeedsPassword(new DataConnection("sf", "sf", DataEngines.Snowflake, "Account=contoso;User=app")));
+
+        // The passphrase goes in as private_key_pwd, and comes out of a pasted string like a password.
+        var keys = DatabaseEngines.Parse(DataService.WithPassword(KeyPair(encrypted).ConnectionString, "passphrase"));
+        Assert.Equal("passphrase", keys["private_key_pwd"]);
+        Assert.False(keys.ContainsKey("password"));
+        var (stripped, secret) = DataService.SplitPassword(KeyPair(encrypted).ConnectionString + ";Private_Key_Pwd=passphrase");
+        Assert.Equal("passphrase", secret);
+        Assert.DoesNotContain("passphrase", stripped, StringComparison.Ordinal);
+        Assert.Equal("Account=contoso;Private_Key_Pwd=•••", ConnectionDiscovery.Mask("Account=contoso;Private_Key_Pwd=passphrase"));
     }
 
     private static IEnumerable<PlanNode> Flatten(IEnumerable<PlanNode> nodes) => nodes.SelectMany(n => Flatten(n.Children).Prepend(n));

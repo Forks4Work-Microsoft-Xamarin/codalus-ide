@@ -36,7 +36,7 @@ public sealed partial class ShellHost
 
     private void InitializeData()
     {
-        Data = new DataService(() => DataHostLaunch.Resolve(), Paths.State, Secrets);
+        Data = new DataService(() => DataHostLaunch.Resolve(), Paths.State, Secrets) { Library = DataLibraryAsync };
         Workbench.LanguageServers.Register(new LanguageServiceDescriptor(SqlLanguageId, "SQL", [], null, DataHostLaunch.ResolveLanguageServer) { Languages = [SqlLanguageId] });
         DbExplorer = new DatabaseExplorerViewModel(id => CommandFor(id));
         QueryResults = new QueryResultsViewModel(id => CommandFor(id), row => _ = OpenQueryAsync(null, row.Entry.Text)) { Font = EditorFont };
@@ -114,7 +114,7 @@ public sealed partial class ShellHost
             {
                 if (connection.Engine is not null)
                 {
-                    found.Add(new DataConnection($"{project.Name}:{connection.Source}:{connection.Name}", $"{project.Name}: {connection.Name}", connection.Engine, AbsoluteSqlite(connection, project.Path), Source: connection.Source, Project: project.Path));
+                    found.Add(new DataConnection($"{project.Name}:{connection.Source}:{connection.Name}", $"{project.Name}: {connection.Name}", connection.Engine, AbsoluteFile(connection, project.Path), Source: connection.Source, Project: project.Path));
                 }
             }
 
@@ -137,10 +137,10 @@ public sealed partial class ShellHost
         Data.SetDiscovered(found);
     }
 
-    /// <summary>A SQLite file relative to the project (what the app sees when it runs there) made absolute.</summary>
-    private static string AbsoluteSqlite(DiscoveredConnection connection, string project)
+    /// <summary>A SQLite or DuckDB file relative to the project (what the app sees when it runs there) made absolute.</summary>
+    private static string AbsoluteFile(DiscoveredConnection connection, string project)
     {
-        if (connection.Engine != DataEngines.Sqlite)
+        if (!DatabaseEngines.IsFile(connection.Engine))
         {
             return connection.ConnectionString;
         }
@@ -202,7 +202,7 @@ public sealed partial class ShellHost
         var info = await EnsureConnectedAsync(connection).ConfigureAwait(true);
         node.Description = DatabaseEngines.DisplayName(connection.Engine) + " " + info.ServerVersion + (connection.Source is { } source ? " · " + source : string.Empty) + (connection.Tunnel is { } tunnel ? " · " + tunnel.Display : string.Empty);
         node.Children.Clear();
-        if (connection.Engine == DataEngines.Sqlite)
+        if (DatabaseEngines.IsFile(connection.Engine))
         {
             await FillDatabaseAsync(node, connection.Id, null).ConfigureAwait(true);
             return;
@@ -374,7 +374,7 @@ public sealed partial class ShellHost
 
         var connectionString = await Data.ConnectionStringAsync(connection, CancellationToken.None).ConfigureAwait(true);
         var form = document.ViewModel;
-        form.ConnectionString = node.Database is { } database && connection.Engine != DataEngines.Sqlite ? WithDatabase(connectionString, connection.Engine, database) : connectionString;
+        form.ConnectionString = node.Database is { } database && !DatabaseEngines.IsFile(connection.Engine) ? WithDatabase(connectionString, connection.Engine, database) : connectionString;
         form.Provider = DatabaseEngines.EfProvider(connection.Engine);
         form.Tables = node.Kind switch
         {
@@ -384,15 +384,46 @@ public sealed partial class ShellHost
         };
     }
 
+    /// <summary>
+    /// DuckDB's engine, a part the package doesn't carry (ADR 0130): downloaded the first time a DuckDB database is
+    /// opened, after the user agrees. Null when the data host has it already, or it wasn't downloaded (the host then
+    /// says how to get it).
+    /// </summary>
+    private async Task<string?> DataLibraryAsync(string engine, CancellationToken cancellationToken)
+    {
+        if (engine != DataEngines.DuckDb || DataHostLaunch.CarriesDuckDb())
+        {
+            return null;
+        }
+
+        var id = Codalus.Workbench.Components.ComponentIds.DuckDb(DataHostLaunch.DuckDbPlatform);
+        var progress = new Progress<string>(line => DataLog.AppendLine(line));
+        var folders = await Downloads.EnsureAsync([id], Localizer.Get("msg.data.duckDbPurpose", "Opening DuckDB databases"), progress, cancellationToken).ConfigureAwait(false);
+        return folders.TryGetValue(id, out var folder) && Directory.EnumerateFiles(folder, DataHostLaunch.DuckDbFile, SearchOption.AllDirectories).FirstOrDefault() is { } file ? file : null;
+    }
+
+    /// <summary>
+    /// The statements a save runs on an engine without transactions (D62), before it runs them: each applies by
+    /// itself, and one that fails leaves the ones before it saved.
+    /// </summary>
+    private Task<bool> ConfirmWithoutTransactionAsync(DataConnection connection, string[] statements)
+    {
+        const int Shown = 30;
+        var list = string.Join("\n", statements.Take(Shown)) + (statements.Length > Shown ? "\n" + Localizer.Format("msg.data.andMoreStatements", "…and {0} more.", statements.Length - Shown) : string.Empty);
+        var message = Localizer.Format("msg.data.saveWithoutTransaction", "{0} has no transactions: these statements run one by one, and if one fails, the ones before it stay saved (there's no rollback).", DatabaseEngines.DisplayName(connection.Engine))
+            + "\n\n" + list;
+        return Dialogs.ConfirmAsync(Localizer.Get("msg.data.saveChanges", "Save Changes"), message, Localizer.Get("msg.data.save", "Save"));
+    }
+
     private static string WithDatabase(string connectionString, string engine, string database)
     {
         var builder = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
-        foreach (var key in new[] { "Database", "Initial Catalog" })
+        foreach (var key in new[] { "Database", "Initial Catalog", "Db", "Keyspace" })
         {
             builder.Remove(key);
         }
 
-        builder[engine == DataEngines.SqlServer ? "Initial Catalog" : "Database"] = database;
+        builder[engine switch { DataEngines.SqlServer => "Initial Catalog", DataEngines.Snowflake => "Db", DataEngines.Cassandra => "Keyspace", _ => "Database" }] = database;
         return builder.ConnectionString;
     }
 
@@ -609,6 +640,7 @@ public sealed partial class ShellHost
         var vm = new TableDataViewModel(Data, id, node.Database, table, connection.Name, TableActionAsync)
         {
             PageSize = Math.Clamp(Workbench.Settings.GetInt32("data.pageSize", TableDataViewModel.DefaultPageSize), 10, 10_000),
+            ConfirmWithoutTransaction = statements => ConfirmWithoutTransactionAsync(connection, statements),
         };
         var document = Layout.FindDocument<TableDataDocument>($"data.table:{id}:{node.Database}:{vm.Title}");
         if (document is null)
@@ -714,6 +746,7 @@ public sealed partial class ShellHost
         {
             DataEngines.SqlServer => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]",
             DataEngines.MySql => "`" + name.Replace("`", "``", StringComparison.Ordinal) + "`",
+            DataEngines.ClickHouse => "`" + name.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal) + "`",
             _ => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"",
         };
         return table.Schema is { Length: > 0 } schema ? Q(schema) + "." + Q(table.Name) : Q(table.Name);

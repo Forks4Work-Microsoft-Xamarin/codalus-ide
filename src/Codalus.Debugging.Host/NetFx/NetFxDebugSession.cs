@@ -679,6 +679,12 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
     {
         if (_stepAfterRemap != thread.Id || _step is not { } step || step.ThreadId != thread.Id)
         {
+            // Said, so that a step that never ends after an edit shows which of these it was (Windows on Arm smoke, run 49573250917).
+            if (_stepAfterRemap is not null || _step is not null)
+            {
+                log.WriteLine($"Edit and Continue: thread {thread.Id.ToString(CultureInfo.InvariantCulture)}'s frame is in its new version, and no step starts again there (waiting: thread {_stepAfterRemap?.ToString(CultureInfo.InvariantCulture) ?? "none"}; under way: {(_step is { } other ? other.Kind + " on thread " + other.ThreadId.ToString(CultureInfo.InvariantCulture) : "none")}).");
+            }
+
             return false;
         }
 
@@ -686,6 +692,10 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
         var frame = TopFrame(thread);
         _step = new StepState(step.Kind, thread.Id, frame?.Module, frame?.MethodToken ?? 0) { Depth = SafeFrames(thread).Count };
         StartStep(thread, step.Kind, frame);
+        var line = frame?.Module is { } module && Types.Info(module) is { } info && info.RangeAt(frame.MethodToken, frame.IlOffset, frame.CodeVersion) is not null
+            ? info.SequencePoints(frame.MethodToken, frame.CodeVersion).Where(p => p.Offset <= frame.IlOffset && !p.IsHidden).Select(p => p.StartLine).LastOrDefault()
+            : 0;
+        log.WriteLine($"Edit and Continue: the {step.Kind} step starts again in the new version, at IL offset {(frame?.IlOffset ?? -1).ToString(CultureInfo.InvariantCulture)} (line {line.ToString(CultureInfo.InvariantCulture)}).");
         return true;
     }
 
@@ -966,6 +976,7 @@ internal sealed partial class NetFxDebugSession(DapServer dap, TextWriter log, I
                     // The step was from the old frame: it starts again when the new one is there.
                     _process!.CancelStep();
                     _stepAfterRemap = remap.Thread.Id;
+                    log.WriteLine($"Edit and Continue: the {_step.Kind} step waits for thread {remap.Thread.Id.ToString(CultureInfo.InvariantCulture)}'s frame in the new version.");
                 }
 
                 return false;

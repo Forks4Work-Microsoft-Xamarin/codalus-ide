@@ -32,6 +32,11 @@ internal sealed class ContainerDatabase : IAsyncDisposable
             Skip("No container runtime (docker or podman) is available");
         }
 
+        if (await PullAsync(image) is { } pullError)
+        {
+            Skip($"The image {image} couldn't be pulled: {pullError}");
+        }
+
         var name = "codalus-test-" + Guid.NewGuid().ToString("N")[..12];
         var arguments = new List<string> { "run", "-d", "--rm", "--name", name, "-p", $"127.0.0.1::{containerPort}" };
         foreach (var variable in environment)
@@ -59,6 +64,46 @@ internal sealed class ContainerDatabase : IAsyncDisposable
 
         return new ContainerDatabase(id, port);
     }
+
+    /// <summary>
+    /// Pulls <paramref name="image"/> unless it's here already: null once it is, else what the last attempt said. A
+    /// download, so a network error mid-pull is tried again, as <c>curl --retry</c> in <c>eng/</c>, up to three times:
+    /// the runner's pull of SQL Server's image from mcr.microsoft.com was reset mid-download twice (runs 43498568208
+    /// and 49610969092, docs/ci-flakes.md) before any of the test's code ran. Any other error is the first attempt's.
+    /// </summary>
+    private static async Task<string?> PullAsync(string image)
+    {
+        if (Run("image", "inspect", "--format", "{{.Id}}", image) is (0, _))
+        {
+            return null;
+        }
+
+        string? error = null;
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            var (code, output) = Run(["pull", "--quiet", image], timeoutSeconds: 600);
+            if (code == 0)
+            {
+                return null;
+            }
+
+            error = $"attempt {attempt}: {output.Trim()}";
+            if (!IsNetworkError(output))
+            {
+                return error;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5 * attempt));
+        }
+
+        return error;
+    }
+
+    /// <summary>Whether a pull's output is a network failure that another attempt may not meet (a reset, a timeout, a dropped TLS session, a registry's 5xx).</summary>
+    internal static bool IsNetworkError(string output) => s_networkErrors.Any(text => output.Contains(text, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly string[] s_networkErrors =
+        ["connection reset", "i/o timeout", "TLS handshake timeout", "unexpected EOF", "connection refused", "timed out", "net/http", "503 Service Unavailable", "502 Bad Gateway", "500 Internal Server Error", "504 Gateway Timeout"];
 
     /// <summary>Waits until the server answers, or skips (with the container's log) after <paramref name="seconds"/>.</summary>
     public async Task WaitAsync(DataService data, string engine, string connectionString, int seconds = 180)
@@ -153,6 +198,15 @@ public sealed class ContainerEngineTests : IAsyncLifetime
     private static CancellationToken Timeout(int seconds = 120) =>
         CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken, new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token).Token;
 
+    [Theory]
+    [InlineData("docker: failed to copy: read tcp 10.1.0.137:52504->150.171.69.10:443: read: connection reset by peer", true)]
+    [InlineData("Error response from daemon: Get \"https://mcr.microsoft.com/v2/\": net/http: TLS handshake timeout", true)]
+    [InlineData("Error response from daemon: received unexpected HTTP status: 503 Service Unavailable", true)]
+    [InlineData("Error response from daemon: manifest for mcr.microsoft.com/mssql/server:9999 not found: manifest unknown", false)]
+    [InlineData("Error response from daemon: pull access denied for contoso/db, repository does not exist", false)]
+    public void An_image_pull_is_tried_again_only_after_a_network_error(string output, bool network) =>
+        Assert.Equal(network, ContainerDatabase.IsNetworkError(output));
+
     public ValueTask InitializeAsync()
     {
         Directory.CreateDirectory(_root);
@@ -212,6 +266,107 @@ public sealed class ContainerEngineTests : IAsyncLifetime
         await ExerciseMySqlAsync(connectionString);
     }
 
+    [Fact]
+    public async Task DuckDb()
+    {
+        // In this process like SQLite, so it runs everywhere, with no container.
+        var file = Path.Combine(_root, "shop.duckdb");
+        await ExerciseAsync(DataEngines.DuckDb, $"Data Source={file}", """
+            CREATE SEQUENCE product_ids START 1;
+            CREATE TABLE categories (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL);
+            CREATE TABLE products (id INTEGER PRIMARY KEY DEFAULT nextval('product_ids'), name VARCHAR(100) NOT NULL, category_id INTEGER NOT NULL REFERENCES categories (id), price DECIMAL(10,2));
+            CREATE UNIQUE INDEX ix_products_name ON products (name);
+            CREATE VIEW cheap AS SELECT name FROM products WHERE price < 10;
+            CREATE MACRO product_count() AS (SELECT count(*) FROM products);
+            INSERT INTO categories VALUES (1, 'Tea'), (2, 'Coffee');
+            INSERT INTO products (name, category_id, price) VALUES ('Chai', 1, 18), ('Earl Grey', 1, 9.5), ('Espresso', 2, 3);
+            """,
+            schema: "main",
+            notice: "SELECT * FROM no_such_table",
+            noticeText: null,
+            slow: "SELECT count(*) FROM range(1000000000000) a, range(10) b WHERE a.range % 7 = b.range",
+            insertId: false,
+            new Abilities(Sizes: false));
+    }
+
+    [Fact]
+    public async Task ClickHouse()
+    {
+        await using var server = await ContainerDatabase.StartAsync("docker.io/clickhouse/clickhouse-server:25.8-alpine", 8123, ["CLICKHOUSE_DB=shop", "CLICKHOUSE_USER=codalus", $"CLICKHOUSE_PASSWORD={Password}", "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1"]);
+        var connectionString = $"Host=127.0.0.1;Port={server.Port};Database=shop;Username=codalus;Password={Password}";
+        await server.WaitAsync(_data, DataEngines.ClickHouse, connectionString);
+        await ExerciseAsync(DataEngines.ClickHouse, connectionString, """
+            CREATE TABLE categories (id UInt32, name String) ENGINE = MergeTree ORDER BY id;
+            CREATE TABLE products (id UInt32, name String, category_id UInt32, price Nullable(Decimal(10, 2)), INDEX ix_products_name name TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY id;
+            CREATE VIEW cheap AS SELECT name FROM products WHERE price < 10;
+            CREATE FUNCTION product_count AS () -> 3;
+            INSERT INTO categories VALUES (1, 'Tea'), (2, 'Coffee');
+            INSERT INTO products VALUES (1, 'Chai', 1, 18), (2, 'Earl Grey', 1, 9.5), (3, 'Espresso', 2, 3);
+            """,
+            schema: null,
+            notice: "SELECT * FROM no_such_table",
+            noticeText: null,
+            slow: "SELECT sleepEachRow(1) FROM numbers(60) SETTINGS max_block_size = 1",
+            insertId: false,
+            new Abilities(Identity: false, ForeignKeys: false, Indexes: false, Edits: false, ActualPlan: false, Sizes: false));
+    }
+
+    [Fact]
+    public async Task Redshift_catalog_on_PostgreSql()
+    {
+        // Redshift has no image: its engine's catalog queries are PostgreSQL 8.0's, so they run on PostgreSQL too. A real
+        // Redshift cluster is checked by hand at the checkpoint (D62).
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/postgres:17-alpine", 5432, [$"POSTGRES_PASSWORD={Password}", "POSTGRES_DB=shop"]);
+        var connectionString = $"Host=127.0.0.1;Port={server.Port};Database=shop;Username=postgres;Password={Password}";
+        await server.WaitAsync(_data, DataEngines.Redshift, connectionString);
+        await ExerciseAsync(DataEngines.Redshift, connectionString, """
+            CREATE TABLE categories (id integer PRIMARY KEY, name text NOT NULL);
+            CREATE TABLE products (id serial PRIMARY KEY, name varchar(100) NOT NULL, category_id integer NOT NULL REFERENCES categories (id), price numeric(10,2));
+            CREATE VIEW cheap AS SELECT name FROM products WHERE price < 10;
+            CREATE FUNCTION product_count() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM products';
+            INSERT INTO categories VALUES (1, 'Tea'), (2, 'Coffee');
+            INSERT INTO products (name, category_id, price) VALUES ('Chai', 1, 18), ('Earl Grey', 1, 9.5), ('Espresso', 2, 3);
+            """,
+            schema: "public",
+            notice: "DO $$ BEGIN RAISE NOTICE 'hello from redshift'; END $$;",
+            noticeText: "hello from redshift",
+            slow: "SELECT pg_sleep(60)",
+            insertId: false,
+            new Abilities(Indexes: false, ActualPlan: false));
+    }
+
+    [Fact]
+    public async Task Cassandra()
+    {
+        // User-defined functions are off by default: on, so the explorer's functions have one to list.
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/cassandra:5.0", 9042, ["MAX_HEAP_SIZE=512M", "HEAP_NEWSIZE=128M", "CASSANDRA_NUM_TOKENS=1"],
+            ["bash", "-c", "sed -i 's/^user_defined_functions_enabled: false/user_defined_functions_enabled: true/' /etc/cassandra/cassandra.yaml && exec docker-entrypoint.sh cassandra -f"]);
+        var connectionString = $"Contact Points=127.0.0.1;Port={server.Port}";
+        await server.WaitAsync(_data, DataEngines.Cassandra, connectionString, seconds: 240);
+        await _data.SaveAsync(new DataConnection("setup", "setup", DataEngines.Cassandra, connectionString), null, Timeout());
+        var created = await _data.ExecuteAsync(new ExecuteParams("setup", "CREATE KEYSPACE shop WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}"), Timeout());
+        Assert.DoesNotContain(created.Messages, m => m.Kind == "error");
+        await ExerciseAsync(DataEngines.Cassandra, connectionString + ";Keyspace=shop", """
+            CREATE TABLE categories (id int PRIMARY KEY, name text);
+            CREATE TABLE products (id int PRIMARY KEY, name text, category_id int, price decimal);
+            CREATE INDEX ix_products_name ON products (name);
+            CREATE FUNCTION product_count (x int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return x;';
+            INSERT INTO categories (id, name) VALUES (1, 'Tea');
+            INSERT INTO categories (id, name) VALUES (2, 'Coffee');
+            INSERT INTO products (id, name, category_id, price) VALUES (1, 'Chai', 1, 18);
+            INSERT INTO products (id, name, category_id, price) VALUES (2, 'Earl Grey', 1, 9.5);
+            INSERT INTO products (id, name, category_id, price) VALUES (3, 'Espresso', 2, 3);
+            """,
+            schema: "shop",
+            notice: "SELECT * FROM no_such_table",
+            noticeText: null,
+            // No sleep in CQL: a scan of a table the cancel comes long before the end of (the driver can't cancel a
+            // request, so the host stops waiting for it).
+            slow: "SELECT * FROM system_schema.columns WHERE type = 'none' ALLOW FILTERING; " + string.Concat(Enumerable.Repeat("SELECT * FROM system_schema.columns WHERE type = 'none' ALLOW FILTERING; ", 2000)),
+            insertId: false,
+            new Abilities(Identity: false, ForeignKeys: false, UniqueIndexes: false, ActualPlan: false, Plans: false, Sorted: false, Views: false, Sizes: false, NotNull: false, DeclaredOrder: false, Ping: "SELECT count(*) FROM system.local"));
+    }
+
     private Task ExerciseMySqlAsync(string connectionString) => ExerciseAsync(DataEngines.MySql, connectionString, """
         CREATE TABLE categories (id int PRIMARY KEY, name varchar(50) NOT NULL);
         CREATE TABLE products (id int AUTO_INCREMENT PRIMARY KEY, name varchar(100) NOT NULL, category_id int NOT NULL, price decimal(10,2), UNIQUE KEY ix_products_name (name), CONSTRAINT fk_category FOREIGN KEY (category_id) REFERENCES categories (id));
@@ -259,10 +414,19 @@ public sealed class ContainerEngineTests : IAsyncLifetime
         Assert.Contains("shop", databases.Databases);
     }
 
+    /// <summary>What an engine has of the checks <see cref="ExerciseAsync"/> makes.</summary>
+    /// <param name="Sizes">Types carry their sizes (DuckDB drops VARCHAR's).</param>
+    /// <param name="NotNull">NOT NULL is kept.</param>
+    /// <param name="UniqueIndexes">Indexes can be unique (Cassandra's secondary indexes can't).</param>
+    /// <param name="DeclaredOrder">Columns come in the order they were declared (Cassandra's: the key's, then by name).</param>
+    /// <param name="Ping">A query that returns 1, after a cancel.</param>
+    private sealed record Abilities(bool Identity = true, bool ForeignKeys = true, bool Indexes = true, bool UniqueIndexes = true, bool Edits = true, bool ActualPlan = true, bool Plans = true, bool Functions = true, bool Sorted = true, bool Views = true, bool Sizes = true, bool NotNull = true, bool DeclaredOrder = true, string Ping = "SELECT 1");
+
     /// <summary>The same checks on every engine.</summary>
-    private async Task ExerciseAsync(string engine, string connectionString, string setup, string? schema, string notice, string? noticeText, string slow, bool insertId)
+    private async Task ExerciseAsync(string engine, string connectionString, string setup, string? schema, string notice, string? noticeText, string slow, bool insertId, Abilities? abilities = null)
     {
         _ = insertId;
+        var can = abilities ?? new Abilities();
         await _data.SaveAsync(new DataConnection("db", engine, engine, connectionString), null, Timeout());
         var created = await _data.ExecuteAsync(new ExecuteParams("db", setup), Timeout());
         Assert.DoesNotContain(created.Messages, m => m.Kind == "error");
@@ -270,31 +434,95 @@ public sealed class ContainerEngineTests : IAsyncLifetime
         var info = await _data.SchemaAsync("db", null, refresh: true, Timeout());
         var products = info.Objects.Single(o => o.Name == "products" && o.Kind == DbObjectKinds.Table);
         Assert.Equal(schema, products.Schema);
-        Assert.Equal(["id", "name", "category_id", "price"], products.Columns.Select(c => c.Name));
-        Assert.True(products.Columns[0] is { IsKey: true, IsIdentity: true });
-        Assert.False(products.Columns[1].Nullable);
-        Assert.Contains("100", products.Columns[1].Type, StringComparison.Ordinal);
-        var foreign = Assert.Single(products.Keys, k => k.Kind == "foreign");
-        Assert.Equal("categories", foreign.ReferencedTable);
-        Assert.Equal(["id"], foreign.ReferencedColumns!);
-        Assert.Contains(products.Indexes, i => i is { IsUnique: true, Columns: ["name"] });
-        Assert.Contains(info.Objects, o => o is { Name: "cheap", Kind: DbObjectKinds.View });
-        Assert.Contains(info.Objects, o => o is { Name: "product_count", Kind: DbObjectKinds.Function });
+        string[] declared = ["id", "name", "category_id", "price"];
+        var order = can.DeclaredOrder ? declared : ["id", "category_id", "name", "price"];
+        Assert.Equal(order, products.Columns.Select(c => c.Name));
+        Assert.True(products.Columns[0].IsKey);
+        if (can.Identity)
+        {
+            Assert.True(products.Columns[0].IsIdentity);
+        }
+
+        var name = products.Columns.Single(c => c.Name == "name");
+        if (can.NotNull)
+        {
+            Assert.False(name.Nullable);
+        }
+        if (can.Sizes)
+        {
+            Assert.Contains("100", name.Type, StringComparison.Ordinal);
+        }
+        if (can.ForeignKeys)
+        {
+            var foreign = Assert.Single(products.Keys, k => k.Kind == "foreign");
+            Assert.Equal("categories", foreign.ReferencedTable);
+            Assert.Equal(["id"], foreign.ReferencedColumns!);
+        }
+
+        if (can.Indexes)
+        {
+            Assert.Contains(products.Indexes, i => i.IsUnique == can.UniqueIndexes && i.Columns is ["name"]);
+        }
+
+        if (can.Views)
+        {
+            Assert.Contains(info.Objects, o => o is { Name: "cheap", Kind: DbObjectKinds.View });
+        }
+
+        if (can.Functions)
+        {
+            Assert.Contains(info.Objects, o => o is { Name: "product_count", Kind: DbObjectKinds.Function });
+        }
 
         // A page, an edit and a count.
         var table = new DbTableRef(schema, "products");
         var page = await _data.ReadAsync(new ReadParams("db", null, table, 1, 2), Timeout());
         Assert.Equal(["id"], page.KeyColumns);
-        Assert.Equal(["Earl Grey", "Espresso"], page.Rows.Select(r => r[1]!));
-        await _data.CommitAsync(new CommitParams("db", null, table,
-        [
-            new RowChange(RowChangeKinds.Update, new() { ["id"] = "1" }, new() { ["price"] = "19.25", ["name"] = "Masala Chai" }),
-            new RowChange(RowChangeKinds.Insert, Values: new() { ["name"] = "Sencha", ["category_id"] = "1", ["price"] = null }),
-        ]), Timeout());
-        var after = await _data.ReadAsync(new ReadParams("db", null, table, 0, 10), Timeout());
-        Assert.Contains(after.Rows, r => r[1] == "Masala Chai" && r[3] == "19.25");
-        Assert.Contains(after.Rows, r => r[1] == "Sencha" && r[3] is null);
-        Assert.Equal(4, (await _data.CountAsync(new CountParams("db", null, table), Timeout())).Count);
+        Assert.Equal(2, page.Rows.Length);
+        if (can.Sorted)
+        {
+            Assert.Equal(["Earl Grey", "Espresso"], page.Rows.Select(r => r[1]!));
+        }
+
+        if (can.Edits)
+        {
+            var inserted = new Dictionary<string, string?> { ["name"] = "Sencha", ["category_id"] = "1", ["price"] = null };
+            if (!can.Identity)
+            {
+                inserted["id"] = "4";
+            }
+
+            RowChange[] changes =
+            [
+                new RowChange(RowChangeKinds.Update, new() { ["id"] = "1" }, new() { ["price"] = "19.25", ["name"] = "Masala Chai" }),
+                new RowChange(RowChangeKinds.Insert, Values: inserted),
+            ];
+
+            // What a commit without a transaction shows first (D62): the statements, as they'll run.
+            var preview = await _data.CommitPreviewAsync(new CommitParams("db", null, table, changes), Timeout());
+            Assert.Equal(DatabaseEngines.Transactional(engine), preview.Transactional);
+            Assert.Equal(2, preview.Statements.Length);
+            Assert.Contains("'Masala Chai'", preview.Statements[0], StringComparison.Ordinal);
+            Assert.Contains("'Sencha'", preview.Statements[1], StringComparison.Ordinal);
+            if (!preview.Transactional)
+            {
+                Assert.EndsWith("IF EXISTS", preview.Statements[0], StringComparison.Ordinal);
+                Assert.EndsWith("IF NOT EXISTS", preview.Statements[1], StringComparison.Ordinal);
+            }
+
+            await _data.CommitAsync(new CommitParams("db", null, table, changes), Timeout());
+            var after = await _data.ReadAsync(new ReadParams("db", null, table, 0, 10), Timeout());
+            int Column(string column) => Array.FindIndex(after.Columns, c => c.Name == column);
+            Assert.Contains(after.Rows, r => r[Column("name")] == "Masala Chai" && r[Column("price")] == "19.25");
+            Assert.Contains(after.Rows, r => r[Column("name")] == "Sencha" && r[Column("price")] is null);
+            Assert.Equal(4, (await _data.CountAsync(new CountParams("db", null, table), Timeout())).Count);
+        }
+        else
+        {
+            Assert.True(page.ReadOnly);
+            Assert.NotNull(page.ReadOnlyReason);
+            Assert.Equal(3, (await _data.CountAsync(new CountParams("db", null, table), Timeout())).Count);
+        }
 
         // Messages: the engine's notices, or its error.
         var messages = await _data.ExecuteAsync(new ExecuteParams("db", notice, Session: "s"), Timeout());
@@ -302,13 +530,20 @@ public sealed class ContainerEngineTests : IAsyncLifetime
 
         // Plans: estimated and actual.
         var query = $"SELECT p.name FROM {(schema is null ? string.Empty : schema + ".")}products p JOIN {(schema is null ? string.Empty : schema + ".")}categories c ON c.id = p.category_id WHERE c.name = 'Tea'";
-        var estimated = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Estimated), Timeout());
-        Assert.NotNull(estimated.Plan);
-        Assert.NotEmpty(estimated.Plan!.Roots);
-        Assert.NotEmpty(estimated.Plan.Raw);
-        var actual = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Actual), Timeout());
-        Assert.True(actual.Plan!.Actual);
-        Assert.Contains(Flatten(actual.Plan.Roots), n => n.ActualRows is not null || n.EstimatedRows is not null);
+        if (can.Plans)
+        {
+            var estimated = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Estimated), Timeout());
+            Assert.NotNull(estimated.Plan);
+            Assert.NotEmpty(estimated.Plan!.Roots);
+            Assert.NotEmpty(estimated.Plan.Raw);
+        }
+
+        if (can.ActualPlan)
+        {
+            var actual = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Actual), Timeout());
+            Assert.True(actual.Plan!.Actual);
+            Assert.Contains(Flatten(actual.Plan.Roots), n => n.ActualRows is not null || n.EstimatedRows is not null);
+        }
 
         // Cancel a slow statement in the server.
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -326,12 +561,20 @@ public sealed class ContainerEngineTests : IAsyncLifetime
         }
 
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"Cancel took {watch.Elapsed}.");
-        Assert.Equal("1", (await _data.ExecuteAsync(new ExecuteParams("db", "SELECT 1"), Timeout())).ResultSets[0].Rows[0][0]);
+        Assert.Equal("1", (await _data.ExecuteAsync(new ExecuteParams("db", can.Ping), Timeout())).ResultSets[0].Rows[0][0]);
 
         // Export.
         var csv = Path.Combine(_root, engine + ".csv");
-        Assert.Equal(4, (await _data.ExportAsync(new ExportParams("db", null, "csv", csv, table), Timeout())).Rows);
-        Assert.StartsWith("id,name,category_id,price", File.ReadAllLines(csv)[0], StringComparison.Ordinal);
+        Assert.Equal(can.Edits ? 4 : 3, (await _data.ExportAsync(new ExportParams("db", null, "csv", csv, table), Timeout())).Rows);
+        Assert.StartsWith(string.Join(',', order), File.ReadAllLines(csv)[0], StringComparison.Ordinal);
+
+        // Import, into a table whose key doesn't refuse the same rows again (ClickHouse's orders them): an engine without
+        // transactions inserts them one by one.
+        if (!can.Edits)
+        {
+            Assert.Equal(3, (await _data.ImportAsync(new ImportParams("db", null, table, "csv", csv), Timeout())).Rows);
+            Assert.Equal(6, (await _data.CountAsync(new CountParams("db", null, table, null), Timeout())).Count);
+        }
     }
 
     private static IEnumerable<PlanNode> Flatten(IEnumerable<PlanNode> nodes) => nodes.SelectMany(n => Flatten(n.Children).Prepend(n));

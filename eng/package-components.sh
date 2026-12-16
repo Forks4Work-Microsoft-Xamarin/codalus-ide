@@ -14,6 +14,8 @@
 #                          Android's runtime), x64 programs on Apple silicon (osx-x64) or 32-bit .NET Framework
 #                          programs (win-x86), x64 .NET Framework programs on Windows on Arm (win-x64); for ios-arm64, the in-app debugger (CodalusDebugger.framework, macOS
 #                          only)                                                         codalus-debugger-<v>-<rid>.tar.gz
+#   duckdb-<rid>           DuckDB's engine for the data host (ADR 0130), taken from DuckDB.NET's package: linux-x64,
+#                          linux-arm64, osx (one universal library), win-x64, win-arm64    codalus-duckdb-<v>-<rid>.tar.gz
 # Writes the assets into <output folder>, and one line per asset to <output folder>/components.jsonl: its id, asset,
 # SHA-256, size and download URL (the release v<version> of GITHUB_REPOSITORY), which eng/package.sh puts into the
 # package's components.json. Every part builds on any OS but ios-arm64.
@@ -80,6 +82,19 @@ for component in "$@"; do
       find "$work/top" -name '*.pdb' -delete
       build_id "$work/top/codalus-debugger/codalus-debughost.dll" > "$work/top/codalus-debugger/bundle.id"
       pack "$component" "codalus-debugger-$version-$rid.tar.gz" "$work/top"
+      ;;
+    duckdb-linux-x64 | duckdb-linux-arm64 | duckdb-osx | duckdb-win-x64 | duckdb-win-arm64)
+      rid="${component#duckdb-}"
+      # The native library DuckDB.NET's package carries for the platform, from the data host's restore: the version
+      # Directory.Packages.props pins, and the package's own build of DuckDB (MIT).
+      dotnet restore "$repo/src/Codalus.Data.Host" -nologo -v quiet >&2
+      packages="${NUGET_PACKAGES:-$(dotnet nuget locals global-packages --list | sed -n 's/^global-packages: //p')}"
+      bindings="$(sed -n 's/.*Include="DuckDB.NET.Data.Full" Version="\([^"]*\)".*/\1/p' "$repo/Directory.Packages.props")"
+      native="${packages%/}/duckdb.net.bindings.full/$bindings/runtimes/$rid/native"
+      [ -d "$native" ] || { echo "eng/package-components.sh: no DuckDB library for $rid in $native" >&2; exit 1; }
+      mkdir -p "$work/top/codalus-duckdb"
+      cp "$native"/* "$work/top/codalus-duckdb/"
+      pack "$component" "codalus-duckdb-$version-$rid.tar.gz" "$work/top"
       ;;
     *)
       echo "eng/package-components.sh: unknown component $component" >&2

@@ -45,6 +45,40 @@ internal static partial class SqlCompletion
             "LIMIT", "OFFSET", "AUTOINCREMENT", "INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "WITHOUT ROWID", "PRAGMA", "ATTACH", "DETACH",
             "INSERT OR REPLACE", "INSERT OR IGNORE", "RETURNING", "GLOB", "IFNULL", "datetime", "strftime", "EXPLAIN QUERY PLAN", "VACUUM",
         ],
+        ["duckdb"] =
+        [
+            "LIMIT", "OFFSET", "RETURNING", "ILIKE", "QUALIFY", "SAMPLE", "PIVOT", "UNPIVOT", "EXCLUDE", "REPLACE", "COLUMNS", "ASOF JOIN",
+            "POSITIONAL JOIN", "INSERT OR REPLACE", "ON CONFLICT", "CREATE SEQUENCE", "CREATE MACRO", "ATTACH", "DETACH", "COPY", "EXPORT DATABASE",
+            "IMPORT DATABASE", "read_csv", "read_parquet", "read_json", "range", "list", "struct_pack", "VARCHAR", "INTEGER", "BIGINT", "DOUBLE",
+            "BOOLEAN", "TIMESTAMP", "STRUCT", "MAP", "UNION", "SUMMARIZE", "DESCRIBE", "PRAGMA", "EXPLAIN ANALYZE",
+        ],
+        ["clickhouse"] =
+        [
+            "LIMIT", "OFFSET", "FINAL", "SAMPLE", "PREWHERE", "ARRAY JOIN", "GLOBAL", "SETTINGS", "FORMAT", "ENGINE", "MergeTree",
+            "ReplacingMergeTree", "SummingMergeTree", "AggregatingMergeTree", "ORDER BY", "PARTITION BY", "PRIMARY KEY", "TTL", "ALTER TABLE",
+            "UPDATE", "DELETE", "OPTIMIZE TABLE", "SYSTEM", "String", "UInt32", "UInt64", "Int64", "Float64", "DateTime", "DateTime64", "Nullable",
+            "LowCardinality", "Array", "Tuple", "Map", "toDate", "toDateTime", "now", "count", "uniq", "groupArray", "arrayJoin", "SHOW TABLES",
+        ],
+        ["redshift"] =
+        [
+            "LIMIT", "OFFSET", "DISTKEY", "SORTKEY", "DISTSTYLE", "ENCODE", "IDENTITY", "COPY", "UNLOAD", "IAM_ROLE", "VACUUM", "ANALYZE",
+            "VARCHAR", "INTEGER", "BIGINT", "BOOLEAN", "TIMESTAMP", "TIMESTAMPTZ", "SUPER", "GETDATE", "SYSDATE", "LISTAGG", "NVL", "DATEADD",
+            "DATEDIFF", "EXPLAIN", "SVV_TABLE_INFO", "STL_QUERY",
+        ],
+        ["snowflake"] =
+        [
+            "LIMIT", "OFFSET", "QUALIFY", "SAMPLE", "FLATTEN", "LATERAL", "VARIANT", "OBJECT", "ARRAY", "NUMBER", "VARCHAR", "TIMESTAMP_NTZ",
+            "TIMESTAMP_LTZ", "TIMESTAMP_TZ", "WAREHOUSE", "USE WAREHOUSE", "USE ROLE", "USE DATABASE", "USE SCHEMA", "SHOW", "DESCRIBE", "CLONE",
+            "AT", "BEFORE", "UNDROP", "COPY INTO", "STAGE", "FILE FORMAT", "PIPE", "STREAM", "TASK", "MERGE", "IFF", "NVL", "TRY_CAST",
+            "PARSE_JSON", "OBJECT_CONSTRUCT", "ARRAY_AGG", "LISTAGG", "CURRENT_WAREHOUSE", "EXPLAIN USING JSON",
+        ],
+        ["cassandra"] =
+        [
+            "KEYSPACE", "USE", "LIMIT", "PER PARTITION LIMIT", "ALLOW FILTERING", "IF EXISTS", "IF NOT EXISTS", "USING TTL", "USING TIMESTAMP",
+            "PRIMARY KEY", "CLUSTERING ORDER BY", "WITH", "BATCH", "APPLY BATCH", "BEGIN BATCH", "TOKEN", "WRITETIME", "TTL", "uuid", "timeuuid",
+            "now", "text", "int", "bigint", "varint", "boolean", "timestamp", "date", "time", "blob", "list", "set", "map", "frozen", "tuple",
+            "CREATE MATERIALIZED VIEW", "CREATE INDEX", "CREATE FUNCTION", "CREATE AGGREGATE", "TRUNCATE",
+        ],
     };
 
     /// <summary>The words before which an identifier names a table (so the next word may be its alias).</summary>
@@ -162,7 +196,7 @@ internal static partial class SqlCompletion
         return null;
     }
 
-    public static IEnumerable<string> Keywords(string? dialect) => s_common.Concat(dialect is not null && s_dialects.TryGetValue(dialect, out var extra) ? extra : []);
+    public static IEnumerable<string> Keywords(string? dialect) => s_common.Concat(dialect is not null && s_dialects.TryGetValue(dialect, out var extra) ? extra : []).Distinct(StringComparer.OrdinalIgnoreCase);
 
     private static int Kind(string kind) => kind switch
     {

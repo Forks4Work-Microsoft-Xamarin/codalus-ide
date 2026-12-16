@@ -118,11 +118,16 @@ public sealed class SweepStallMonitorTests
             await PumpUntilRecordedAsync(stall);
             // macOS reads no page faults (Mach's thread_info and host_statistics give the rest, macOS CI run 46511221495).
             var faults = OperatingSystem.IsMacOS() ? string.Empty : @", \d+ (page fault\(s\) in the process|major page fault\(s\) on the UI thread)";
-            var match = System.Text.RegularExpressions.Regex.Match(stall.CpuOfMax ?? string.Empty, @"^the UI thread ran (\d+) ms of it, the machine's cores were (\d+)% busy" + faults + "$");
+            var match = System.Text.RegularExpressions.Regex.Match(stall.CpuOfMax ?? string.Empty, @"^the UI thread ran (\d+) ms of it \((\d+) ms in the kernel\), the machine's cores were (\d+)% busy" + faults + "$");
             Assert.True(match.Success, $"The stall of {stall.MaxMilliseconds:0} ms said: {stall.CpuOfMax ?? "nothing"}.");
             var ran = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-            var busy = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var kernel = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var busy = int.Parse(match.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
             Assert.True(ran >= 200 && ran <= stall.MaxMilliseconds + 50, $"The UI thread spun for 700 ms of a {stall.MaxMilliseconds:0} ms stall: {stall.CpuOfMax}.");
+
+            // A spin in the app's own code is user time, not the kernel's (the Intel Mac's stalls, run 49586618813, ran
+            // hundreds of ms in what every sample showed as the run loop's mach_msg wait: this tells the two apart).
+            Assert.True(kernel * 2 <= ran, $"The UI thread spun in user code, yet the kernel had most of it: {stall.CpuOfMax}.");
             Assert.InRange(busy, 0, 100);
         }
         finally

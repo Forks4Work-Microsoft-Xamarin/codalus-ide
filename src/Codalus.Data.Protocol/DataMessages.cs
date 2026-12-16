@@ -29,6 +29,18 @@ public static class DataMethods
     public const string CloseSession = "data/closeSession";
     public const string Export = "data/export";
     public const string Import = "data/import";
+
+    /// <summary>A key-value engine's keys (Redis, ADR 0131): <see cref="KeysParams"/> → <see cref="KeysResult"/>.</summary>
+    public const string Keys = "data/keys";
+
+    /// <summary>A key's value by its type: <see cref="KeyValueParams"/> → <see cref="KeyValueResult"/>.</summary>
+    public const string KeyValue = "data/keyValue";
+
+    /// <summary>Edits to keys, in one MULTI/EXEC: <see cref="KeyCommitParams"/> → <see cref="KeyCommitResult"/>.</summary>
+    public const string KeyCommit = "data/keyCommit";
+
+    /// <summary>The commands <see cref="KeyCommit"/> would send, without sending them.</summary>
+    public const string KeyCommitPreview = "data/keyCommitPreview";
 }
 
 /// <summary>The engines (D15).</summary>
@@ -43,6 +55,8 @@ public static class DataEngines
     public const string Redshift = "redshift";
     public const string Snowflake = "snowflake";
     public const string Cassandra = "cassandra";
+    public const string MongoDb = "mongodb";
+    public const string Redis = "redis";
 }
 
 /// <summary>Kinds of schema objects.</summary>
@@ -100,7 +114,8 @@ public sealed record TestParams(string Engine, string ConnectionString, string? 
 
 public sealed record TestResult(bool Succeeded, string? ServerVersion, string? Error);
 
-public sealed record DatabasesResult(string[] Databases, string? Current);
+/// <summary>The server's databases; <see cref="Counts"/>, where the engine knows them cheaply, each one's keys or documents (Redis).</summary>
+public sealed record DatabasesResult(string[] Databases, string? Current, long[]? Counts = null);
 
 /// <summary>One database's objects (null: the connection's own database).</summary>
 public sealed record SchemaParams(string Id, string? Database = null);
@@ -131,9 +146,9 @@ public sealed record ReadParams(string Id, string? Database, DbTableRef Table, i
 
 /// <summary>
 /// <see cref="KeyColumns"/> identify rows for edits; a table without a primary key is <see cref="ReadOnly"/>, with the
-/// reason.
+/// reason. <see cref="Documents"/>: each row's whole document as the MongoDB shell writes it (MongoDB's pages only).
 /// </summary>
-public sealed record ReadResult(ResultColumn[] Columns, string?[][] Rows, string[] KeyColumns, bool ReadOnly, string? ReadOnlyReason, double ElapsedMilliseconds);
+public sealed record ReadResult(ResultColumn[] Columns, string?[][] Rows, string[] KeyColumns, bool ReadOnly, string? ReadOnlyReason, double ElapsedMilliseconds, string[]? Documents = null);
 
 /// <summary>A result column: its name, the database's type name and whether it accepts NULL (when known).</summary>
 public sealed record ResultColumn(string Name, string Type, bool? Nullable = null);
@@ -145,8 +160,9 @@ public sealed record CountResult(long Count);
 /// <summary>
 /// An edit: <c>insert</c> (<see cref="Values"/>), <c>update</c> (<see cref="Key"/> and the changed <see cref="Values"/>)
 /// or <c>delete</c> (<see cref="Key"/>). Values are strings converted to the columns' types; null is NULL.
+/// <see cref="Document"/>: a MongoDB document edited as JSON, which replaces the stored one (or is inserted).
 /// </summary>
-public sealed record RowChange(string Kind, Dictionary<string, string?>? Key = null, Dictionary<string, string?>? Values = null);
+public sealed record RowChange(string Kind, Dictionary<string, string?>? Key = null, Dictionary<string, string?>? Values = null, string? Document = null);
 
 public static class RowChangeKinds
 {
@@ -201,6 +217,91 @@ public sealed record TransferResult(long Rows);
 
 public sealed record DataEmpty;
 
+/// <summary>Redis's key types as <see cref="KeyInfo.Type"/> and <see cref="KeyValueResult.Type"/> say them.</summary>
+public static class KeyTypes
+{
+    public const string String = "string";
+    public const string Hash = "hash";
+    public const string List = "list";
+    public const string Set = "set";
+    public const string SortedSet = "zset";
+    public const string Stream = "stream";
+}
+
+/// <summary>
+/// A page of keys matching <see cref="Pattern"/> (glob, <c>user:*</c>), from <see cref="Cursor"/> ("0" at first): SCAN's
+/// <c>COUNT</c> is a hint, so a page may hold more or fewer than <see cref="Count"/>.
+/// </summary>
+public sealed record KeysParams(string Id, string? Database, string Pattern, string Cursor, int Count = 200);
+
+/// <summary>A key, its type and its time to live in seconds (null: none).</summary>
+public sealed record KeyInfo(string Key, string Type, long? Ttl);
+
+/// <summary>The page's keys, and the cursor of the next page ("0": that was the last).</summary>
+public sealed record KeysResult(KeyInfo[] Keys, string Cursor);
+
+public sealed record KeyValueParams(string Id, string? Database, string Key, int MaxEntries = 1000);
+
+/// <summary>
+/// One entry of a key's value: a hash's field and value, a list's index and value, a set's member, a sorted set's member
+/// and score, a stream's entry id and its fields as JSON.
+/// </summary>
+public sealed record KeyEntry(string? Field, string Value, double? Score = null);
+
+/// <summary>
+/// A key's value by its type: a string's <see cref="Text"/>, the others' <see cref="Entries"/> (the first
+/// <see cref="KeyValueParams.MaxEntries"/>, <see cref="Truncated"/> when there are more; <see cref="Length"/> of all).
+/// Null <see cref="Type"/>: the key doesn't exist. <see cref="ReadOnly"/> types (streams, modules') can't be edited.
+/// </summary>
+public sealed record KeyValueResult(string Key, string? Type, long? Ttl, string? Text, KeyEntry[]? Entries, long Length, bool Truncated, bool ReadOnly);
+
+/// <summary>What a <see cref="KeyEdit"/> does.</summary>
+public static class KeyEditKinds
+{
+    /// <summary>A string's value: <see cref="KeyEdit.Value"/>.</summary>
+    public const string SetString = "setString";
+
+    /// <summary>A hash's field (<see cref="KeyEdit.Field"/>) set to <see cref="KeyEdit.Value"/>.</summary>
+    public const string SetField = "setField";
+
+    /// <summary>A hash's field, removed.</summary>
+    public const string RemoveField = "removeField";
+
+    /// <summary>A list's element at <see cref="KeyEdit.Index"/> set to <see cref="KeyEdit.Value"/>.</summary>
+    public const string SetIndex = "setIndex";
+
+    /// <summary>An element added at a list's end.</summary>
+    public const string Append = "append";
+
+    /// <summary>A list's element at <see cref="KeyEdit.Index"/>, removed (its value <see cref="KeyEdit.Value"/> as read, checked).</summary>
+    public const string RemoveIndex = "removeIndex";
+
+    /// <summary>A set's member, or a sorted set's with <see cref="KeyEdit.Score"/>, added (a sorted set's existing member: its score set).</summary>
+    public const string AddMember = "addMember";
+
+    /// <summary>A set's or sorted set's member, removed.</summary>
+    public const string RemoveMember = "removeMember";
+
+    /// <summary>The time to live: <see cref="KeyEdit.Ttl"/> seconds, or none when null.</summary>
+    public const string Expire = "expire";
+
+    /// <summary>The key renamed to <see cref="KeyEdit.NewKey"/> (refused when that one exists).</summary>
+    public const string Rename = "rename";
+
+    /// <summary>The key deleted.</summary>
+    public const string Delete = "delete";
+
+    /// <summary>A new key of <see cref="KeyEdit.Type"/> with its first entry (<see cref="KeyEdit.Field"/>, <see cref="KeyEdit.Value"/>, <see cref="KeyEdit.Score"/>).</summary>
+    public const string Create = "create";
+}
+
+public sealed record KeyEdit(string Kind, string Key, string? Field = null, string? Value = null, double? Score = null, long? Index = null, long? Ttl = null, string? NewKey = null, string? Type = null);
+
+public sealed record KeyCommitParams(string Id, string? Database, KeyEdit[] Edits);
+
+/// <summary>The commands sent (or, for a preview, that would be), and how many edits applied.</summary>
+public sealed record KeyCommitResult(string[] Commands, int Applied);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(DataInitializeParams))]
 [JsonSerializable(typeof(DataInitializeResult))]
@@ -226,5 +327,11 @@ public sealed record DataEmpty;
 [JsonSerializable(typeof(ImportParams))]
 [JsonSerializable(typeof(TransferResult))]
 [JsonSerializable(typeof(DataEmpty))]
+[JsonSerializable(typeof(KeysParams))]
+[JsonSerializable(typeof(KeysResult))]
+[JsonSerializable(typeof(KeyValueParams))]
+[JsonSerializable(typeof(KeyValueResult))]
+[JsonSerializable(typeof(KeyCommitParams))]
+[JsonSerializable(typeof(KeyCommitResult))]
 [JsonSerializable(typeof(JsonElement))]
 public sealed partial class DataJsonContext : JsonSerializerContext;

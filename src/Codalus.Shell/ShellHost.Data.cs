@@ -209,6 +209,24 @@ public sealed partial class ShellHost
         }
 
         var databases = await Data.DatabasesAsync(connection.Id, CancellationToken.None).ConfigureAwait(true);
+        if (connection.Engine == DataEngines.Redis)
+        {
+            // Redis's numbered databases, each with its key count; a database's keys open in a Keys page (M70b).
+            for (var i = 0; i < databases.Databases.Length; i++)
+            {
+                var name = databases.Databases[i];
+                var count = databases.Counts is { } counts && i < counts.Length ? counts[i] : 0;
+                node.Children.Add(new DbNodeViewModel(DbNodeKinds.Keys, name, "database")
+                {
+                    ConnectionId = connection.Id,
+                    Database = name,
+                    Description = (name == databases.Current ? Localizer.Get("msg.data.current", "current") + " · " : string.Empty) + Localizer.Format("msg.data.keyCount", "{0:N0} keys", count),
+                });
+            }
+
+            return;
+        }
+
         foreach (var database in databases.Databases.OrderBy(d => d == databases.Current ? 0 : 1).ThenBy(d => d, StringComparer.OrdinalIgnoreCase))
         {
             var isCurrent = database == databases.Current;
@@ -231,7 +249,8 @@ public sealed partial class ShellHost
     {
         var schema = await Data.SchemaAsync(id, database, refresh: false, CancellationToken.None).ConfigureAwait(true);
         node.Children.Clear();
-        foreach (var (kind, title, icon) in new[] { (DbObjectKinds.Table, Localizer.Get("msg.data.tables", "Tables"), "table"), (DbObjectKinds.View, Localizer.Get("msg.data.views", "Views"), "view"), (DbObjectKinds.Procedure, Localizer.Get("msg.data.procedures", "Procedures"), "procedure"), (DbObjectKinds.Function, Localizer.Get("msg.data.functions", "Functions"), "function") })
+        var tables = Data.Find(id) is { Engine: DataEngines.MongoDb } ? Localizer.Get("msg.data.collections", "Collections") : Localizer.Get("msg.data.tables", "Tables");
+        foreach (var (kind, title, icon) in new[] { (DbObjectKinds.Table, tables, "table"), (DbObjectKinds.View, Localizer.Get("msg.data.views", "Views"), "view"), (DbObjectKinds.Procedure, Localizer.Get("msg.data.procedures", "Procedures"), "procedure"), (DbObjectKinds.Function, Localizer.Get("msg.data.functions", "Functions"), "function") })
         {
             var objects = schema.Objects.Where(o => o.Kind == kind).ToList();
             if (objects.Count == 0 && kind is DbObjectKinds.Procedure or DbObjectKinds.Function)
@@ -327,7 +346,7 @@ public sealed partial class ShellHost
     {
         switch (node.Kind)
         {
-            case DbNodeKinds.Table or DbNodeKinds.View:
+            case DbNodeKinds.Table or DbNodeKinds.View or DbNodeKinds.Keys:
                 _ = ViewTableDataAsync(node);
                 break;
             case DbNodeKinds.Procedure or DbNodeKinds.Function when node.Object is { } routine:
@@ -631,6 +650,12 @@ public sealed partial class ShellHost
     public async Task<TableDataDocument?> ViewTableDataAsync(DbNodeViewModel? node = null)
     {
         node ??= DbExplorer.Selected;
+        if (node is { Kind: DbNodeKinds.Keys })
+        {
+            await ViewKeysAsync(node).ConfigureAwait(true);
+            return null;
+        }
+
         if (node?.Table is not { } table || node.ConnectionId is not { } id || Data.Find(id) is not { } connection)
         {
             ShowMessage(Localizer.Get("msg.data.selectATableOrView", "Select a table or a view in the Database Explorer."));
@@ -645,7 +670,7 @@ public sealed partial class ShellHost
         var document = Layout.FindDocument<TableDataDocument>($"data.table:{id}:{node.Database}:{vm.Title}");
         if (document is null)
         {
-            document = new TableDataDocument(vm);
+            document = new TableDataDocument(vm) { Font = EditorFont };
             var created = document;
             document.CloseRequested += async (_, _) =>
             {
@@ -663,6 +688,46 @@ public sealed partial class ShellHost
         }
 
         return document;
+    }
+
+    /// <summary>A Redis database's Keys page (M70b).</summary>
+    public async Task<RedisKeysDocument?> ViewKeysAsync(DbNodeViewModel node)
+    {
+        if (node.ConnectionId is not { } id || node.Database is not { } database || Data.Find(id) is not { } connection)
+        {
+            return null;
+        }
+
+        if (Layout.FindDocument<RedisKeysDocument>($"data.keys:{id}:{database}") is { } open)
+        {
+            Layout.OpenDocument(open, focus: true);
+            return open;
+        }
+
+        var vm = new RedisKeysViewModel(Data, id, database, connection.Name)
+        {
+            ConfirmCommands = commands => ConfirmKeyCommandsAsync(commands),
+        };
+        var document = new RedisKeysDocument(vm) { Font = EditorFont };
+        document.CloseRequested += async (_, _) =>
+        {
+            if (await Dialogs.ConfirmAsync(Localizer.Get("msg.data.discardChanges", "Discard Changes"), Localizer.Format("msg.data.keyHasChanges", "{0} has changes that aren't committed. Discard them?", document.Title), Localizer.Get("msg.data.discard", "Discard"), danger: true).ConfigureAwait(true))
+            {
+                document.CloseConfirmed();
+            }
+        };
+        Layout.OpenDocument(document, focus: true);
+        await vm.LoadAsync().ConfigureAwait(true);
+        return document;
+    }
+
+    /// <summary>The commands a Redis commit sends in one MULTI/EXEC, before it sends them (D62).</summary>
+    private Task<bool> ConfirmKeyCommandsAsync(string[] commands)
+    {
+        const int Shown = 30;
+        var list = string.Join("\n", commands.Take(Shown)) + (commands.Length > Shown ? "\n" + Localizer.Format("msg.data.andMoreStatements", "…and {0} more.", commands.Length - Shown) : string.Empty);
+        var message = Localizer.Get("msg.data.saveKeyCommands", "These commands run together in one MULTI/EXEC. Redis has no rollback: if one fails, the others still apply.") + "\n\n" + list;
+        return Dialogs.ConfirmAsync(Localizer.Get("msg.data.saveChanges", "Save Changes"), message, Localizer.Get("msg.data.save", "Save"));
     }
 
     private async Task TableActionAsync(TableDataViewModel table, string action)
@@ -724,9 +789,13 @@ public sealed partial class ShellHost
 
         if (text is null && node?.Table is { } table && connection is not null)
         {
-            text = connection.Engine == DataEngines.SqlServer
-                ? $"SELECT TOP (100) * FROM {QuoteFor(connection.Engine, table)};\n"
-                : $"SELECT * FROM {QuoteFor(connection.Engine, table)} LIMIT 100;\n";
+            text = connection.Engine switch
+            {
+                DataEngines.SqlServer => $"SELECT TOP (100) * FROM {QuoteFor(connection.Engine, table)};\n",
+                // The MongoDB shell's subset (D62): a collection's find.
+                DataEngines.MongoDb => "db.getCollection(" + MongoString(table.Name) + ").find({}).limit(100)\n",
+                _ => $"SELECT * FROM {QuoteFor(connection.Engine, table)} LIMIT 100;\n",
+            };
         }
 
         if (connection is not null)
@@ -739,6 +808,10 @@ public sealed partial class ShellHost
         _ = SendSqlContextAsync(path);
         return editor;
     }
+
+    /// <summary>A string in the MongoDB shell's JSON: in double quotes, with backslashes and quotes escaped.</summary>
+    private static string MongoString(string text) =>
+        "\"" + text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 
     private static string QuoteFor(string engine, DbTableRef table)
     {

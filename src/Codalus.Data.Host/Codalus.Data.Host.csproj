@@ -33,6 +33,8 @@
     <PackageReference Include="ClickHouse.Driver" />
     <PackageReference Include="Snowflake.Data" />
     <PackageReference Include="CassandraCSharpDriver" />
+    <PackageReference Include="MongoDB.Driver" />
+    <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
   </ItemGroup>
 
@@ -54,7 +56,7 @@
     query on one of those engines is JIT-compiled.
   -->
   <PropertyGroup>
-    <_CodalusJitOnly>^(AWSSDK\..*|Azure\..*|Google\..*|Apache\.Arrow.*|BouncyCastle\..*|Cassandra|ClickHouse\.Driver.*|DuckDB\.NET\..*|K4os\..*|Microsoft\.Identity.*|Microsoft\.IO\.RecyclableMemoryStream|Mono\.Unix|Newtonsoft\.Json|NodaTime|Snowflake\.Data|System\.ClientModel|System\.CodeDom|System\.IdentityModel\.Tokens\.Jwt|System\.Management|System\.Memory\.Data|System\.IO\.Hashing|TimeZoneConverter|Tomlyn\.Signed)$</_CodalusJitOnly>
+    <_CodalusJitOnly>^(AWSSDK\..*|Azure\..*|Google\..*|Apache\.Arrow.*|BouncyCastle\..*|Cassandra|ClickHouse\.Driver.*|DnsClient|DuckDB\.NET\..*|K4os\..*|Microsoft\.Identity.*|MongoDB\..*|Microsoft\.IO\.RecyclableMemoryStream|Mono\.Unix|Newtonsoft\.Json|NodaTime|RESPite|SharpCompress|Snappier|Snowflake\.Data|StackExchange\.Redis|System\.ClientModel|System\.CodeDom|System\.IdentityModel\.Tokens\.Jwt|System\.Management|System\.Memory\.Data|System\.IO\.Hashing|TimeZoneConverter|Tomlyn\.Signed|ZstdSharp)$</_CodalusJitOnly>
   </PropertyGroup>
   <Target Name="CodalusDriversJitOnly" BeforeTargets="_PrepareForReadyToRunCompilation">
     <ItemGroup>

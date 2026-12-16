@@ -19,6 +19,10 @@ public sealed class ConnectionDiscoveryTests : IDisposable
     [InlineData("Server=localhost;Port=3306;Database=shop;Uid=root;Pwd=secret", DatabaseEngines.MySql)]
     [InlineData("Server=(localdb)\\mssqllocaldb;Database=Shop;Trusted_Connection=True", DatabaseEngines.SqlServer)]
     [InlineData("Data Source=.;Initial Catalog=Shop;Integrated Security=true", DatabaseEngines.SqlServer)]
+    [InlineData("mongodb://app@mongo.internal:27017/shop?authSource=admin", DatabaseEngines.MongoDb)]
+    [InlineData("mongodb+srv://cluster0.example.net/shop", DatabaseEngines.MongoDb)]
+    [InlineData("rediss://default@cache.internal:6380/2", DatabaseEngines.Redis)]
+    [InlineData("Host=cache.internal;Port=6379;Password=secret", DatabaseEngines.Redis)]
     [InlineData("nonsense", null)]
     public void The_engine_is_guessed_from_the_keywords(string connection, string? engine) =>
         Assert.Equal(engine, DatabaseEngines.Guess(connection));

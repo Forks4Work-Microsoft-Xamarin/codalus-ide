@@ -45,6 +45,10 @@ internal sealed class DataServer : IAsyncDisposable
         _connection.OnRequest(DataMethods.CloseSession, json.SessionParams, json.DataEmpty, (p, _) => Guard(() => CloseSessionAsync(p.Id, p.Session)));
         _connection.OnRequest(DataMethods.Export, json.ExportParams, json.TransferResult, (p, ct) => Guard(() => Transfer.ExportAsync(this, p, ct)));
         _connection.OnRequest(DataMethods.Import, json.ImportParams, json.TransferResult, (p, ct) => Guard(() => Transfer.ImportAsync(this, p, ct)));
+        _connection.OnRequest(DataMethods.Keys, json.KeysParams, json.KeysResult, (p, ct) => Guard(() => WithConnectionAsync(p.Id, p.Database, (_, c) => RedisEngine.KeysAsync(Redis(c), p, ct), ct)));
+        _connection.OnRequest(DataMethods.KeyValue, json.KeyValueParams, json.KeyValueResult, (p, ct) => Guard(() => WithConnectionAsync(p.Id, p.Database, (_, c) => RedisEngine.ValueAsync(Redis(c), p, ct), ct)));
+        _connection.OnRequest(DataMethods.KeyCommit, json.KeyCommitParams, json.KeyCommitResult, (p, ct) => Guard(() => WithConnectionAsync(p.Id, p.Database, (_, c) => RedisEngine.CommitAsync(Redis(c), p, ct), ct)));
+        _connection.OnRequest(DataMethods.KeyCommitPreview, json.KeyCommitParams, json.KeyCommitResult, (p, _) => Guard(() => Task.FromResult(new KeyCommitResult([.. RedisEngine.Commands(p.Edits).Select(RedisCommandLine.Join)], 0))));
         _connection.OnRequest(DataMethods.Shutdown, (_, _) => Task.FromResult<JsonElement?>(null));
         _connection.OnNotification(DataMethods.Exit, json.DataEmpty, _ => _exit.TrySetResult());
     }
@@ -139,6 +143,10 @@ internal sealed class DataServer : IAsyncDisposable
         return await engine.OpenAsync(connectionString, database, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>A key-value engine's connection: the keys' methods are Redis's only.</summary>
+    private static RedisConnection Redis(DbConnection connection) =>
+        connection as RedisConnection ?? throw new NotSupportedException("Keys are a Redis connection's: this engine has tables.");
+
     private async Task<T> WithConnectionAsync<T>(string id, string? database, Func<DbEngine, DbConnection, Task<T>> action, CancellationToken cancellationToken)
     {
         var engine = Registered(id).Engine;
@@ -157,12 +165,18 @@ internal sealed class DataServer : IAsyncDisposable
         var engine = Registered(parameters.Id).Engine;
         await using var connection = await OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (columns, keys, _) = await ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
+        var documents = new List<string>();
         var order = parameters.OrderBy is { Length: > 0 } orderBy ? [orderBy] : keys.Length > 0 ? keys : (IReadOnlyList<string>)[];
         await using var command = connection.CreateCommand();
         command.CommandText = engine.Page(parameters.Table, parameters.Filter, order, parameters.Descending, Math.Max(0, parameters.Offset), Math.Clamp(parameters.Count, 1, 100_000));
         var rows = new List<string?[]>();
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
+            if (engine.ColumnsFromPage)
+            {
+                columns = [.. Enumerable.Range(0, reader.FieldCount).Select(i => new ResultColumn(reader.GetName(i), reader.GetDataTypeName(i), reader.GetName(i) != "_id" ? true : null))];
+            }
+
             var skip = engine.PageSkip(Math.Max(0, parameters.Offset));
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -172,6 +186,10 @@ internal sealed class DataServer : IAsyncDisposable
                 }
 
                 rows.Add(Row(reader, columns.Length));
+                if (reader is IDocumentReader document)
+                {
+                    documents.Add(document.CurrentJson);
+                }
             }
         }
 
@@ -179,7 +197,7 @@ internal sealed class DataServer : IAsyncDisposable
         var reason = view ? "Views are read-only here."
             : engine.EditsUnsupported is { } unsupported ? unsupported
             : keys.Length == 0 ? "The table has no primary key, so its rows can't be identified for edits." : null;
-        return new ReadResult(columns, [.. rows], keys, reason is not null, reason, watch.Elapsed.TotalMilliseconds);
+        return new ReadResult(columns, [.. rows], keys, reason is not null, reason, watch.Elapsed.TotalMilliseconds, engine.ColumnsFromPage ? [.. documents] : null);
     }
 
     public static string?[] Row(DbDataReader reader, int count)
@@ -211,8 +229,9 @@ internal sealed class DataServer : IAsyncDisposable
         var engine = Registered(parameters.Id).Engine;
         await using var connection = await OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (_, keys, types) = await ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
-        var statements = Statements(engine, parameters, keys, types);
-        await using var transaction = engine.Transactional ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
+        var transactional = engine.IsTransactional(connection);
+        await using var transaction = transactional ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
+        var statements = await engine.CommitStatementsAsync(connection, parameters, cancellationToken).ConfigureAwait(false) ?? Statements(engine, parameters, keys, types);
         var affected = 0;
         foreach (var statement in statements)
         {
@@ -228,7 +247,7 @@ internal sealed class DataServer : IAsyncDisposable
             }
 
             var count = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            if (count == 0 && statement.Kind == RowChangeKinds.Insert && !engine.Transactional)
+            if (count == 0 && statement.Kind == RowChangeKinds.Insert && !transactional)
             {
                 throw new JsonRpcHandlerException(DataErrorCodes.Conflict, $"A row with the same key exists already, so the insert didn't replace it. The {affected} changes before it were saved and the rest weren't: refresh and edit again.");
             }
@@ -261,7 +280,8 @@ internal sealed class DataServer : IAsyncDisposable
         var engine = Registered(parameters.Id).Engine;
         await using var connection = await OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (_, keys, types) = await ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
-        return new CommitPreviewResult([.. Statements(engine, parameters, keys, types).Select(s => s.Inline(engine))], engine.Transactional);
+        var statements = await engine.CommitStatementsAsync(connection, parameters, cancellationToken).ConfigureAwait(false) ?? Statements(engine, parameters, keys, types);
+        return new CommitPreviewResult([.. statements.Select(s => s.Inline(engine))], engine.IsTransactional(connection));
     }
 
     /// <summary>A commit's statement: its text with placeholders, and their values in order.</summary>

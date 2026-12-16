@@ -15,8 +15,10 @@ public static class DatabaseEngines
     public const string Redshift = "redshift";
     public const string Snowflake = "snowflake";
     public const string Cassandra = "cassandra";
+    public const string MongoDb = "mongodb";
+    public const string Redis = "redis";
 
-    public static IReadOnlyList<string> All { get; } = [SqlServer, PostgreSql, MySql, Sqlite, DuckDb, ClickHouse, Redshift, Snowflake, Cassandra];
+    public static IReadOnlyList<string> All { get; } = [SqlServer, PostgreSql, MySql, Sqlite, DuckDb, ClickHouse, Redshift, Snowflake, Cassandra, MongoDb, Redis];
 
     public static string DisplayName(string? engine) => engine switch
     {
@@ -29,6 +31,8 @@ public static class DatabaseEngines
         Redshift => "Amazon Redshift",
         Snowflake => "Snowflake",
         Cassandra => "Apache Cassandra",
+        MongoDb => "MongoDB",
+        Redis => "Redis",
         _ => "Unknown",
     };
 
@@ -40,8 +44,20 @@ public static class DatabaseEngines
 
     /// <summary>
     /// Engines whose commits run without a transaction: the statements are shown first, and apply one by one (D62).
+    /// MongoDB's are transactional on a replica set or a sharded cluster only, which the host tells when it previews them;
+    /// Redis's run in one MULTI/EXEC, which applies them all but doesn't roll back one that fails.
     /// </summary>
-    public static bool Transactional(string? engine) => engine is not (Cassandra or ClickHouse);
+    public static bool Transactional(string? engine) => engine is not (Cassandra or ClickHouse or MongoDb or Redis);
+
+    /// <summary>Engines of documents or keys rather than tables of rows (ADR 0131).</summary>
+    public static bool IsDocuments(string? engine) => engine is MongoDb;
+
+    /// <summary>Whether a connection string is a URL (MongoDB's <c>mongodb://</c>, Redis's <c>redis://</c>) rather than keywords.</summary>
+    public static bool IsUrl(string connectionString) =>
+        connectionString.TrimStart().StartsWith("mongodb://", StringComparison.OrdinalIgnoreCase)
+        || connectionString.TrimStart().StartsWith("mongodb+srv://", StringComparison.OrdinalIgnoreCase)
+        || connectionString.TrimStart().StartsWith("redis://", StringComparison.OrdinalIgnoreCase)
+        || connectionString.TrimStart().StartsWith("rediss://", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The engine of an EF Core provider package (<c>Microsoft.EntityFrameworkCore.Sqlite</c> → sqlite).</summary>
     public static string? FromEfProvider(string? provider) => provider switch
@@ -69,6 +85,17 @@ public static class DatabaseEngines
     /// </summary>
     public static string? Guess(string connectionString)
     {
+        var trimmed = connectionString.TrimStart();
+        if (trimmed.StartsWith("mongodb://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("mongodb+srv://", StringComparison.OrdinalIgnoreCase))
+        {
+            return MongoDb;
+        }
+
+        if (trimmed.StartsWith("redis://", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("rediss://", StringComparison.OrdinalIgnoreCase))
+        {
+            return Redis;
+        }
+
         var keys = Parse(connectionString);
         string? Value(params string[] names) => names.Select(n => keys.GetValueOrDefault(n)).FirstOrDefault(v => v is not null);
         var source = Value("data source", "datasource", "filename");
@@ -85,6 +112,11 @@ public static class DatabaseEngines
         if (keys.ContainsKey("contact points") || keys.ContainsKey("contactpoints") || keys.ContainsKey("keyspace"))
         {
             return Cassandra;
+        }
+
+        if (Value("port") == "6379")
+        {
+            return Redis;
         }
 
         if (Value("host", "server") is { } server && server.Contains(".redshift", StringComparison.OrdinalIgnoreCase) || Value("port") == "5439")

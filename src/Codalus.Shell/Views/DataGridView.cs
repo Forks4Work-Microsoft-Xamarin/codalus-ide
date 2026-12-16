@@ -142,7 +142,7 @@ public sealed class DataGridView : UserControl
         panel.Children.Add(marker);
         for (var i = 0; i < model.Columns.Length; i++)
         {
-            Control cell = model.Editable ? EditableCell(row, i) : ReadOnlyCell(row.Values[i]);
+            Control cell = model.IsEditable(i) ? EditableCell(row, i) : ReadOnlyCell(row.Values[i]);
             ColumnsPanel.SetColumn(cell, i + 1);
             panel.Children.Add(cell);
         }

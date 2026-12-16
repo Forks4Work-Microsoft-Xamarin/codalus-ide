@@ -3,187 +3,11 @@ using Codalus.Data.Protocol;
 using Codalus.Platform;
 using Codalus.Platform.Credentials;
 using Codalus.Rpc;
+using Codalus.Tests;
 using Codalus.Workbench.Data;
 using Codalus.Workbench.Secrets;
 
 namespace Codalus.Workbench.Tests;
-
-/// <summary>
-/// A database server in a throwaway container (docker, or podman's docker command), removed afterwards. Without a
-/// container runtime, or when the image can't run here (SQL Server needs 2 GB of memory), the test is skipped with the
-/// reason; in CI it fails instead.
-/// </summary>
-internal sealed class ContainerDatabase : IAsyncDisposable
-{
-    private readonly string _id;
-
-    private ContainerDatabase(string id, int port)
-    {
-        _id = id;
-        Port = port;
-    }
-
-    public int Port { get; }
-
-    public static async Task<ContainerDatabase> StartAsync(string image, int containerPort, string[] environment, string[]? command = null)
-    {
-        if (Run("version", "--format", "{{.Server.Version}}") is not (0, _))
-        {
-            Skip("No container runtime (docker or podman) is available");
-        }
-
-        if (await PullAsync(image) is { } pullError)
-        {
-            Skip($"The image {image} couldn't be pulled: {pullError}");
-        }
-
-        var name = "codalus-test-" + Guid.NewGuid().ToString("N")[..12];
-        var arguments = new List<string> { "run", "-d", "--rm", "--name", name, "-p", $"127.0.0.1::{containerPort}" };
-        foreach (var variable in environment)
-        {
-            arguments.AddRange(["-e", variable]);
-        }
-
-        arguments.Add(image);
-        arguments.AddRange(command ?? []);
-        var (code, output) = Run([.. arguments], timeoutSeconds: 600);
-        if (code != 0)
-        {
-            Run("rm", "-f", "-v", name); // a run that timed out (pulling) may still start it
-            Skip($"The container {image} didn't start: {output.Trim()}");
-        }
-
-        var id = name; // not the printed id: a docker shim may print more than the id
-        var (portCode, mapping) = Run("port", id, $"{containerPort}/tcp");
-        var port = 0;
-        if (portCode != 0 || !int.TryParse(mapping.Trim().Split('\n')[0].Split(':')[^1], out port))
-        {
-            Run("rm", "-f", "-v", id);
-            Skip($"The container {image} has no port mapping: {mapping.Trim()}");
-        }
-
-        return new ContainerDatabase(id, port);
-    }
-
-    /// <summary>
-    /// Pulls <paramref name="image"/> unless it's here already: null once it is, else what the last attempt said. A
-    /// download, so a network error mid-pull is tried again, as <c>curl --retry</c> in <c>eng/</c>, up to three times:
-    /// the runner's pull of SQL Server's image from mcr.microsoft.com was reset mid-download twice (runs 43498568208
-    /// and 49610969092, docs/ci-flakes.md) before any of the test's code ran. Any other error is the first attempt's.
-    /// </summary>
-    private static async Task<string?> PullAsync(string image)
-    {
-        if (Run("image", "inspect", "--format", "{{.Id}}", image) is (0, _))
-        {
-            return null;
-        }
-
-        string? error = null;
-        for (var attempt = 1; attempt <= 3; attempt++)
-        {
-            var (code, output) = Run(["pull", "--quiet", image], timeoutSeconds: 600);
-            if (code == 0)
-            {
-                return null;
-            }
-
-            error = $"attempt {attempt}: {output.Trim()}";
-            if (!IsNetworkError(output))
-            {
-                return error;
-            }
-
-            await Task.Delay(TimeSpan.FromSeconds(5 * attempt));
-        }
-
-        return error;
-    }
-
-    /// <summary>Whether a pull's output is a network failure that another attempt may not meet (a reset, a timeout, a dropped TLS session, a registry's 5xx).</summary>
-    internal static bool IsNetworkError(string output) => s_networkErrors.Any(text => output.Contains(text, StringComparison.OrdinalIgnoreCase));
-
-    private static readonly string[] s_networkErrors =
-        ["connection reset", "i/o timeout", "TLS handshake timeout", "unexpected EOF", "connection refused", "timed out", "net/http", "503 Service Unavailable", "502 Bad Gateway", "500 Internal Server Error", "504 Gateway Timeout"];
-
-    /// <summary>Waits until the server answers, or skips (with the container's log) after <paramref name="seconds"/>.</summary>
-    public async Task WaitAsync(DataService data, string engine, string connectionString, int seconds = 180)
-    {
-        var watch = Stopwatch.StartNew();
-        string? error = null;
-        while (watch.Elapsed < TimeSpan.FromSeconds(seconds))
-        {
-            var test = await data.TestAsync(engine, connectionString, CancellationToken.None);
-            if (test.Succeeded)
-            {
-                return;
-            }
-
-            error = test.Error;
-            if (Run("inspect", "-f", "{{.State.Running}}", _id) is not (0, var running) || running.Trim() != "true")
-            {
-                break;
-            }
-
-            await Task.Delay(2000);
-        }
-
-        var log = Run("logs", "--tail", "15", _id).Output;
-        await DisposeAsync();
-        Skip($"The {engine} container never accepted connections ({error}). Its log: {log.Trim()}");
-    }
-
-    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    private static void Skip(string reason)
-    {
-        // CI runs Linux containers on its Linux runner only (M27's plan); the Windows runner's Docker runs Windows
-        // containers, and the macOS runner has no engine.
-        if (Environment.GetEnvironmentVariable("CI") == "true" && OperatingSystem.IsLinux())
-        {
-            Assert.Fail(reason);
-        }
-
-        Assert.Skip(reason);
-        throw new InvalidOperationException(reason);
-    }
-
-    private static (int Code, string Output) Run(params string[] arguments) => Run(arguments, 60);
-
-    private static (int Code, string Output) Run(string[] arguments, int timeoutSeconds)
-    {
-        var start = new ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        try
-        {
-            using var process = Process.Start(start)!;
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(TimeSpan.FromSeconds(timeoutSeconds)))
-            {
-                ProcessTree.Kill(process);
-                return (-1, "timed out");
-            }
-
-            // podman's docker shim notes on stderr that it emulates docker: not output to parse.
-            var notes = string.Join('\n', stderr.Result.Split('\n').Where(l => !l.StartsWith("Emulate Docker CLI using podman", StringComparison.Ordinal)));
-            return (process.ExitCode, stdout.Result + notes);
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            return (-1, ex.Message);
-        }
-    }
-
-    public ValueTask DisposeAsync()
-    {
-        // -v: the anonymous volumes the database images declare (their data folders) go with the container.
-        Run("rm", "-f", "-v", _id);
-        return ValueTask.CompletedTask;
-    }
-}
 
 /// <summary>
 /// The data host against real servers in containers (M27b, ADR 0037): PostgreSQL, MySQL, MariaDB and SQL Server, each
@@ -365,6 +189,263 @@ public sealed class ContainerEngineTests : IAsyncLifetime
             slow: "SELECT * FROM system_schema.columns WHERE type = 'none' ALLOW FILTERING; " + string.Concat(Enumerable.Repeat("SELECT * FROM system_schema.columns WHERE type = 'none' ALLOW FILTERING; ", 2000)),
             insertId: false,
             new Abilities(Identity: false, ForeignKeys: false, UniqueIndexes: false, ActualPlan: false, Plans: false, Sorted: false, Views: false, Sizes: false, NotNull: false, DeclaredOrder: false, Ping: "SELECT count(*) FROM system.local"));
+    }
+
+    [Fact]
+    public async Task MongoDb()
+    {
+        // One server: no transactions, so a commit shows its statements first and applies them one by one (D62).
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/mongo:8.0", 27017, []);
+        var connectionString = $"mongodb://127.0.0.1:{server.Port}/shop";
+        await server.WaitAsync(_data, DataEngines.MongoDb, connectionString);
+        await _data.SaveAsync(new DataConnection("db", "db", DataEngines.MongoDb, connectionString), null, Timeout());
+        var created = await _data.ExecuteAsync(new ExecuteParams("db", """
+            db.categories.insertMany([{ _id: 1, name: "Tea" }, { _id: 2, name: "Coffee" }])
+            db.products.insertMany([
+              { _id: 1, name: "Chai", category_id: 1, price: 18, tags: ["spiced"] },
+              { _id: 2, name: "Earl Grey", category_id: 1, price: 9.5 },
+              { _id: 3, name: "Espresso", category_id: 2, price: 3, origin: { country: "IT" } }])
+            db.products.createIndex({ name: 1 }, { unique: true })
+            db.createCollection("cheap", { viewOn: "products", pipeline: [{ $match: { price: { $lt: 10 } } }] })
+            """), Timeout());
+        Assert.DoesNotContain(created.Messages, m => m.Kind == "error");
+
+        // The explorer: collections with their sampled fields, _id as the key, indexes, and views.
+        var info = await _data.SchemaAsync("db", null, refresh: true, Timeout());
+        var products = info.Objects.Single(o => o is { Name: "products", Kind: DbObjectKinds.Table });
+        Assert.Equal(["_id", "name", "category_id", "price", "tags", "origin"], products.Columns.Select(c => c.Name));
+        Assert.True(products.Columns[0].IsKey);
+        Assert.Equal("mixed", products.Columns.Single(c => c.Name == "price").Type);
+        Assert.Contains(products.Indexes, i => i is { IsUnique: true, Columns: ["name"] });
+        Assert.Contains(info.Objects, o => o is { Name: "cheap", Kind: DbObjectKinds.View });
+        Assert.Contains("shop", (await _data.DatabasesAsync("db", Timeout())).Databases);
+
+        // A page: its documents' fields as columns, each document as JSON beside it, and a filter in the shell's JSON.
+        var table = new DbTableRef(null, "products");
+        var page = await _data.ReadAsync(new ReadParams("db", null, table, 1, 2, OrderBy: "_id"), Timeout());
+        Assert.Equal(["_id"], page.KeyColumns);
+        Assert.Equal(["2", "3"], page.Rows.Select(r => r[0]!));
+        Assert.Equal(2, page.Documents!.Length);
+        Assert.Contains("\"IT\"", page.Documents[1], StringComparison.Ordinal);
+        Assert.Contains(page.Columns, c => c.Name == "origin");
+        var cheap = await _data.ReadAsync(new ReadParams("db", null, table, 0, 10, Filter: "{ price: { $lt: 10 } }"), Timeout());
+        Assert.Equal(2, cheap.Rows.Length);
+        Assert.Equal(2, (await _data.CountAsync(new CountParams("db", null, table, "{ price: { $lt: 10 } }"), Timeout())).Count);
+
+        // Edits: a cell keeps its field's type (a fraction in a whole number's field makes it a double), a document
+        // edited as JSON replaces it, and the statements are shown first.
+        RowChange[] changes =
+        [
+            new RowChange(RowChangeKinds.Update, new() { ["_id"] = "1" }, new() { ["price"] = "19.25", ["name"] = "Masala Chai" }),
+            new RowChange(RowChangeKinds.Insert, Values: new() { ["_id"] = "4", ["name"] = "Sencha", ["category_id"] = "1", ["price"] = null }),
+            new RowChange(RowChangeKinds.Update, new() { ["_id"] = "3" }, Document: """{ _id: 3, name: "Ristretto", category_id: 2, price: NumberDecimal("2.50") }"""),
+            new RowChange(RowChangeKinds.Delete, new() { ["_id"] = "2" }),
+        ];
+        var preview = await _data.CommitPreviewAsync(new CommitParams("db", null, table, changes), Timeout());
+        Assert.False(preview.Transactional);
+        Assert.Equal(4, preview.Statements.Length);
+        Assert.Contains("updateOne({ \"_id\" : 1 }, { \"$set\" : { \"price\" : 19.25, \"name\" : \"Masala Chai\" } })", preview.Statements[0], StringComparison.Ordinal);
+        Assert.Contains("insertOne(", preview.Statements[1], StringComparison.Ordinal);
+        Assert.Contains("replaceOne(", preview.Statements[2], StringComparison.Ordinal);
+        Assert.Contains("deleteOne(", preview.Statements[3], StringComparison.Ordinal);
+        Assert.Equal(4, (await _data.CommitAsync(new CommitParams("db", null, table, changes), Timeout())).Affected);
+
+        var stored = await _data.ExecuteAsync(new ExecuteParams("db", "db.products.find({}, { _id: 1, name: 1, price: 1, category_id: 1 }).sort({ _id: 1 })"), Timeout());
+        var rows = stored.ResultSets[0].Rows;
+        Assert.Equal(["1", "3", "4"], rows.Select(r => r[0]!));
+        Assert.Equal("19.25", rows[0][Array.FindIndex(stored.ResultSets[0].Columns, c => c.Name == "price")]);
+        Assert.Equal("Ristretto", rows[1][Array.FindIndex(stored.ResultSets[0].Columns, c => c.Name == "name")]);
+        var types = await _data.ExecuteAsync(new ExecuteParams("db", """db.products.aggregate([{ $sort: { _id: 1 } }, { $project: { p: { $type: "$price" }, c: { $type: "$category_id" } } }])"""), Timeout());
+        Assert.Equal(["double", "decimal", "null"], types.ResultSets[0].Rows.Select(r => r[1]!));
+        Assert.Equal("int", types.ResultSets[0].Rows[2][2]);
+
+        // A document that can't be written is the server's error, in the messages.
+        var duplicate = await _data.ExecuteAsync(new ExecuteParams("db", """db.products.insertOne({ _id: 9, name: "Sencha" })""", Session: "s"), Timeout());
+        Assert.Contains(duplicate.Messages, m => m.Kind == "error" && m.Text.Contains("duplicate key", StringComparison.OrdinalIgnoreCase));
+        var refused = await _data.ExecuteAsync(new ExecuteParams("db", "products.find()", Session: "s"), Timeout());
+        Assert.Contains(refused.Messages, m => m.Kind == "error" && m.Text.Contains("JavaScript", StringComparison.Ordinal));
+
+        // Plans: the winning plan, and the documents each stage returned.
+        var query = """db.products.find({ name: "Sencha" })""";
+        var estimated = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Estimated), Timeout());
+        // MongoDB 8 finds a document by a unique key's value in one stage of its own (EXPRESS_IXSCAN).
+        Assert.Contains(Flatten(estimated.Plan!.Roots), n => n.Operation.EndsWith("IXSCAN", StringComparison.Ordinal) && n.Detail!.Contains("name_1", StringComparison.Ordinal));
+        var actual = await _data.ExecuteAsync(new ExecuteParams("db", query, Session: "s", Plan: PlanKinds.Actual), Timeout());
+        Assert.True(actual.Plan!.Actual);
+        Assert.Contains(Flatten(actual.Plan.Roots), n => n.ActualRows == 1);
+        Assert.Contains("executionStats", actual.Plan.Raw, StringComparison.Ordinal);
+
+        // Cancel a slow query in the server ($where runs its JavaScript there, a minute a document).
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var watch = Stopwatch.StartNew();
+        var run = _data.ExecuteAsync(new ExecuteParams("db", """db.products.find({ $where: "sleep(60000) || true" })""", Session: "slow"), cancellation.Token);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"Cancel took {watch.Elapsed}.");
+        Assert.Equal("1", (await _data.ExecuteAsync(new ExecuteParams("db", "db.runCommand({ ping: 1 })"), Timeout())).ResultSets[0].Rows[0][0]);
+
+        // Export and import: JSON documents, and CSV rows read back as the shell's JSON where they are JSON.
+        var csv = Path.Combine(_root, "mongo.csv");
+        Assert.Equal(3, (await _data.ExportAsync(new ExportParams("db", null, "csv", csv, table), Timeout())).Rows);
+        var copy = new DbTableRef(null, "copy");
+        Assert.Equal(3, (await _data.ImportAsync(new ImportParams("db", null, copy, "csv", csv), Timeout())).Rows);
+        Assert.Equal(3, (await _data.CountAsync(new CountParams("db", null, copy), Timeout())).Count);
+        var json = Path.Combine(_root, "mongo.json");
+        Assert.Equal(3, (await _data.ExportAsync(new ExportParams("db", null, "json", json, table), Timeout())).Rows);
+        Assert.Contains("\"$numberDecimal\"", File.ReadAllText(json), StringComparison.Ordinal);
+        var again = new DbTableRef(null, "again");
+        Assert.Equal(3, (await _data.ImportAsync(new ImportParams("db", null, again, "json", json), Timeout())).Rows);
+        var kept = await _data.ExecuteAsync(new ExecuteParams("db", """db.again.aggregate([{ $match: { _id: 3 } }, { $project: { p: { $type: "$price" } } }])"""), Timeout());
+        Assert.Equal("decimal", kept.ResultSets[0].Rows[0][1]);
+    }
+
+    [Fact]
+    public async Task MongoDb_replica_set_commits_in_a_transaction()
+    {
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/mongo:8.0", 27017, [], ["--replSet", "rs0", "--bind_ip_all"]);
+        var connectionString = $"mongodb://127.0.0.1:{server.Port}/shop?directConnection=true";
+        await server.WaitAsync(_data, DataEngines.MongoDb, connectionString);
+        await _data.SaveAsync(new DataConnection("db", "db", DataEngines.MongoDb, connectionString), null, Timeout());
+        var initiated = await _data.ExecuteAsync(new ExecuteParams("db", """db.adminCommand({ replSetInitiate: { _id: "rs0", members: [{ _id: 0, host: "localhost:27017" }] } })"""), Timeout());
+        Assert.DoesNotContain(initiated.Messages, m => m.Kind == "error");
+        var watch = Stopwatch.StartNew();
+        while ((await _data.ExecuteAsync(new ExecuteParams("db", "db.runCommand({ hello: 1 })"), Timeout())) is var hello
+               && hello.ResultSets[0].Rows[0][Array.FindIndex(hello.ResultSets[0].Columns, c => c.Name == "isWritablePrimary")] != "true")
+        {
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), "The replica set never elected its primary.");
+            await Task.Delay(500, TestContext.Current.CancellationToken);
+        }
+
+        await _data.ExecuteAsync(new ExecuteParams("db", """db.products.insertMany([{ _id: 1, name: "Chai", price: 18 }, { _id: 2, name: "Earl Grey", price: 9.5 }])"""), Timeout());
+        var table = new DbTableRef(null, "products");
+        RowChange[] changes =
+        [
+            new RowChange(RowChangeKinds.Update, new() { ["_id"] = "1" }, new() { ["price"] = "20" }),
+            new RowChange(RowChangeKinds.Insert, Values: new() { ["_id"] = "2", ["name"] = "Again" }),
+        ];
+
+        // In a transaction: nothing to confirm first, and a change that fails takes the others back with it.
+        Assert.True((await _data.CommitPreviewAsync(new CommitParams("db", null, table, changes), Timeout())).Transactional);
+        await Assert.ThrowsAnyAsync<Exception>(() => _data.CommitAsync(new CommitParams("db", null, table, changes), Timeout()));
+        var after = await _data.ExecuteAsync(new ExecuteParams("db", "db.products.findOne({ _id: 1 })"), Timeout());
+        Assert.Equal("18", after.ResultSets[0].Rows[0][Array.FindIndex(after.ResultSets[0].Columns, c => c.Name == "price")]);
+
+        Assert.Equal(1, (await _data.CommitAsync(new CommitParams("db", null, table, [changes[0]]), Timeout())).Affected);
+        Assert.Equal(1, (await _data.CountAsync(new CountParams("db", null, table, "{ price: 20 }"), Timeout())).Count);
+    }
+
+    [Fact]
+    public async Task Redis()
+    {
+        await using var server = await ContainerDatabase.StartAsync("docker.io/library/redis:7.4-alpine", 6379, [], ["redis-server", "--requirepass", Password]);
+        var connectionString = $"Host=127.0.0.1;Port={server.Port};User=default;Password={Password}";
+        await server.WaitAsync(_data, DataEngines.Redis, connectionString);
+        await _data.SaveAsync(new DataConnection("db", "db", DataEngines.Redis, connectionString), null, Timeout());
+        Assert.DoesNotContain(Password, _data.Find("db")!.ConnectionString, StringComparison.Ordinal);
+        var created = await _data.ExecuteAsync(new ExecuteParams("db", """
+            # a key of each type
+            SET greeting "hello world"
+            HSET user:1 name Ada lang en
+            RPUSH queue a b c
+            SADD tags red blue
+            ZADD scores 1 ann 2 bob
+            XADD events * kind login
+            SET temp x EX 100
+            """), Timeout());
+        Assert.DoesNotContain(created.Messages, m => m.Kind == "error");
+
+        // The databases, with their keys.
+        var databases = await _data.DatabasesAsync("db", Timeout());
+        Assert.Equal(16, databases.Databases.Length);
+        Assert.Equal("db0", databases.Databases[0]);
+        Assert.Equal(7, databases.Counts![0]);
+
+        // Keys a page at a time, with their types and times to live.
+        var users = await _data.KeysAsync(new KeysParams("db", null, "user:*", "0"), Timeout());
+        var all = new List<KeyInfo>(users.Keys);
+        Assert.Contains(all, k => k is { Key: "user:1", Type: KeyTypes.Hash, Ttl: null });
+        all.Clear();
+        var cursor = "0";
+        do
+        {
+            var page = await _data.KeysAsync(new KeysParams("db", null, "*", cursor, Count: 2), Timeout());
+            all.AddRange(page.Keys);
+            cursor = page.Cursor;
+        }
+        while (cursor != "0");
+        Assert.Equal(["events", "greeting", "queue", "scores", "tags", "temp", "user:1"], all.Select(k => k.Key).Distinct().Order(StringComparer.Ordinal));
+        Assert.InRange(all.First(k => k.Key == "temp").Ttl!.Value, 90, 100);
+
+        // Values by type.
+        async Task<KeyValueResult> Value(string key) => await _data.KeyValueAsync(new KeyValueParams("db", null, key), Timeout());
+        Assert.Equal("hello world", (await Value("greeting")).Text);
+        Assert.Equal([("lang", "en"), ("name", "Ada")], (await Value("user:1")).Entries!.Select(e => (e.Field, e.Value)));
+        Assert.Equal(["a", "b", "c"], (await Value("queue")).Entries!.Select(e => e.Value));
+        Assert.Equal([("ann", 1.0), ("bob", 2.0)], (await Value("scores")).Entries!.Select(e => (e.Value, e.Score!.Value)));
+        var events = await Value("events");
+        Assert.True(events.ReadOnly);
+        Assert.Equal("{\"kind\": \"login\"}", Assert.Single(events.Entries!).Value);
+        Assert.Null((await Value("nothing")).Type);
+
+        // Edits: shown first as the commands they are, then sent in one MULTI/EXEC.
+        KeyEdit[] edits =
+        [
+            new(KeyEditKinds.SetField, "user:1", Field: "name", Value: "Ada Lovelace"),
+            new(KeyEditKinds.RemoveIndex, "queue", Index: 1, Value: "b"),
+            new(KeyEditKinds.AddMember, "scores", Value: "cat", Score: 3),
+            new(KeyEditKinds.RemoveMember, "tags", Value: "red", Type: KeyTypes.Set),
+            new(KeyEditKinds.SetString, "greeting", Value: "hi"),
+            new(KeyEditKinds.Expire, "greeting", Ttl: 60),
+            new(KeyEditKinds.Rename, "temp", NewKey: "temp2"),
+            new(KeyEditKinds.Create, "new:1", Field: "f", Value: "v", Type: KeyTypes.Hash),
+        ];
+        var preview = await _data.KeyCommitPreviewAsync(new KeyCommitParams("db", null, edits), Timeout());
+        Assert.Equal("HSET user:1 name \"Ada Lovelace\"", preview.Commands[0]);
+        Assert.StartsWith("LSET queue 1 __codalus_removed__", preview.Commands[1], StringComparison.Ordinal);
+        Assert.StartsWith("LREM queue 1 __codalus_removed__", preview.Commands[2], StringComparison.Ordinal);
+        Assert.Equal("SET greeting hi KEEPTTL", preview.Commands[5]);
+        Assert.Equal(8, (await _data.KeyCommitAsync(new KeyCommitParams("db", null, edits), Timeout())).Applied);
+        Assert.Equal("Ada Lovelace", (await Value("user:1")).Entries!.Single(e => e.Field == "name").Value);
+        Assert.Equal(["a", "c"], (await Value("queue")).Entries!.Select(e => e.Value));
+        Assert.Equal(["ann", "bob", "cat"], (await Value("scores")).Entries!.Select(e => e.Value));
+        Assert.Equal(["blue"], (await Value("tags")).Entries!.Select(e => e.Value));
+        var greeting = await Value("greeting");
+        Assert.Equal("hi", greeting.Text);
+        Assert.InRange(greeting.Ttl!.Value, 50, 60);
+        Assert.Null((await Value("temp")).Type);
+        Assert.Equal("x", (await Value("temp2")).Text);
+        Assert.Equal(KeyTypes.Hash, (await Value("new:1")).Type);
+
+        // A command that fails doesn't take back the others (Redis has no rollback): the error says which.
+        KeyEdit[] partly = [new(KeyEditKinds.SetIndex, "queue", Index: 99, Value: "z"), new(KeyEditKinds.Append, "queue", Value: "d")];
+        var failed = await Assert.ThrowsAsync<JsonRpcRemoteException>(() => _data.KeyCommitAsync(new KeyCommitParams("db", null, partly), Timeout()));
+        Assert.Contains("LSET queue 99 z", failed.Message, StringComparison.Ordinal);
+        Assert.Equal(["a", "c", "d"], (await Value("queue")).Entries!.Select(e => e.Value));
+
+        // The query editor: a command a line, replies as rows.
+        var hash = await _data.ExecuteAsync(new ExecuteParams("db", "HGETALL user:1", Session: "s"), Timeout());
+        Assert.Equal(["field", "value"], hash.ResultSets[0].Columns.Select(c => c.Name));
+        Assert.Contains(hash.ResultSets[0].Rows, r => r[0] == "name" && r[1] == "Ada Lovelace");
+        var scan = await _data.ExecuteAsync(new ExecuteParams("db", "SCAN 0 MATCH user:* COUNT 100", Session: "s"), Timeout());
+        Assert.Equal(["value", "next cursor"], scan.ResultSets[0].Columns.Select(c => c.Name));
+        Assert.Null((await _data.ExecuteAsync(new ExecuteParams("db", "GET nothing", Session: "s"), Timeout())).ResultSets[0].Rows[0][0]);
+        var wrong = await _data.ExecuteAsync(new ExecuteParams("db", "LPUSH greeting x", Session: "s"), Timeout());
+        Assert.Contains(wrong.Messages, m => m.Kind == "error" && m.Text.Contains("WRONGTYPE", StringComparison.Ordinal));
+        var select = await _data.ExecuteAsync(new ExecuteParams("db", "SELECT 2", Session: "s"), Timeout());
+        Assert.Contains(select.Messages, m => m.Kind == "error" && m.Text.Contains("toolbar", StringComparison.Ordinal));
+        var other = await _data.ExecuteAsync(new ExecuteParams("db", "DBSIZE", Database: "db3", Session: "s3"), Timeout());
+        Assert.Equal("0", other.ResultSets[0].Rows[0][0]);
+
+        // A blocking command, cancelled: its connection ends, and the next command connects again.
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var watch = Stopwatch.StartNew();
+        var run = _data.ExecuteAsync(new ExecuteParams("db", "BLPOP nothing 60", Session: "slow"), cancellation.Token);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"Cancel took {watch.Elapsed}.");
+        Assert.Equal("PONG", (await _data.ExecuteAsync(new ExecuteParams("db", "PING", Session: "slow"), Timeout())).ResultSets[0].Rows[0][0]);
     }
 
     private Task ExerciseMySqlAsync(string connectionString) => ExerciseAsync(DataEngines.MySql, connectionString, """

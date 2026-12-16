@@ -266,6 +266,13 @@ public sealed class DataService : IAsyncDisposable
     /// </summary>
     public static bool NeedsPassword(DataConnection connection)
     {
+        if (DatabaseEngines.IsUrl(connection.ConnectionString))
+        {
+            // mongodb://user@host, redis://default@host; MongoDB's certificate, AWS and OIDC sign-ins take no password.
+            var mechanism = UrlQuery(connection.ConnectionString, "authMechanism");
+            return UrlUser(connection.ConnectionString) is { Length: > 0 } && mechanism?.ToUpperInvariant() is not ("MONGODB-X509" or "MONGODB-AWS" or "MONGODB-OIDC");
+        }
+
         var keys = DatabaseEngines.Parse(connection.ConnectionString);
         if (DatabaseEngines.IsFile(connection.Engine))
         {
@@ -303,6 +310,24 @@ public sealed class DataService : IAsyncDisposable
     /// <summary>The connection string without its password, and the password; a string without one is returned as it is.</summary>
     public static (string ConnectionString, string? Password) SplitPassword(string connectionString)
     {
+        if (DatabaseEngines.IsUrl(connectionString))
+        {
+            // scheme://user:password@host…: the password comes out of the user's part. Redis's password-only
+            // redis://:secret@host keeps its user, Redis's own "default", so the connection still knows it needs one.
+            if (UserInfo(connectionString) is not { } info || info.Text.IndexOf(':', StringComparison.Ordinal) is not (>= 0 and var colon))
+            {
+                return (connectionString, null);
+            }
+
+            var user = info.Text[..colon];
+            if (user.Length == 0)
+            {
+                user = "default";
+            }
+
+            return (connectionString[..info.Start] + user + connectionString[(info.Start + info.Text.Length)..], Uri.UnescapeDataString(info.Text[(colon + 1)..]));
+        }
+
         try
         {
             var builder = new DbConnectionStringBuilder { ConnectionString = connectionString };
@@ -327,9 +352,36 @@ public sealed class DataService : IAsyncDisposable
 
     public static string WithPassword(string connectionString, string password)
     {
+        if (DatabaseEngines.IsUrl(connectionString))
+        {
+            var (stripped, _) = SplitPassword(connectionString);
+            var info = UserInfo(stripped);
+            var at = info?.Start ?? stripped.IndexOf("://", StringComparison.Ordinal) + 3;
+            var user = info?.Text ?? "default";
+            return stripped[..at] + user + ":" + Uri.EscapeDataString(password) + (info is null ? "@" : string.Empty) + stripped[(at + (info?.Text.Length ?? 0))..];
+        }
+
         var builder = new DbConnectionStringBuilder { ConnectionString = connectionString };
         builder[KeyPair(connectionString) ? "Private_Key_Pwd" : "Password"] = password;
         return builder.ConnectionString;
+    }
+
+    /// <summary>A URL's user part (<c>user:password</c> in <c>scheme://user:password@host</c>) and where it starts.</summary>
+    private static (int Start, string Text)? UserInfo(string url)
+    {
+        var start = url.IndexOf("://", StringComparison.Ordinal) + 3;
+        var end = url.IndexOfAny(['/', '?', '#'], start);
+        var authority = end < 0 ? url[start..] : url[start..end];
+        var at = authority.LastIndexOf('@');
+        return at < 0 ? null : (start, authority[..at]);
+    }
+
+    private static string? UrlUser(string url) => UserInfo(url)?.Text.Split(':')[0] is { Length: > 0 } user ? Uri.UnescapeDataString(user) : null;
+
+    private static string? UrlQuery(string url, string name)
+    {
+        var query = url.IndexOf('?', StringComparison.Ordinal);
+        return query < 0 ? null : url[(query + 1)..].Split('&').Select(p => p.Split('=', 2)).FirstOrDefault(p => p.Length == 2 && p[0].Equals(name, StringComparison.OrdinalIgnoreCase)) is { } pair ? Uri.UnescapeDataString(pair[1]) : null;
     }
 
     private void SaveConnections()
@@ -476,6 +528,22 @@ public sealed class DataService : IAsyncDisposable
 
     public Task<CountResult> CountAsync(CountParams parameters, CancellationToken cancellationToken) =>
         RequestAsync(parameters.Id, DataMethods.Count, parameters, Json.CountParams, Json.CountResult, cancellationToken);
+
+    /// <summary>A page of a Redis database's keys that match a pattern (ADR 0131).</summary>
+    public Task<KeysResult> KeysAsync(KeysParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.Keys, parameters, Json.KeysParams, Json.KeysResult, cancellationToken);
+
+    /// <summary>A Redis key's value, by its type.</summary>
+    public Task<KeyValueResult> KeyValueAsync(KeyValueParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.KeyValue, parameters, Json.KeyValueParams, Json.KeyValueResult, cancellationToken);
+
+    /// <summary>Edits to Redis keys, sent in one MULTI/EXEC.</summary>
+    public Task<KeyCommitResult> KeyCommitAsync(KeyCommitParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.KeyCommit, parameters, Json.KeyCommitParams, Json.KeyCommitResult, cancellationToken);
+
+    /// <summary>The commands <see cref="KeyCommitAsync"/> would send.</summary>
+    public Task<KeyCommitResult> KeyCommitPreviewAsync(KeyCommitParams parameters, CancellationToken cancellationToken) =>
+        RequestAsync(parameters.Id, DataMethods.KeyCommitPreview, parameters, Json.KeyCommitParams, Json.KeyCommitResult, cancellationToken);
 
     public Task<CommitResult> CommitAsync(CommitParams parameters, CancellationToken cancellationToken) =>
         RequestAsync(parameters.Id, DataMethods.Commit, parameters, Json.CommitParams, Json.CommitResult, cancellationToken);

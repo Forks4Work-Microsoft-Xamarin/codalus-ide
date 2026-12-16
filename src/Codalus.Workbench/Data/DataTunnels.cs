@@ -71,6 +71,7 @@ public static class DatabaseEndpoints
         DatabaseEngines.MySql => (s_mySqlHost, "Server"),
         DatabaseEngines.ClickHouse => (s_clickHouseHost, "Host"),
         DatabaseEngines.Cassandra => (s_cassandraHost, "Contact Points"),
+        DatabaseEngines.Redis => (s_postgresHost, "Host"),
         _ => null,
     };
 
@@ -82,6 +83,8 @@ public static class DatabaseEndpoints
         DatabaseEngines.Redshift => 5439,
         DatabaseEngines.ClickHouse => 8123,
         DatabaseEngines.Cassandra => 9042,
+        DatabaseEngines.MongoDb => 27017,
+        DatabaseEngines.Redis => 6379,
         DatabaseEngines.Snowflake => throw new DataTunnelException("Snowflake is reached by its account's name over HTTPS and doesn't go through a tunnel."),
         _ => throw new DataTunnelException($"{DatabaseEngines.DisplayName(engine)} databases are files and don't go through a tunnel."),
     };
@@ -89,6 +92,11 @@ public static class DatabaseEndpoints
     /// <summary>The database's server and port in <paramref name="connectionString"/>.</summary>
     public static DatabaseEndpoint Read(string engine, string connectionString)
     {
+        if (DatabaseEngines.IsUrl(connectionString))
+        {
+            return ReadUrl(engine, connectionString).Endpoint;
+        }
+
         var builder = Builder(connectionString);
         switch (engine)
         {
@@ -135,6 +143,7 @@ public static class DatabaseEndpoints
             case DatabaseEngines.MySql:
             case DatabaseEngines.ClickHouse:
             case DatabaseEngines.Cassandra:
+            case DatabaseEngines.Redis:
             {
                 var hostValue = First(builder, HostKeys(engine)!.Value.Keys) ?? "localhost";
                 if (hostValue.Contains(',', StringComparison.Ordinal))
@@ -181,6 +190,23 @@ public static class DatabaseEndpoints
     /// </summary>
     public static string Through(string engine, string connectionString, int localPort, DatabaseEndpoint target)
     {
+        if (DatabaseEngines.IsUrl(connectionString))
+        {
+            // The URL's host and port become the tunnel's end. MongoDB talks to that one server (directConnection): a
+            // replica set's members are named by the hosts it knows them by, which aren't reachable from here.
+            var (_, start, end) = ReadUrl(engine, connectionString);
+            var through = connectionString[..start] + "127.0.0.1:" + localPort.ToString(CultureInfo.InvariantCulture) + connectionString[end..];
+            if (engine == DatabaseEngines.MongoDb && !through.Contains("directConnection=", StringComparison.OrdinalIgnoreCase))
+            {
+                var fragment = through.IndexOf('#', StringComparison.Ordinal);
+                var tail = fragment < 0 ? string.Empty : through[fragment..];
+                through = fragment < 0 ? through : through[..fragment];
+                through += (through.Contains('?', StringComparison.Ordinal) ? "&" : through[(start + 1)..].Contains('/', StringComparison.Ordinal) ? "?" : "/?") + "directConnection=true" + tail;
+            }
+
+            return through;
+        }
+
         var builder = Builder(connectionString);
         var port = localPort.ToString(CultureInfo.InvariantCulture);
         switch (engine)
@@ -195,7 +221,7 @@ public static class DatabaseEndpoints
                 }
 
                 break;
-            case DatabaseEngines.PostgreSql or DatabaseEngines.Redshift or DatabaseEngines.MySql or DatabaseEngines.ClickHouse or DatabaseEngines.Cassandra:
+            case DatabaseEngines.PostgreSql or DatabaseEngines.Redshift or DatabaseEngines.MySql or DatabaseEngines.ClickHouse or DatabaseEngines.Cassandra or DatabaseEngines.Redis:
                 var (keys, written) = HostKeys(engine)!.Value;
                 Remove(builder, keys);
                 builder.Remove("port");
@@ -208,6 +234,54 @@ public static class DatabaseEndpoints
         }
 
         return builder.ConnectionString;
+    }
+
+    /// <summary>A <c>mongodb://</c> or <c>redis://</c> URL's server, and where its host and port are in the URL.</summary>
+    private static (DatabaseEndpoint Endpoint, int Start, int End) ReadUrl(string engine, string url)
+    {
+        if (url.TrimStart().StartsWith("mongodb+srv://", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DataTunnelException("A mongodb+srv:// address finds its servers through DNS, which a tunnel can't follow: give one server's mongodb://host:port instead.");
+        }
+
+        var start = url.IndexOf("://", StringComparison.Ordinal) + 3;
+        var end = url.IndexOfAny(['/', '?', '#'], start);
+        end = end < 0 ? url.Length : end;
+        var at = url.LastIndexOf('@', end - 1, end - start);
+        if (at >= 0)
+        {
+            start = at + 1;
+        }
+
+        var hosts = url[start..end];
+        if (hosts.Contains(',', StringComparison.Ordinal))
+        {
+            throw new DataTunnelException("A connection with several hosts doesn't go through a tunnel; give one.");
+        }
+
+        if (hosts.EndsWith(".sock", StringComparison.OrdinalIgnoreCase) || hosts.StartsWith('%'))
+        {
+            throw new DataTunnelException("Only a TCP server goes through a tunnel, not a socket or a pipe.");
+        }
+
+        int? port = null;
+        var host = hosts;
+        if (host.StartsWith('[') && host.IndexOf(']', StringComparison.Ordinal) is var close and > 0)
+        {
+            if (close + 1 < host.Length && host[close + 1] == ':')
+            {
+                port = ParsePort(host[(close + 2)..]);
+            }
+
+            host = host[1..close];
+        }
+        else if (host.IndexOf(':', StringComparison.Ordinal) is var colon and >= 0)
+        {
+            port = ParsePort(host[(colon + 1)..]);
+            host = host[..colon];
+        }
+
+        return (new DatabaseEndpoint(host.Length == 0 ? "localhost" : host, port ?? DefaultPort(engine)), start, end);
     }
 
     private static DbConnectionStringBuilder Builder(string connectionString)

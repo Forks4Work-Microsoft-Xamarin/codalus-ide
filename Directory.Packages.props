@@ -68,6 +68,8 @@
     <PackageVersion Include="ClickHouse.Driver" Version="1.7.0" />
     <PackageVersion Include="Snowflake.Data" Version="6.6.0" />
     <PackageVersion Include="CassandraCSharpDriver" Version="3.23.0" />
+    <PackageVersion Include="MongoDB.Driver" Version="3.14.1" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
   </ItemGroup>
   <ItemGroup Label="Installers and self-update (M31, M32; keep in step with the vpk version in eng/package.sh)">

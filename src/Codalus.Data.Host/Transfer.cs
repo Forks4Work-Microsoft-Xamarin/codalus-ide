@@ -13,7 +13,7 @@ internal static class Transfer
         await using var connection = await server.OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = 0;
-        command.CommandText = parameters.Table is { } table ? "SELECT * FROM " + engine.Qualified(table)
+        command.CommandText = parameters.Table is { } table ? engine.SelectAll(table)
             : parameters.Query is { Length: > 0 } query ? query
             : throw new ArgumentException("Export needs a table or a query.");
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -27,6 +27,14 @@ internal static class Transfer
             json.WriteStartArray();
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
+                // A document engine's rows are written whole, nested values and types included (Extended JSON).
+                if (reader is Engines.IDocumentReader documents)
+                {
+                    json.WriteRawValue(documents.CurrentExtendedJson);
+                    rows++;
+                    continue;
+                }
+
                 json.WriteStartObject();
                 for (var i = 0; i < names.Length; i++)
                 {
@@ -55,19 +63,37 @@ internal static class Transfer
         return new TransferResult(rows);
     }
 
+    private static async Task RunAsync(System.Data.Common.DbCommand command, System.Data.Common.DbTransaction? transaction, long rows, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (System.Data.Common.DbException ex)
+        {
+            throw new InvalidOperationException(transaction is null ? $"Row {rows + 1}: {ex.Message} The {rows} rows before it were imported." : $"Row {rows + 1}: {ex.Message} Nothing was imported.", ex);
+        }
+    }
+
     public static async Task<TransferResult> ImportAsync(DataServer server, ImportParams parameters, CancellationToken cancellationToken)
     {
         var engine = server.Registered(parameters.Id).Engine;
+        if (IsJson(parameters.Format) && engine.InsertDocument(parameters.Table, "{}") is not null)
+        {
+            return await ImportDocumentsAsync(server, engine, parameters, cancellationToken).ConfigureAwait(false);
+        }
+
         var records = IsJson(parameters.Format) ? ReadJson(parameters.Path) : ReadCsv(await File.ReadAllTextAsync(parameters.Path, cancellationToken).ConfigureAwait(false));
         await using var connection = await server.OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
         var (columns, _, types) = await DataServer.ShapeAsync(engine, connection, parameters.Table, cancellationToken).ConfigureAwait(false);
         var known = columns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // Without transactions (Cassandra, ClickHouse) the rows go in one by one: an error stops the import with the earlier rows in.
-        await using var transaction = engine.Transactional ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
+        await using var transaction = engine.IsTransactional(connection) ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
         long rows = 0;
         foreach (var record in records)
         {
-            var values = record.Where(v => known.Contains(v.Key)).ToList();
+            // A document engine's rows keep every field; a table's only its columns.
+            var values = engine.ColumnsFromPage ? record.ToList() : record.Where(v => known.Contains(v.Key)).ToList();
             if (values.Count == 0)
             {
                 throw new FormatException($"Row {rows + 1} has no column of {parameters.Table.Name}.");
@@ -75,6 +101,14 @@ internal static class Transfer
 
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
+            if (engine.InsertText(parameters.Table, values) is { } own)
+            {
+                command.CommandText = own;
+                await RunAsync(command, transaction, rows, cancellationToken).ConfigureAwait(false);
+                rows++;
+                continue;
+            }
+
             var names = new List<string>();
             var placeholders = new List<string>();
             for (var i = 0; i < values.Count; i++)
@@ -89,15 +123,37 @@ internal static class Transfer
             }
 
             command.CommandText = $"INSERT INTO {engine.Qualified(parameters.Table)} ({string.Join(", ", names)}) VALUES ({string.Join(", ", placeholders)})";
-            try
-            {
-                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (System.Data.Common.DbException ex)
-            {
-                throw new InvalidOperationException(transaction is null ? $"Row {rows + 1}: {ex.Message} The {rows} rows before it were imported." : $"Row {rows + 1}: {ex.Message} Nothing was imported.", ex);
-            }
+            await RunAsync(command, transaction, rows, cancellationToken).ConfigureAwait(false);
 
+            rows++;
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return new TransferResult(rows);
+    }
+
+    /// <summary>A JSON file's objects into a document engine's collection, each as it is.</summary>
+    private static async Task<TransferResult> ImportDocumentsAsync(DataServer server, Engines.DbEngine engine, ImportParams parameters, CancellationToken cancellationToken)
+    {
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(parameters.Path, cancellationToken).ConfigureAwait(false));
+        if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.EnumerateArray().Any(o => o.ValueKind != JsonValueKind.Object))
+        {
+            throw new FormatException("The JSON file must hold an array of objects.");
+        }
+
+        await using var connection = await server.OpenAsync(parameters.Id, parameters.Database, cancellationToken).ConfigureAwait(false);
+        await using var transaction = engine.IsTransactional(connection) ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
+        long rows = 0;
+        foreach (var item in document.RootElement.EnumerateArray())
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = engine.InsertDocument(parameters.Table, item.GetRawText())!;
+            await RunAsync(command, transaction, rows, cancellationToken).ConfigureAwait(false);
             rows++;
         }
 

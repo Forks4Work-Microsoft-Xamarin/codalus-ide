@@ -66,6 +66,11 @@ Last verified: 2026-12-15 (M70a: the data host's new drivers and their 47 packag
 | Snowflake.Data (Snowflake Inc.) | 6.6.0 | Apache-2.0 | data host (Snowflake, M70a) |
 | `sf_mini_core` (Snowflake's native library in Snowflake.Data's `runtimes/`, built from `sf_mini_core` in snowflakedb/drivers) | with Snowflake.Data 6.6.0 | Apache-2.0 (the repository's LICENSE) | data host |
 | CassandraCSharpDriver (DataStax) | 3.23.0 | Apache-2.0 (its LICENSE.md) | data host (Apache Cassandra, M70a) |
+| MongoDB.Driver, MongoDB.Bson (MongoDB, Inc.) | 3.14.1 | Apache-2.0 | data host (MongoDB, M70b) |
+| DnsClient (transitive via MongoDB.Driver: `mongodb+srv://`) | 1.6.1 | Apache-2.0 | data host |
+| SharpCompress, ZstdSharp.Port (transitive via MongoDB.Driver: wire compression) | 0.48.1 / 0.7.3 | MIT | data host |
+| Snappier (transitive via MongoDB.Driver: wire compression) | 1.3.1 | BSD-3-Clause | data host |
+| StackExchange.Redis, RESPite (Stack Exchange) | 3.5.0 | MIT | data host (Redis, M70b) |
 | Mono.Unix (and its native `libMono.Unix`) | 7.1.0-final.1.21458.1 | MIT | data host (Snowflake.Data's file permissions on Linux and macOS) |
 | AWSSDK.Core, AWSSDK.S3; Google.Apis, .Apis.Auth, .Apis.Core, .Apis.Storage.v1, Google.Cloud.Storage.V1 (transitive via Snowflake.Data: its stages) | 4.0.100.8 / 4.0.101.4; 1.74.0 / 1.74.0.4115 / 4.15.0 | Apache-2.0 | data host |
 | Google.Api.Gax, Google.Api.Gax.Rest (transitive via Snowflake.Data) | 4.13.1 | BSD-3-Clause | data host |
@@ -83,7 +88,7 @@ Last verified: 2026-12-15 (M70a: the data host's new drivers and their 47 packag
 | System.Drawing.Common (and Microsoft.Win32.SystemEvents) | 11.0.1 | MIT | benchmark harness (Windows probes) |
 | Vortice.DXGI, Vortice.Direct3D11, Vortice.DirectX, SharpGen.Runtime(.COM) | 3.9.0 / 2.4.2-beta | MIT | benchmark harness (Desktop Duplication) |
 
-All 184 resolved NuGet package versions (167 packages, direct and transitive) were checked: 161 are MIT (four of them link the .NET (corefx) or .NET Standard license, which is MIT), 19 are Apache-2.0 (the NuGet client libraries, compile-time only, SQLitePCLRaw, and test-only xUnit, see below), 1 is in the public domain (SQLite's native builds), 1 is BSD-3-Clause (ANGLE), 1 is the PostgreSQL License (Npgsql), and 1 is proprietary and excluded from the build (the SqlClient SNI runtime, above). M70a's drivers (DuckDB.NET, ClickHouse.Driver, Snowflake.Data, CassandraCSharpDriver) add 47 resolved packages to the data host, all checked: 32 MIT, 12 Apache-2.0, 2 BSD-3-Clause (Google's Gax) and 1 BSD-2-Clause (Tomlyn); their native parts are DuckDB's (MIT), Snowflake's `sf_mini_core` (Apache-2.0) and `libMono.Unix` (MIT).
+All 184 resolved NuGet package versions (167 packages, direct and transitive) were checked: 161 are MIT (four of them link the .NET (corefx) or .NET Standard license, which is MIT), 19 are Apache-2.0 (the NuGet client libraries, compile-time only, SQLitePCLRaw, and test-only xUnit, see below), 1 is in the public domain (SQLite's native builds), 1 is BSD-3-Clause (ANGLE), 1 is the PostgreSQL License (Npgsql), and 1 is proprietary and excluded from the build (the SqlClient SNI runtime, above). M70a's drivers (DuckDB.NET, ClickHouse.Driver, Snowflake.Data, CassandraCSharpDriver) add 47 resolved packages to the data host, all checked: 32 MIT, 12 Apache-2.0, 2 BSD-3-Clause (Google's Gax) and 1 BSD-2-Clause (Tomlyn); their native parts are DuckDB's (MIT), Snowflake's `sf_mini_core` (Apache-2.0) and `libMono.Unix` (MIT). M70b's drivers (MongoDB.Driver, StackExchange.Redis) add 8 resolved packages, all checked: 4 MIT, 3 Apache-2.0 and 1 BSD-3-Clause (Snappier); none has a native part (MongoDB's client-side encryption library is a separate package, not used).
 
 ## Coverlet (bundled with the .NET test plugin, ADR 0011)
 

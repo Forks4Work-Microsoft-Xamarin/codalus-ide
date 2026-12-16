@@ -128,7 +128,7 @@ internal static partial class BuiltIns
             Item(MenuLocations.EditorContext, "data.executeStatement", "0-sql", 1, "editorLanguageId == sql"),
             Item(MenuLocations.EditorContext, "data.estimatedPlan", "0-sql", 2, "editorLanguageId == sql"),
             Item(MenuLocations.EditorContext, "data.chooseConnection", "0-sql", 3, "editorLanguageId == sql"),
-            Item(DatabaseExplorerView.ContextMenuLocation, "data.viewData", "1-data", 0, "dataNodeKind == table || dataNodeKind == view"),
+            Item(DatabaseExplorerView.ContextMenuLocation, "data.viewData", "1-data", 0, "dataNodeKind == table || dataNodeKind == view || dataNodeKind == keys"),
             Item(DatabaseExplorerView.ContextMenuLocation, "data.newQuery", "1-data", 1, "dataNodeKind && dataNodeKind != group && dataNodeKind != message"),
             Item(DatabaseExplorerView.ContextMenuLocation, "data.reverseEngineer", "2-ef", 0, "dataNodeKind == connection || dataNodeKind == database || dataNodeKind == table || dataNodeKind == folder"),
             Item(DatabaseExplorerView.ContextMenuLocation, "data.refresh", "3-connection", 0, "dataNodeKind && dataNodeKind != group"),

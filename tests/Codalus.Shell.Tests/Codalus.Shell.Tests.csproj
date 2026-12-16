@@ -3,6 +3,7 @@
     <Compile Include="..\Shared\MockNuGetFeed.cs" Link="Shared\MockNuGetFeed.cs" />
     <!-- External agents' Connect (ADR 0083): stand-in node and npx, and a credential store that says it persists. -->
     <Compile Include="..\Shared\StandInNode.cs" Link="Shared\StandInNode.cs" />
+    <Compile Include="..\Shared\ContainerDatabase.cs" Link="Shared\ContainerDatabase.cs" />
     <Compile Include="..\Shared\StandInAcpAgentLog.cs" Link="Shared\StandInAcpAgentLog.cs" />
     <Compile Include="..\Shared\FakePersistentCredentialStore.cs" Link="Shared\FakePersistentCredentialStore.cs" />
     <!-- Godot for the tests that run a game, and samples/Godot copied and imported (ADR 0121). -->

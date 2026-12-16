@@ -200,6 +200,13 @@ internal sealed partial class CorDebugTarget : IClrProcess
     private System.Diagnostics.Process? _os;
     private CorDebugStepper? _stepper;
     private TaskCompletionSource<bool>? _eval;
+
+    // A func-eval still running after both aborts, given up on (Windows CI, run 49500745771: a getter of a snapshot
+    // point at a load of 57). Its completion comes later and stops the program in a callback; it's continued when the
+    // session's last word was to run on (the snapshot's continue, which the running program refused), or left stopped
+    // when the session thinks the program is stopped. Under _gate.
+    private bool _evalAbandoned;
+    private bool _runOnAfterLateEval;
     private readonly List<string> _evalCallbacks = [];
     private long _evalStarted;
     private volatile bool _exited;
@@ -538,10 +545,10 @@ internal sealed partial class CorDebugTarget : IClrProcess
                 QueueThenContinue(new ClrLogMessage(message.Message), e, evaluating);
                 return;
             case EvalCompleteCorDebugManagedCallbackEventArgs:
-                _eval?.TrySetResult(true);
+                EvalEnded(e, true);
                 return;
             case EvalExceptionCorDebugManagedCallbackEventArgs:
-                _eval?.TrySetResult(false);
+                EvalEnded(e, false);
                 return;
             case DataBreakpointCorDebugManagedCallbackEventArgs data:
                 DataBreakpointHit(data, evaluating);
@@ -627,6 +634,11 @@ internal sealed partial class CorDebugTarget : IClrProcess
             // follows this line (Linux CI, run 46055339275: a thread's exit between an exception's two stages came
             // between the first stage's line and the second's continue, which the log didn't name).
             Continuing?.Invoke("[clr] to the session: " + EventName(e));
+            lock (_gate)
+            {
+                _runOnAfterLateEval = false; // the session decides again: it continues, or the program stays stopped
+            }
+
             _events.Writer.TryWrite(clrEvent);
         }
     }
@@ -677,6 +689,54 @@ internal sealed partial class CorDebugTarget : IClrProcess
     /// <summary>A callback's name in the adapter's log: <c>LoadModule</c>, <c>Exception2</c>.</summary>
     private static string EventName(CorDebugManagedCallbackEventArgs e) =>
         e.GetType().Name.Replace("CorDebugManagedCallbackEventArgs", string.Empty, StringComparison.Ordinal);
+
+    /// <summary>
+    /// A func-eval's end: the waiting evaluation's result, or the late end of one given up on (<see cref="_evalAbandoned"/>),
+    /// which nobody waits for: the program stopped for it, and it ran on with no word from anyone (CI run 49500745771).
+    /// </summary>
+    private void EvalEnded(CorDebugManagedCallbackEventArgs e, bool completed)
+    {
+        bool late;
+        var runOn = false;
+        lock (_gate)
+        {
+            late = _evalAbandoned;
+            if (late)
+            {
+                runOn = _runOnAfterLateEval;
+                _evalAbandoned = false;
+                _runOnAfterLateEval = false;
+            }
+            else
+            {
+                _eval?.TrySetResult(completed);
+            }
+        }
+
+        if (!late)
+        {
+            return;
+        }
+
+        try
+        {
+            // Its end released the other threads only if the program was stopped then; it is now.
+            Process.SetAllThreadsDebugState(CorDebugThreadState.THREAD_RUN, null);
+        }
+        catch (COMException)
+        {
+        }
+
+        if (runOn)
+        {
+            Continuing?.Invoke($"[clr] a func-eval given up on ended ({(completed ? "returned" : "threw")}): the session had continued, so the program runs on");
+            ContinueFromCallback(e);
+        }
+        else
+        {
+            Continuing?.Invoke($"[clr] a func-eval given up on ended ({(completed ? "returned" : "threw")}): the program stays stopped, as the session has it");
+        }
+    }
 
     private void ContinueFromCallback(CorDebugManagedCallbackEventArgs e)
     {
@@ -752,7 +812,16 @@ internal sealed partial class CorDebugTarget : IClrProcess
     {
         ReleaseHandles();
         Generation++;
-        Continuing?.Invoke("[clr] continue (the session's)");
+        bool waitsForEval;
+        lock (_gate)
+        {
+            // A func-eval given up on still runs: the program isn't stopped, so this continue is refused
+            // (CORDBG_E_SUPERFLOUS_CONTINUE); the eval's end continues it instead.
+            waitsForEval = _evalAbandoned;
+            _runOnAfterLateEval |= waitsForEval;
+        }
+
+        Continuing?.Invoke(waitsForEval ? "[clr] continue (the session's; also when the func-eval given up on ends)" : "[clr] continue (the session's)");
         Translate(() => Process.Continue(false));
     }
 
@@ -1409,6 +1478,14 @@ internal sealed partial class CorDebugTarget : IClrProcess
     private CorValue? Evaluate(IClrThread thread, TimeSpan timeout, Action<CorDebugEval> start)
     {
         var corThread = ((CorThread)thread).Raw;
+        lock (_gate)
+        {
+            if (_evalAbandoned)
+            {
+                throw new ClrException("A function evaluation that timed out still runs in the program: no other can start until it ends.");
+            }
+        }
+
         CorDebugEval eval;
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
@@ -1445,6 +1522,15 @@ internal sealed partial class CorDebugTarget : IClrProcess
                 {
                     var threads = EvalTimeoutsExpected ? string.Empty : ThreadsOfTimedOutEval();
                     var abort = TryAbort(eval, completion);
+                    lock (_gate)
+                    {
+                        if (!completion.Task.IsCompleted)
+                        {
+                            _evalAbandoned = true;
+                            _runOnAfterLateEval = false;
+                        }
+                    }
+
                     var diagnostic = EvalTimeoutDiagnostic(thread, timeout, abort) + threads;
                     EvalTimedOut?.Invoke(diagnostic);
                     throw new ClrEvalTimeoutException(diagnostic);
@@ -1654,10 +1740,10 @@ internal sealed partial class CorDebugTarget : IClrProcess
     }
 
     /// <summary>Aborts a func-eval that ran too long, and says how that went (the timeout's diagnostic).</summary>
-    // TODO(issue): an eval still running after the rude abort (Thread.Sleep(-1) on Linux, whose managed wait doesn't take
-    // it) leaves the program running while the session thinks it's stopped: the next evaluation fails with
-    // CORDBG_E_PROCESS_NOT_SYNCHRONIZED. Stop the program again, and refuse evaluations until it runs on, as the classic
-    // IDE does ("a previous function evaluation timed out").
+    // An eval still running after the rude abort (a managed wait takes neither abort until it ends) is given up on
+    // (_evalAbandoned): no other starts until it ends, and its end stops or continues the program as the session has it.
+    // TODO(issue): one that never ends (Thread.Sleep(-1)) leaves the program running while the session thinks it's
+    // stopped; stop the program again, as the classic IDE does ("a previous function evaluation timed out").
     private static string TryAbort(CorDebugEval eval, TaskCompletionSource<bool> completion)
     {
         try

@@ -4526,7 +4526,11 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
             // The browser applies the update on its own and nothing reports when (as in BlazorWebAppHotReloadDebugTests),
             // and the breakpoint stops before the line runs: the first stop after the update can still read the count the
             // old code left (0 on a fast runner). So the tick is looked at until the edited line has run.
+            // The deadline ends the look only after a second stop: the first can only read the count before any tick ran
+            // (0 after the page's reload), and on the Intel Mac the first stop's stack alone took 51 s while js-debug
+            // disassembled the runtime's WebAssembly module, so the 90 s were gone at the first stop (run 49628878885).
             var ticks = string.Empty;
+            var stops = 0;
             var deadline = Stopwatch.StartNew();
             var previous = shell.Debugger.CurrentStop; // null while it runs
             while (true)
@@ -4534,8 +4538,9 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
                 shell.Debugger.Breakpoints.Toggle(counter, Line("tick"));
                 await WaitAsync(() => shell.Debugger.State == DebugState.Stopped && shell.Debugger.CurrentStop != previous && Thread().StartsWith("Browser:", StringComparison.Ordinal), () => "the page stops in the edited tick (" + Log() + ")", 180).ConfigureAwait(true);
                 previous = shell.Debugger.CurrentStop;
+                stops++;
                 ticks = (await shell.Debugger.EvaluateAsync("ticks", "watch").ConfigureAwait(true)).Result;
-                if ((int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count) && count >= 1000) || deadline.Elapsed > TimeSpan.FromSeconds(90))
+                if ((int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count) && count >= 1000) || (stops >= 2 && deadline.Elapsed > TimeSpan.FromSeconds(90)))
                 {
                     break;
                 }
@@ -4545,7 +4550,7 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
                 await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(true);
             }
 
-            Check(int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) && value >= 1000, $"the edit runs in the browser: ticks is {ticks} after 90 s");
+            Check(int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) && value >= 1000, $"the edit runs in the browser: ticks is {ticks} at stop {stops} after {deadline.Elapsed.TotalSeconds:0} s ({Log()})");
             Screenshot("smoke-test-blazor-compound-hot-reload.png");
             shell.Debugger.Breakpoints.Clear();
             await shell.Debugger.ContinueAsync().ConfigureAwait(true);
@@ -4617,8 +4622,10 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
             await WaitAsync(() => Status().Contains("(server and browser)", StringComparison.Ordinal), () => "the edit applies to the server and the browser (status: " + Status() + "; " + Log() + ")", 120).ConfigureAwait(true);
 
             // The breakpoint stops before the line runs, so a stop can still read the count the old code left: the tick is
-            // looked at until the edited line has run (as blazor.compoundHotReload does).
+            // looked at until the edited line has run (as blazor.compoundHotReload does), and the deadline ends the look only
+            // after a second stop, as there.
             var ticks = string.Empty;
+            var stops = 0;
             var deadline = Stopwatch.StartNew();
             var previous = shell.Debugger.CurrentStop;
             while (true)
@@ -4626,8 +4633,9 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
                 shell.Debugger.Breakpoints.Toggle(counter, Line("tick"));
                 await WaitAsync(() => shell.Debugger.State == DebugState.Stopped && shell.Debugger.CurrentStop != previous && Thread().StartsWith("Browser:", StringComparison.Ordinal), () => "the page stops in the edited tick (" + Log() + ")", 180).ConfigureAwait(true);
                 previous = shell.Debugger.CurrentStop;
+                stops++;
                 ticks = (await shell.Debugger.EvaluateAsync("ticks", "watch").ConfigureAwait(true)).Result;
-                if ((int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count) && count >= 1000) || deadline.Elapsed > TimeSpan.FromSeconds(90))
+                if ((int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count) && count >= 1000) || (stops >= 2 && deadline.Elapsed > TimeSpan.FromSeconds(90)))
                 {
                     break;
                 }
@@ -4637,7 +4645,7 @@ internal sealed partial class SmokeTest(Window window, ShellHost shell, string s
                 await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(true);
             }
 
-            Check(int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) && value >= 1000, $"the edit runs in the browser: ticks is {ticks} after 90 s ({Log()})");
+            Check(int.TryParse(ticks, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value) && value >= 1000, $"the edit runs in the browser: ticks is {ticks} at stop {stops} after {deadline.Elapsed.TotalSeconds:0} s ({Log()})");
             Screenshot("smoke-test-blazor-browser-hot-reload.png");
             shell.Debugger.Breakpoints.Clear();
             await shell.Debugger.ContinueAsync().ConfigureAwait(true);

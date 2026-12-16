@@ -54,9 +54,18 @@ public sealed class ShellCollectionTests
 
         Assert.DoesNotContain(nameof(OnTick), DispatcherTimers(), StringComparison.Ordinal);
 
+        // DispatcherTimer.Run's: what its closure calls.
+        using (Avalonia.Threading.DispatcherTimer.Run(KeepTicking, TimeSpan.FromMinutes(5)))
+        {
+            Assert.Contains($"({typeof(ShellCollectionTests).FullName}.", DispatcherTimers(), StringComparison.Ordinal);
+            Assert.Contains(nameof(KeepTicking), DispatcherTimers(), StringComparison.Ordinal);
+        }
+
         static void OnTick(object? sender, EventArgs e)
         {
         }
+
+        static bool KeepTicking() => true;
     }
 
     [AvaloniaFact]
@@ -194,7 +203,19 @@ public sealed class ShellCollectionTests
         var running = timers.ToList();
         return running.Count == 0
             ? "none"
-            : string.Join(", ", running.Select(t => $"{t.Interval.TotalMilliseconds:0} ms: {string.Join(" + ", ((tick?.GetValue(t) as Delegate)?.GetInvocationList() ?? []).Select(d => $"{d.Method.DeclaringType?.FullName}.{d.Method.Name}"))}"));
+            : string.Join(", ", running.Select(t => $"{t.Interval.TotalMilliseconds:0} ms: {string.Join(" + ", ((tick?.GetValue(t) as Delegate)?.GetInvocationList() ?? []).Select(Name))}"));
+
+        // DispatcherTimer.Run's timers tick a closure of Avalonia's own: what it calls is the delegate it captured, named
+        // too (macOS CI, run 49509204212, listed two as "DispatcherTimer+<>c__DisplayClass20_0.<Run>b__0" and no more).
+        static string Name(Delegate d)
+        {
+            var name = $"{d.Method.DeclaringType?.FullName}.{d.Method.Name}";
+            var captured = d.Target?.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                .Select(f => f.GetValue(d.Target)).OfType<Delegate>().ToList() ?? [];
+            return captured.Count == 0 || d.Target?.GetType().Assembly != typeof(Avalonia.Threading.DispatcherTimer).Assembly
+                ? name
+                : $"{name} ({string.Join(" + ", captured.SelectMany(c => c.GetInvocationList()).Select(c => $"{c.Method.DeclaringType?.FullName}.{c.Method.Name}"))})";
+        }
     }
 
     /// <summary>The test host's child processes, with their command lines on Unix.</summary>

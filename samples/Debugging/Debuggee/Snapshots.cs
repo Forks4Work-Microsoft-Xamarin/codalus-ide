@@ -18,7 +18,15 @@ public static class Snapshots
         var slow = new SlowGetter(total);
         Console.WriteLine("snapshots " + slow.Total); // [snapshots-slow]
         Console.WriteLine("snapshots done " + total); // [snapshots-end]
+        Stubborn(total);
+        Console.WriteLine("snapshots after"); // [snapshots-after]
         return 0;
+    }
+
+    private static void Stubborn(int total)
+    {
+        var stubborn = new StubbornGetter(total);
+        Console.WriteLine("snapshots stubborn " + stubborn.Total); // [snapshots-stubborn]
     }
 
     private static int Add(SnapshotOrder order, int round)
@@ -63,4 +71,24 @@ public sealed class SlowGetter(int total)
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static long Spin(long spins) => spins + 1;
+}
+
+/// <summary>
+/// A getter that outlasts a func-eval's abort (10 s, longer than the budget and the debugger's two aborts' waits): the
+/// capture gives up on it, and its late return must not leave the program stopped (Windows CI, run 49500745771). The
+/// runtime takes the abort at the next return from a method on Linux and macOS, and only when the getter itself returns
+/// on Windows; a wait in the runtime takes it on neither until the wait ends.
+/// </summary>
+public sealed class StubbornGetter(int total)
+{
+    public int Total { get; } = total;
+
+    public int Late
+    {
+        get
+        {
+            Thread.Sleep(10_000);
+            return Total;
+        }
+    }
 }
